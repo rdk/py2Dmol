@@ -2642,11 +2642,120 @@ let lastEdges = null;            // ...and its outline, when there is one
 // commonest page there is - one structure in a notebook cell - a full rebuild
 // on every toggle.
 let keepArrays = false;
+let meshCacheMaxEntries = 16;
+let meshCacheMaxBytes = 256 * 1024 * 1024;
+let lastFillBytes = 0;
+let lastEdgeBytes = 0;
+let appOwner = null;
+let appPalSig = '';
+const objIds = new WeakMap();
+let nextObjId = 1;
+
+function objIdOf(o) {
+    if (!o || typeof o !== 'object') return 0;
+    let id = objIds.get(o);
+    if (!id) objIds.set(o, id = nextObjId++);
+    return id;
+}
+
+// Tracks both the base palette and per-object/frame color-override objects so
+// swapping back to a cached viewer skips redundant palette texture uploads.
+function palSigOf(renderer, colors) {
+    const mode = renderer._getEffectiveColorMode
+        ? renderer._getEffectiveColorMode() : (renderer.colorMode || '');
+    const names = renderer.drawnObjects
+        ? renderer.drawnObjects() : [renderer.currentObjectName];
+    const fi = renderer.currentFrame >= 0 ? renderer.currentFrame : 0;
+    let ovTag = '';
+    for (let i = 0; i < names.length; i++) {
+        const ob = renderer.objectsData && renderer.objectsData[names[i]];
+        const fr = ob && ob.frames && ob.frames[fi];
+        ovTag += ':' + objIdOf(ob && ob.color) + ':' + objIdOf(fr && fr.color);
+    }
+    return colourKeyOf(colors) + '|' + mode + '|' + (renderer.ssPalette || '') + ovTag;
+}
+
+function setAppState(sig, renderer) {
+    appSig = sig;
+    appOwner = sig ? (renderer || null) : null;
+    if (sig && renderer) renderer._lastGpuSig = sig;
+}
+
+function isCachedHandle(field, handle) {
+    if (!handle) return false;
+    for (const entry of meshCache.values()) {
+        if (entry && entry[field] === handle) return true;
+    }
+    return false;
+}
+
+function freeMeshGL(m) {
+    if (!m) return;
+    if (gl) {
+        if (m.glFillBuf && m.glFillBuf !== buf3) gl.deleteBuffer(m.glFillBuf);
+        if (m.glEdgeBuf && m.glEdgeBuf !== bufInk) gl.deleteBuffer(m.glEdgeBuf);
+        if (m.glPalTex && m.glPalTex !== palTex) gl.deleteTexture(m.glPalTex);
+    }
+    m.glFillBuf = null;
+    m.glEdgeBuf = null;
+    m.glPalTex = null;
+    m.glPalW = 0;
+    m.glPalH = 0;
+    m.glPalSig = '';
+}
+
+function releaseUnsharedLiveGL(keepFill, keepEdge, keepPal) {
+    if (!gl) return;
+    if (buf3 && buf3 !== keepFill && !isCachedHandle('glFillBuf', buf3)) gl.deleteBuffer(buf3);
+    if (bufInk && bufInk !== keepEdge && !isCachedHandle('glEdgeBuf', bufInk)) gl.deleteBuffer(bufInk);
+    if (palTex && palTex !== keepPal && !isCachedHandle('glPalTex', palTex)) gl.deleteTexture(palTex);
+}
+
+function clearMeshCache() {
+    for (const entry of meshCache.values()) freeMeshGL(entry);
+    if (spareMesh && !meshCache.has(spareMesh.sig)) freeMeshGL(spareMesh);
+    spareMesh = null;
+    meshCache.clear();
+    lastFillBytes = 0;
+    lastEdgeBytes = 0;
+    appOwner = null;
+}
+
+function meshCacheStats() {
+    let bytes = 0;
+    let cpuBytes = 0;
+    for (const entry of meshCache.values()) {
+        if (!entry) continue;
+        bytes += entry.bytes || 0;
+        if (entry.fill) cpuBytes += entry.fill.byteLength;
+        if (entry.edges) cpuBytes += entry.edges.byteLength;
+    }
+    return { entries: meshCache.size, bytes, cpuBytes, maxEntries: meshCacheMaxEntries, maxBytes: meshCacheMaxBytes };
+}
+
+function setMeshCacheConfig(opts) {
+    const parseCap = (v, floorInt) => {
+        if (v === Infinity) return Infinity;
+        if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return floorInt ? Math.floor(v) : v;
+        return undefined;
+    };
+    if (typeof opts === 'number') {
+        const cap = parseCap(opts, true);
+        if (cap !== undefined) meshCacheMaxEntries = cap;
+    } else if (opts && typeof opts === 'object') {
+        const cap = parseCap(opts.maxEntries, true);
+        if (cap !== undefined) meshCacheMaxEntries = cap;
+        const maxB = parseCap(opts.maxBytes, false);
+        if (maxB !== undefined) meshCacheMaxBytes = maxB;
+    }
+    evictMeshCache(appSig);
+    return meshCacheStats();
+}
+
 function setKeepMeshArrays(on) {
     keepArrays = !!on;
-    if (!on) { lastFill = null; lastEdges = null; spareMesh = null; meshCache.clear(); }
+    if (!on) { lastFill = null; lastEdges = null; clearMeshCache(); }
 }
-const MESH_CACHE_MAX_BYTES = 128 * 1024 * 1024;
 /**
  * ...AND THE SMALLER CAP, for anything held ACROSS builds rather than between
  * two pictures. The spare slot is one mesh, exchanged, and it goes the moment
@@ -3174,6 +3283,7 @@ function initGL(cv) {
     // nothing. Clearing the handles is what makes initGL safe to call twice.
     visTex = null; visW = 0; visH = 0; visData = null; visStamp = '';
     palTex = null; palW = 0; palH = 0;
+    spareMesh = null; meshCache.clear(); lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = '';
     edgeCount = 0;
     residentHasContacts = false;
     residentPluginKey = '';
@@ -3718,6 +3828,11 @@ function setPalette(cols) {
         // asks for one always reads something sensible
         put(i * 3 + 1, (hv && hv.a) || cols[i]);
         put(i * 3 + 2, (hv && hv.b) || cols[i]);
+    }
+    // Copy-on-write: never overwrite a palette texture still referenced by a cached mesh.
+    if (palTex && isCachedHandle('glPalTex', palTex)) {
+        palTex = gl.createTexture();
+        palW = 0; palH = 0;
     }
     gl.bindTexture(gl.TEXTURE_2D, palTex || (palTex = gl.createTexture()));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -6238,6 +6353,12 @@ function installParts(parts, scale) {
         fill.set(p.fill, fo); fo += p.fill.length;
         cen.set(p.centroids, co); co += p.centroids.length;
     }
+    // Allocate fresh GL handles whenever the previous live buffers are retained in meshCache.
+    if (!buf3 || isCachedHandle('glFillBuf', buf3)) buf3 = gl.createBuffer();
+    if (!nEdge && isCachedHandle('glEdgeBuf', bufInk)) bufInk = null;
+    if (palTex && isCachedHandle('glPalTex', palTex)) {
+        palTex = null; palW = 0; palH = 0; appPalSig = '';
+    }
     gl.bindBuffer(gl.ARRAY_BUFFER, buf3);
     gl.bufferData(gl.ARRAY_BUFFER, fill, gl.STATIC_DRAW);
     // THE INSTANCE ROWS, FOR A CONSUMER THAT WANTS TO CHECK THEM. Behind the
@@ -6302,6 +6423,7 @@ function installParts(parts, scale) {
             }
             faceBase += p.count;
         }
+        if (!bufInk || isCachedHandle('glEdgeBuf', bufInk)) bufInk = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, bufInk);
         gl.bufferData(gl.ARRAY_BUFFER, ed, gl.STATIC_DRAW);
     }
@@ -6323,10 +6445,16 @@ function installParts(parts, scale) {
     // together - a mesh restored with its fills and without its outline is not
     // a mesh - so a fill just under the cap and an outline just over it must
     // not leave one of them pinned for a restore that can never happen.
-    const hold = keepArrays
-        && (fill.byteLength + (ed ? ed.byteLength : 0)) <= MESH_KEEP_MAX_BYTES;
-    lastFill = hold ? fill : null;
-    lastEdges = hold ? ed : null;
+    // Release duplicate CPU float arrays once uploaded into resident GL VBOs;
+    // keep `ed` only when `edSrc` is present for station-table edge updates.
+    const meshBytes = fill.byteLength + (ed ? ed.byteLength : 0);
+    const hold = keepArrays && meshBytes <= MESH_KEEP_MAX_BYTES;
+    lastFillBytes = hold ? fill.byteLength : 0;
+    lastEdgeBytes = hold ? (ed ? ed.byteLength : 0) : 0;
+    const glFillReady = !!(gl && buf3 && gl.isBuffer(buf3));
+    const glEdgeReady = !ed || !!(gl && bufInk && gl.isBuffer(bufInk));
+    lastFill = (hold && !glFillReady) ? fill : null;
+    lastEdges = (hold && (!glEdgeReady || edSrc)) ? ed : null;
     edgeCount = edges;
     residentHasContacts = hasContacts;
 
@@ -9352,11 +9480,17 @@ function captureFrom(renderer, w, h, colors) {
  * cannot be forgotten by one path and not the other: there is only one path.
  */
 function captureMesh(sig) {
-    if (!sig || !resident || !lastFill) return null;
+    const hasFill = !!(lastFill || (gl && buf3 && lastFillBytes > 0));
+    if (!sig || !resident || !hasFill) return null;
+    const hasEdges = edgeCount > 0 && !!(lastEdges || (gl && bufInk && lastEdgeBytes > 0));
     return {
         sig,
         fill: lastFill,
         edges: lastEdges,
+        hasEdges,
+        fillBytes: lastFillBytes,
+        edgeBytes: lastEdgeBytes,
+        owner: appOwner,
         edgeCount,
         resident,
         pal: appPalComplete,
@@ -9388,22 +9522,57 @@ function captureMesh(sig) {
         residentStations: stationsSnapshot(residentStations),
         hasContacts: residentHasContacts,
         pluginKey: residentPluginKey,
-        bytes: lastFill.byteLength + (lastEdges ? lastEdges.byteLength : 0),
+        glFillBuf: (gl && buf3 && hasFill) ? buf3 : null,
+        glEdgeBuf: (gl && bufInk && hasEdges) ? bufInk : null,
+        glPalTex: (gl && palTex) ? palTex : null,
+        glPalW: palW,
+        glPalH: palH,
+        glPalSig: appPalSig,
+        srCache,
+        srKey,
+        bytes: lastFillBytes + lastEdgeBytes,
     };
 }
 
-function activateMesh(m) {
-    if (!m || !gl || !buf3) return false;
+function restoreMeshGL(m, hasEdges) {
+    const reuseFill = !!(m.glFillBuf && gl.isBuffer(m.glFillBuf));
+    const reuseEdge = !hasEdges || !!(m.glEdgeBuf && gl.isBuffer(m.glEdgeBuf));
+    if (reuseFill && reuseEdge) {
+        const keepPal = (m.glPalTex && gl.isTexture(m.glPalTex)) ? m.glPalTex : null;
+        releaseUnsharedLiveGL(m.glFillBuf, hasEdges ? m.glEdgeBuf : null, keepPal);
+        buf3 = m.glFillBuf;
+        bufInk = hasEdges ? m.glEdgeBuf : null;
+        palTex = keepPal;
+        palW = keepPal ? m.glPalW : 0;
+        palH = keepPal ? m.glPalH : 0;
+        appPalSig = keepPal ? (m.glPalSig || '') : '';
+        return true;
+    }
+    if (!m.fill || (hasEdges && !m.edges)) return false;
+    if (!buf3 || isCachedHandle('glFillBuf', buf3)) buf3 = gl.createBuffer();
+    if (hasEdges && (!bufInk || isCachedHandle('glEdgeBuf', bufInk))) bufInk = gl.createBuffer();
+    if (palTex && isCachedHandle('glPalTex', palTex)) palTex = null;
+    palW = 0; palH = 0; appPalSig = '';
     gl.bindBuffer(gl.ARRAY_BUFFER, buf3);
     gl.bufferData(gl.ARRAY_BUFFER, m.fill, gl.STATIC_DRAW);
-    if (m.edges && bufInk) {
+    if (hasEdges && bufInk) {
         gl.bindBuffer(gl.ARRAY_BUFFER, bufInk);
         gl.bufferData(gl.ARRAY_BUFFER, m.edges, gl.STATIC_DRAW);
     }
-    edgeCount = m.edges ? m.edgeCount : 0;
+    m.glFillBuf = buf3;
+    m.glEdgeBuf = hasEdges ? bufInk : null;
+    m.glPalTex = null; m.glPalW = 0; m.glPalH = 0; m.glPalSig = '';
+    return true;
+}
+
+function activateMesh(m) {
+    if (!m || !gl) return false;
+    const hasEdges = !!(m.hasEdges || m.edges);
+    if (!restoreMeshGL(m, hasEdges)) return false;
+    edgeCount = hasEdges ? m.edgeCount : 0;
     // ...and the two things the edge refresh reads, which travel with the mesh
     // they describe. See the note in captureMesh.
-    residentEdges = (m.edges && m.edSrc) ? { ed: m.edges, edSrc: m.edSrc } : null;
+    residentEdges = (hasEdges && m.edges && m.edSrc) ? { ed: m.edges, edSrc: m.edSrc } : null;
     edgeRichPreset = !!m.edgeRich;
     residentPartSpans = m.spans || [];
     residentStationedSide = !!m.stationedSide;
@@ -9424,8 +9593,50 @@ function activateMesh(m) {
     ensureVisTexture(m.nBase || 1);
     lastFill = m.fill;
     lastEdges = m.edges;
-    srCache = null; srKey = '';
+    lastFillBytes = m.fillBytes || (m.fill ? m.fill.byteLength : 0);
+    lastEdgeBytes = m.edgeBytes || (m.edges ? m.edges.byteLength : 0);
+    srCache = m.srCache || null;
+    srKey = m.srKey || '';
     return true;
+}
+
+function collectLiveOwners() {
+    const owners = new Set();
+    if (typeof window === 'undefined' || !window.py2dmol_viewers) return owners;
+    for (const v of Object.values(window.py2dmol_viewers)) {
+        const r = v && v.renderer;
+        if (r && (!r.canvas || r.canvas.isConnected !== false)) owners.add(r);
+    }
+    return owners;
+}
+
+function evictMeshCache(protectedSig) {
+    let totalBytes = 0;
+    for (const entry of meshCache.values()) {
+        if (entry) totalBytes += entry.bytes || 0;
+    }
+    if (meshCache.size <= meshCacheMaxEntries && totalBytes <= meshCacheMaxBytes) return;
+    let liveOwners = null;
+    const dropEntry = (k, e) => {
+        totalBytes -= (e && e.bytes) || 0;
+        meshCache.delete(k);
+        if (spareMesh === e) spareMesh = null;
+        freeMeshGL(e);
+    };
+    // Pass 1: evict detached or superseded entries before touching active viewers' live meshes.
+    for (const [k, e] of meshCache.entries()) {
+        if (meshCache.size <= meshCacheMaxEntries && totalBytes <= meshCacheMaxBytes) break;
+        if (k === protectedSig || k === appSig) continue;
+        if (!liveOwners) liveOwners = collectLiveOwners();
+        const owner = e && e.owner;
+        if (!(owner && liveOwners.has(owner) && owner._lastGpuSig === k)) dropEntry(k, e);
+    }
+    // Pass 2: enforce budget strictly by oldest LRU if active owners alone exceed caps.
+    for (const [k, e] of meshCache.entries()) {
+        if (meshCache.size <= meshCacheMaxEntries && totalBytes <= meshCacheMaxBytes) break;
+        if (k === protectedSig || k === appSig) continue;
+        dropEntry(k, e);
+    }
 }
 
 /**
@@ -9435,22 +9646,24 @@ function activateMesh(m) {
  * out swaps places with the one going in - a slot that is only ever read
  * leaves every second toggle rebuilding.
  */
-function keepMesh(sig) {
-    const m = captureMesh(sig);
-    if (!m || m.bytes > MESH_CACHE_MAX_BYTES) {
+function keepMesh(sig, protectedSig) {
+    if (meshCacheMaxEntries <= 0 || meshCacheMaxBytes <= 0) {
         spareMesh = null;
         return;
     }
+    const m = captureMesh(sig);
+    if (!m || m.bytes > meshCacheMaxBytes) {
+        spareMesh = null;
+        return;
+    }
+    if (meshCache.has(sig)) {
+        const prev = meshCache.get(sig);
+        if (prev !== m) freeMeshGL(prev);
+        meshCache.delete(sig);
+    }
     spareMesh = m;
     meshCache.set(sig, m);
-    let totalBytes = 0;
-    for (const entry of meshCache.values()) totalBytes += entry.bytes;
-    while (meshCache.size > 8 || totalBytes > MESH_CACHE_MAX_BYTES) {
-        const oldestKey = meshCache.keys().next().value;
-        const evicted = meshCache.get(oldestKey);
-        totalBytes -= evicted.bytes;
-        meshCache.delete(oldestKey);
-    }
+    evictMeshCache(protectedSig);
     if (typeof window !== 'undefined') {
         window.__spareMesh = spareMesh
             ? { sig: spareMesh.sig, bytes: spareMesh.bytes } : null;
@@ -9487,24 +9700,47 @@ function restoreMesh(sig) {
     // with none, a restore takes nothing away and the ordinary decline
     // handles it.
     if (stationDraw && residentStations && !m.residentStations) return false;
+    // Remove `sig` before `keepMesh(appSig, sig)` so the newly active resident
+    // mesh does not occupy a cache slot during cyclic K+1 viewer switching.
+    if (meshCache.has(sig)) meshCache.delete(sig);
     // 🔴 AND IT DOES NOT CARRY THE STATION TABLE. The slot holds a mesh -
     // fills, edges, centroids, the residue map - and on the station path the
     // ribbon's GEOMETRY is not in any of those: it is in the station textures,
     // which describe whatever frame was drawn last. So a restore is only half
     // the picture, and the caller must not let it claim the signature until
     // the other half has been written. See the note at the call site.
-    keepMesh(appSig);              // the exchange
-    spareMesh = m;
-    return activateMesh(m);
+    keepMesh(appSig, sig);         // the exchange
+    const ok = activateMesh(m);
+    spareMesh = ok ? m : null;
+    return ok;
+}
+
+function releaseOwner(renderer) {
+    if (!renderer) return;
+    for (const [k, e] of [...meshCache.entries()]) {
+        if (e && e.owner === renderer) {
+            meshCache.delete(k);
+            if (spareMesh === e) spareMesh = null;
+            freeMeshGL(e);
+        }
+    }
+    if (spareMesh && spareMesh.owner === renderer) spareMesh = null;
+    if (appOwner === renderer) {
+        setAppState(null);
+        lastFill = null; lastEdges = null;
+        lastFillBytes = 0; lastEdgeBytes = 0;
+    }
 }
 
 function invalidate() {
-    appSig = null; appColourKey = ''; appPalComplete = true; tubeSig = null; tubeTriKey = null;
+    setAppState(null); appColourKey = ''; appPalComplete = true; appPalSig = '';
+    tubeSig = null; tubeTriKey = null;
     // ...AND THE SPARE WITH IT. invalidate() means the geometry is no longer
     // what any mesh was built for - a structure edited, a frame replaced - so
     // a mesh kept under a signature that happens to come round again would be
     // the old shape.
-    spareMesh = null; meshCache.clear(); lastFill = null; lastEdges = null;
+    clearMeshCache();
+    lastFill = null; lastEdges = null;
     // THE RIBBON HALF TOO. Its cache is keyed by a hash of its own faces, so
     // reusing it after this would in fact be correct - but invalidate() is
     // also what a probe calls to force a real rebuild, and holding a megabyte
@@ -9697,7 +9933,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
                 e.preventDefault();
                 if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
                 directShown = false; directGeom = '';
-                appCv = null; appSig = null; clearResident(); clearGL();
+                appCv = null; setAppState(null); clearResident(); clearGL();
             });
         }
         keepOwnerFrame(renderer);   // before the canvas is resized or drawn: it may be another viewer's layer
@@ -9714,7 +9950,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
         // function of the canvas: it is built in model space and drawn through
         // a scale that carries the canvas it was captured on. Only a NEW
         // context has lost its buffers.
-        if (!hadGl) appSig = null;
+        if (!hadGl) setAppState(null);
         // ...and the SPARE IS DROPPED, because it holds a mesh captured on the
         // old canvas and the slot is found by SIGNATURE. Come back to a
         // signature that was current before the resize - clear a contact, hide
@@ -9730,7 +9966,8 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
         // at all), while the spare is a SECOND answer to a question the
         // signature no longer distinguishes. One mesh in the slot cannot be
         // right for two canvases.
-        if (sizeMoved) { spareMesh = null; meshCache.clear(); }
+        // `sig` below now appends `|wh${w}x${h}`, so distinct canvas sizes own separate
+        // cache keys cleanly and we no longer clear `meshCache` when concurrent viewers differ in size.
 
         if (!bufferFits(w, h)) return false;
         setRot(renderer.viewerState.rotation);
@@ -9767,7 +10004,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
         // picture this produces against the same frame rebuilt.
         if (sig !== appSig && resident && appSig
             && String(appSig).slice(0, String(appSig).lastIndexOf('|wh')) === sigBody) {
-            appSig = sig;
+            setAppState(sig, renderer);
         }
         // ...and the topology-only key only when something could use it. It is a
         // second full key built from a dozen terms, every frame, and with the
@@ -9864,7 +10101,11 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
         const stationsOwe = restored && stationDraw && !!residentStations
             && !window.__allowStaleRestore;
         if (restored) {
-            if (!stationsOwe) appSig = sig;
+            if (!stationsOwe) setAppState(sig, renderer);
+            else {
+                appOwner = renderer || null;
+                if (renderer) renderer._lastGpuSig = sig;
+            }
             appTopoSig = topoSig;
             appColors = colors;
             appColourKey = colourKeyOf(colors);
@@ -9900,7 +10141,11 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
                 sidechainMap: renderer.sidechainMap || null });
             setSize(displayWidth, displayHeight);
             if (typeof renderer._ensureRotated === 'function') renderer._ensureRotated();
-            recolour();
+            const wantPalSig = palSigOf(renderer, colors);
+            if (!palTex || appPalSig !== wantPalSig) {
+                recolour();
+                appPalSig = wantPalSig;
+            }
         }
         currentModelCenter = modelCenterOf(renderer);
         currentCapCentre = viewSpanOf(renderer).centre;
@@ -10134,7 +10379,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
                 // frame is rebuilt below and fills these itself.
                 const np = modelPositions(mesh.pos);
                 if (np) { appPos = np; window.__gpuPosCount = mesh.pos.length; }
-                appSig = sig;
+                setAppState(sig, renderer);
                 residentPluginKey = pluginNow;
                 appColors = colors;
                 // 🔴 AND THE COLOURS ARE UPLOADED, NOT MERELY RECORDED. This
@@ -10162,11 +10407,13 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
                     appColors = colors;
                     if (appPalComplete) {
                         recolour();
+                        appPalSig = palSigOf(renderer, colors);
                     } else {
                         // Baked colours: the mesh carries them per instance, so
                         // there is no texture to repaint and this frame has to
                         // be built. Same answer the colour-only branch gives.
-                        appSig = null;
+                        setAppState(null);
+                        appPalSig = '';
                         heldCapture = null;
                         return renderApp(renderer, ctx, displayWidth,
                                          displayHeight, colors);
@@ -10429,7 +10676,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
             // overlay has nothing to project and will silently go stale
             window.__gpuPosCount = pos ? pos.length : 0;
             appPos = modelPositions(pos);
-            appSig = sig;
+            setAppState(sig, renderer);
             residentPluginKey = pluginNow;
             // ...and what the mesh's TOPOLOGY was, which is what the trajectory
             // fast path above compares against. Recorded here and nowhere else:
@@ -10491,6 +10738,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
                 }
             }
             appPalComplete = paletteComplete !== false;
+            appPalSig = palSigOf(renderer, colors);
             // ...reported, because it decides whether a colour change is an
             // upload or a rebuild, and one baked face out of a hundred
             // thousand is the difference. tests/gpu_recolour.py reads it.
@@ -10521,6 +10769,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
             // A COLOUR CHANGE IS AN UPLOAD, not a rebuild - three texels per
             // segment against a mesh that never moves.
             const key = colourKeyOf(colors);
+            const wantPalSig = palSigOf(renderer, colors);
             // 🔴 CONTENT, AND NOT ALSO IDENTITY. `|| colors !== appColors` stood
             // here and made the digest pointless: a fresh array with identical
             // colours still took the branch, and under an incomplete palette
@@ -10528,15 +10777,18 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
             // change. The array is still tracked below, so a later in-place
             // mutation is not missed - what is dropped is treating a new
             // OBJECT as a new COLOUR.
-            if (key !== appColourKey) {
+            if (key !== appColourKey || wantPalSig !== appPalSig) {
+                const keyMoved = key !== appColourKey;
                 appColors = colors;
                 appColourKey = key;
-                if (appPalComplete) {
+                if (appPalComplete || !keyMoved) {
                     recolour();
+                    appPalSig = wantPalSig;
                 } else {
                     // baked colours: the only way to change them is to ask the
                     // renderer for the prims again
-                    appSig = null;
+                    setAppState(null);
+                    appPalSig = '';
                     return renderApp(renderer, ctx, displayWidth, displayHeight, colors);
                 }
             } else if (colors !== appColors) {
@@ -10635,7 +10887,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
         // is still complete and still correct; the GPU is an accelerator.
         if (window.console) window.console.warn('cartoon GPU path unavailable:', err);
         window.__gpuLastError = String((err && err.message) || err);
-        appSig = null;
+        setAppState(null);
         clearResident();
         clearGL();
         // ...and the CANVAS with it. Keeping it means the next attempt asks a
@@ -10810,7 +11062,7 @@ function activateTube(m) {
 // out takes the place of the one going in.
 function keepTube(sig) {
     const m = captureTube(sig);
-    spareTube = (m && sig && m.bytes <= MESH_CACHE_MAX_BYTES) ? m : null;
+    spareTube = (m && sig && m.bytes <= meshCacheMaxBytes) ? m : null;
     if (typeof window !== 'undefined') {
         window.__spareTube = spareTube
             ? { sig: spareTube.sig, bytes: spareTube.bytes } : null;
@@ -11436,7 +11688,7 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
                 e.preventDefault();
                 if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
                 directShown = false; directGeom = '';
-                appCv = null; appSig = null; tubeSig = null;
+                appCv = null; setAppState(null); tubeSig = null;
                 clearResident(); clearGL();
             });
         }
@@ -11756,7 +12008,10 @@ function setCapturing(on) { capturing = !!on; }
 function getResident() { return resident; }
 function clearResident() { resident = null; }
 function hasGL() { return !!gl; }
-function clearGL() { gl = null; }
+function clearGL() {
+    gl = null; spareMesh = null; meshCache.clear();
+    lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; visStamp = '';
+}
 function getShow() { return { ribbon: showRibbon, sticks: showSticks }; }
 function isCapturing() { return capturing; }
 function setRot(m) { viewRot = m; }
@@ -12037,7 +12292,7 @@ window.py2dmolCartoonGPU = {
     render: renderApp, renderTube: renderTubeApp, blit: blitApp,
     // the GL canvas on the page under the app's, instead of copied into it
     setDirectPresent, directPresent, screenFrame, holdDirect, syncDirect,
-    invalidate, paramsFromRenderer,
+    invalidate, setMeshCacheConfig, meshCacheStats, releaseOwner, paramsFromRenderer,
     available, initGL, hasGL, clearGL, setZoomExact,
     setResidueMap, setSize, setPaletteSource, setDefaultParams, setOrtho,
     setPixelRatio, setFocalLength, setPaper, recolour,

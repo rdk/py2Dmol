@@ -1050,7 +1050,28 @@ function paeFromJSON(json) {
     return extractPaeFromJSON(json);
 }
 
-window.py2Dmol = { show, fetch: fetchStructure, frameFromText, framesFromText, superpose, paeFromJSON,
+/** Configure page-wide py2Dmol GPU options (gpuMeshCacheMax, gpuMeshCacheMaxBytes, gpuDirect). */
+function configure(opts) {
+    const G = window.py2dmolCartoonGPU;
+    if (!opts || typeof opts !== 'object') {
+        return G && typeof G.meshCacheStats === 'function' ? G.meshCacheStats() : null;
+    }
+    if (!G) return null;
+    if (typeof opts.gpuDirect === 'boolean' && typeof G.setDirectPresent === 'function') {
+        G.setDirectPresent(opts.gpuDirect);
+    }
+    if (typeof G.setMeshCacheConfig === 'function') {
+        const maxEntries = opts.gpuMeshCacheMax ?? opts.meshCacheMax ?? opts.maxEntries;
+        const maxBytes = opts.gpuMeshCacheMaxBytes ?? opts.meshCacheMaxBytes ?? opts.maxBytes;
+        if (maxEntries !== undefined || maxBytes !== undefined) {
+            return G.setMeshCacheConfig({ maxEntries, maxBytes });
+        }
+        if (typeof G.meshCacheStats === 'function') return G.meshCacheStats();
+    }
+    return null;
+}
+
+window.py2Dmol = { show, configure, fetch: fetchStructure, frameFromText, framesFromText, superpose, paeFromJSON,
     version: 1 };
 
 // A GETTER, BECAUSE THIS FILE LOADS BEFORE core/mol.js. HYDROPHOBICITY_BANDS

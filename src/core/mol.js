@@ -1252,9 +1252,17 @@ function normalizeConfig(rawConfig = {}) {
             normalized.rendering[key] = value;
         }
     }
+    const meshCacheMax = cfg.rendering?.gpuMeshCacheMax ?? cfg.gpuMeshCacheMax ?? cfg.meshCacheMax;
+    if (meshCacheMax !== undefined && meshCacheMax !== null) {
+        normalized.rendering.gpuMeshCacheMax = meshCacheMax;
+    }
+    const meshCacheMaxBytes = cfg.rendering?.gpuMeshCacheMaxBytes ?? cfg.gpuMeshCacheMaxBytes ?? cfg.meshCacheMaxBytes;
+    if (meshCacheMaxBytes !== undefined && meshCacheMaxBytes !== null) {
+        normalized.rendering.gpuMeshCacheMaxBytes = meshCacheMaxBytes;
+    }
 
     // Carry over any additional top-level keys not explicitly normalized
-    const knownKeys = new Set(["viewer_id", "display", "rendering", "color", "heatmap", "pae", "plddt", "plddt_size", "scatter", "overlay", "selection", "size", "rotate", "autoplay", "controls", "box", "shadow", "outline", "ortho", "colorblind", "heatmap_size", "pae_size", "scatter_size", "cyclic", "style", "detail", "base_plates", "ss_palette", "preset", "gpu", "shade", ...PRESET_KEYS]);
+    const knownKeys = new Set(["viewer_id", "display", "rendering", "color", "heatmap", "pae", "plddt", "plddt_size", "scatter", "overlay", "selection", "size", "rotate", "autoplay", "controls", "box", "shadow", "outline", "ortho", "colorblind", "heatmap_size", "pae_size", "scatter_size", "cyclic", "style", "detail", "base_plates", "ss_palette", "preset", "gpu", "shade", "gpuMeshCacheMax", "gpuMeshCacheMaxBytes", "meshCacheMax", "meshCacheMaxBytes", ...PRESET_KEYS]);
     for (const [key, value] of Object.entries(cfg)) {
         if (!knownKeys.has(key)) {
             normalized[key] = value;
@@ -1520,6 +1528,14 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             if (_gl && config.rendering?.gpuDirect === false
                 && typeof window.py2dmolCartoonGPU.setDirectPresent === 'function') {
                 window.py2dmolCartoonGPU.setDirectPresent(false);
+            }
+            if (_gl && typeof window.py2dmolCartoonGPU.setMeshCacheConfig === 'function'
+                && (config.rendering?.gpuMeshCacheMax !== undefined
+                    || config.rendering?.gpuMeshCacheMaxBytes !== undefined)) {
+                window.py2dmolCartoonGPU.setMeshCacheConfig({
+                    maxEntries: config.rendering.gpuMeshCacheMax,
+                    maxBytes: config.rendering.gpuMeshCacheMaxBytes,
+                });
             }
             // Highlight gain: 0 = the old ceiling at the base colour, 1 = a
             // full lift toward white on faces pointing at the light.
