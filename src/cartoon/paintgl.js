@@ -9730,6 +9730,8 @@ function releaseOwner(renderer) {
         lastFill = null; lastEdges = null;
         lastFillBytes = 0; lastEdgeBytes = 0;
     }
+    if (lastRenderOwner === renderer) lastRenderOwner = null;
+    if (directOwner === renderer) releaseDirect();
 }
 
 function invalidate() {
@@ -9936,6 +9938,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
                 appCv = null; setAppState(null); clearResident(); clearGL();
             });
         }
+        trackRenderOwner(renderer);
         keepOwnerFrame(renderer);   // before the canvas is resized or drawn: it may be another viewer's layer
         const sizeMoved = appCv.width !== w || appCv.height !== h;
         if (sizeMoved) { appCv.width = w; appCv.height = h; }
@@ -11692,6 +11695,7 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
                 clearResident(); clearGL();
             });
         }
+        trackRenderOwner(renderer);
         keepOwnerFrame(renderer);   // before the canvas is resized or drawn: it may be another viewer's layer
         const fresh = !gl || appCv.width !== w || appCv.height !== h;
         if (appCv.width !== w || appCv.height !== h) { appCv.width = w; appCv.height = h; }
@@ -11813,14 +11817,23 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
  * layer, so the 2D pass's drawing is not sitting over a stale frame: see
  * screenFrame, which core/mol.js calls around every screen frame.
  */
+const DIRECT_HANDOFF_WINDOW_MS = 500;
+const DIRECT_HANDOFF_LIMIT = 3;
+const DIRECT_SUPPRESS_MS = 1500;
 let directWant = true;   // the default; core/mol.js's DEFAULT_CONFIG.rendering.gpuDirect says the same
 let directOwner = null;     // the renderer whose canvas the layer sits under
 let directShown = false;    // the layer is in the page and visible
 let directGeom = '';        // where it was last placed, to place it again only when that moves
+let directRadius = '';      // cached computed borderRadius matching directGeom
 let directDrew = false;     // this screen frame was presented (reset at 'begin')
+let ownerHandoffTimes = []; // recent directOwner switches across competing viewers
+let directSuppressUntil = 0;
+let lastRenderOwner = null;
+
 function setDirectPresent(on) {
     directWant = !!on;
     if (!directWant) releaseDirect();
+    else { directSuppressUntil = 0; ownerHandoffTimes = []; }
 }
 function releaseDirect() {
     if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
@@ -11830,9 +11843,30 @@ function releaseDirect() {
         const parent = directOwner.canvas.parentNode;
         if (parent && parent.__directIsolation !== undefined) { parent.style.isolation = parent.__directIsolation; delete parent.__directIsolation; }
     }
-    directOwner = null; directShown = false; directGeom = '';
+    directOwner = null; directShown = false; directGeom = ''; directRadius = '';
+}
+function noteDirectHandoff() {
+    const now = performance.now();
+    ownerHandoffTimes = ownerHandoffTimes.filter((t) => (now - t) < DIRECT_HANDOFF_WINDOW_MS);
+    ownerHandoffTimes.push(now);
+    // Multiple alternating viewers trigger DOM layout/layerize thrash if they keep
+    // reparenting appCv every frame; fall back to canvas blitting while contention lasts.
+    if (ownerHandoffTimes.length >= DIRECT_HANDOFF_LIMIT) {
+        directSuppressUntil = now + DIRECT_SUPPRESS_MS;
+        releaseDirect();
+        return true;
+    }
+    return false;
+}
+function trackRenderOwner(renderer) {
+    const now = performance.now();
+    if (directSuppressUntil > 0 && lastRenderOwner && lastRenderOwner !== renderer && now < directSuppressUntil) {
+        directSuppressUntil = now + DIRECT_SUPPRESS_MS;
+    }
+    lastRenderOwner = renderer;
 }
 function canPresent(renderer, ctx, compose) {
+    if (directSuppressUntil > 0 && performance.now() < directSuppressUntil) return false;
     // an owner whose canvas has left the page (show() built a new viewer in
     // the same container, say) gives the layer up to the next one that asks
     if (directOwner && directOwner !== renderer && !(directOwner.canvas && directOwner.canvas.isConnected)) releaseDirect();
@@ -11882,10 +11916,13 @@ function placeLayer(cv, force) {
     const left = cv.offsetLeft + cv.clientLeft, top = cv.offsetTop + cv.clientTop;
     const geom = left + ',' + top + ',' + cv.clientWidth + ',' + cv.clientHeight;
     if (geom === directGeom && !force) return false;
-    directGeom = geom;
+    if (geom !== directGeom) {
+        directGeom = geom;
+        directRadius = getComputedStyle(cv).borderRadius || '0';
+    }
     appCv.style.cssText = 'position:absolute;left:' + left + 'px;top:' + top + 'px;width:'
         + cv.clientWidth + 'px;height:' + cv.clientHeight + 'px;pointer-events:none;z-index:-1;border-radius:'
-        + (getComputedStyle(cv).borderRadius || '0') + ';';
+        + (directRadius || '0') + ';';
     return true;
 }
 // 🔴 THE PAGE MOVES WITHOUT THE VIEWER DRAWING. The layer is absolutely placed
@@ -11948,6 +11985,7 @@ function keepOwnerFrame(renderer) {
         ctx.restore();
     }
     hideDirect();
+    noteDirectHandoff();
 }
 // AROUND EVERY SCREEN FRAME: 'begin' before the renderer draws, 'end' after.
 // A frame that ended without presenting was drawn by the 2D pass - the GPU
@@ -12011,6 +12049,7 @@ function hasGL() { return !!gl; }
 function clearGL() {
     gl = null; spareMesh = null; meshCache.clear();
     lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; visStamp = '';
+    ownerHandoffTimes = []; directSuppressUntil = 0; lastRenderOwner = null; directRadius = '';
 }
 function getShow() { return { ribbon: showRibbon, sticks: showSticks }; }
 function isCapturing() { return capturing; }

@@ -219,7 +219,17 @@ function show(target, text, options) {
     // So the switch follows the same rule it always did: it belongs to whoever
     // can show the result. That is now this entry point too.
     renderer.selectionEnabled = opts.select !== false;
-    loadFrames(renderer, frames, opts.name || 'structure', opts.orient !== false);
+    if (opts.render === false) {
+        renderer._batchDepth = (renderer._batchDepth || 0) + 1;
+        try {
+            loadFrames(renderer, frames, opts.name || 'structure', opts.orient !== false);
+        } finally {
+            renderer._batchDepth -= 1;
+            renderer._batchPendingReason = null;
+        }
+    } else {
+        loadFrames(renderer, frames, opts.name || 'structure', opts.orient !== false);
+    }
     return renderer;
 }
 

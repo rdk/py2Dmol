@@ -12908,7 +12908,26 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             });
         }
 
+        /** Group mutating calls (colors, opacity, selections) into a single synchronous render(). */
+        batch(fn) {
+            this._batchDepth = (this._batchDepth || 0) + 1;
+            try {
+                return fn(this);
+            } finally {
+                this._batchDepth -= 1;
+                if (this._batchDepth === 0 && this._batchPendingReason != null) {
+                    const pending = this._batchPendingReason;
+                    this._batchPendingReason = null;
+                    this.render(pending);
+                }
+            }
+        }
+
         render(reason = 'Unknown') {
+            if (this._batchDepth > 0) {
+                this._batchPendingReason = reason;
+                return;
+            }
             // A STYLE BEING SET WITHOUT DRAWING. _switchToObject restores an
             // object's style before its frames are loaded, so anything drawn
             // here is built out of the PREVIOUS object's coordinates and thrown
