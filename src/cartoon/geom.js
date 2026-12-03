@@ -11943,6 +11943,18 @@ if (typeof window !== 'undefined' && window.py2dmolCartoon) {
         const out = colors.slice();
         const halves = colors.halves ? colors.halves.slice() : [];
         out.halves = halves;
+        // Multiple segments often share the same atom/residue override lookup; memoize within this pass.
+        const ovMemo = hasOv ? new Array(nPos) : null;
+        const ovFor = (idx) => {
+            if (!hasOv) return null;
+            if (idx < 0 || idx >= nPos) return getOv(idx);
+            let v = ovMemo[idx];
+            if (v === undefined) {
+                v = getOv(idx);
+                ovMemo[idx] = v;
+            }
+            return v;
+        };
         for (let k = 0; k < segs.length && k < out.length; k++) {
             const seg = segs[k];
             if (!seg) continue;
@@ -11977,8 +11989,8 @@ if (typeof window !== 'undefined' && window.py2dmolCartoon) {
             // copy of a rule doing what second copies do.
             const ovAt = (typeof renderer._colorSegmentPosition === 'function')
                 ? renderer._colorSegmentPosition(seg) : i;
-            const ovI = hasOv ? getOv(ovAt) : null;
-            const ovN = hasOv ? getOv(iN) : null;
+            const ovI = ovFor(ovAt);
+            const ovN = ovFor(iN);
             const base = colors[k];
             // the far end's own colour, the same way the draw pass reads it
             const kFar = (iN >= 0 && iN < segAt.length) ? segAt[iN] : -1;

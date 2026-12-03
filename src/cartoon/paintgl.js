@@ -3172,7 +3172,7 @@ function initGL(cv) {
     // creators both short-circuit when the handle is already set - so after a
     // renderer switch they were rebound from the dead context and silently did
     // nothing. Clearing the handles is what makes initGL safe to call twice.
-    visTex = null; visW = 0; visH = 0; visData = null;
+    visTex = null; visW = 0; visH = 0; visData = null; visStamp = '';
     palTex = null; palW = 0; palH = 0;
     edgeCount = 0;
     residentHasContacts = false;
@@ -3660,20 +3660,31 @@ function setAllResiduesCover(v) {
 // (which resizes it and fills it solid) re-applies and a still frame does not.
 let visStamp = '';
 function applyResidueOpacity(renderer) {
-    if (!visData) return;
+    if (!gl || !visData || !visTex) return;
     // ...FROM THE OBJECTS THAT ARE DRAWN, each in its own numbering - see
     // drawnOpacity in core/mol.js. The fade belongs to the object, so adding
     // another one cannot take it away and loading another cannot inherit it.
     const map = (renderer && typeof renderer.drawnOpacity === 'function')
         ? renderer.drawnOpacity() : null;
     const ver = (renderer && renderer._opacityVersion) || 0;
+    // Separate viewers can share a default object name (e.g. 'structure') on the same visTex.
+    const vid = (renderer && renderer.viewerId) || '';
     const stamp = ver + '|' + visW + 'x' + visH + '|' + (map ? map.size : 0)
-        + '|' + (renderer ? renderer.currentObjectName : '');
+        + '|' + vid + '|' + (renderer ? renderer.currentObjectName : '');
     if (stamp === visStamp) return;
     visStamp = stamp;
-    setAllResiduesCover(255);
-    if (!map || !map.size) return;
-    for (const [idx, a] of map) setResidueOpacity(idx, a);
+    visData.fill(255);
+    if (map && map.size) {
+        for (const [idx, a] of map) {
+            if (idx >= 0 && idx < visData.length) {
+                visData[idx] = Math.round(Math.max(0, Math.min(1, +a)) * 255);
+            }
+        }
+    }
+    // Single full-texture upload replaces 1 texSubImage2D call per faded residue.
+    gl.bindTexture(gl.TEXTURE_2D, visTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, visW, visH, gl.RED, gl.UNSIGNED_BYTE, visData);
 }
 
 // THE PALETTE, as a texture. Three texels per segment - its own colour and the
@@ -3682,13 +3693,19 @@ function applyResidueOpacity(renderer) {
 let palTex = null;
 let palW = 0;
 let palH = 0;
+let palScratch = null;
 function setPalette(cols) {
     if (!gl || !cols) return;
     const n = cols.length;
     const need = n * 3;
     const w = Math.min(4096, Math.max(1, need));
     const h = Math.ceil(need / w) || 1;
-    const data = new Uint8Array(w * h * 4);
+    const byteLen = w * h * 4;
+    if (!palScratch || palScratch.length < byteLen) {
+        palScratch = new Uint8Array(byteLen);
+    }
+    const data = palScratch.subarray(0, byteLen);
+    data.fill(0);
     const put = (i, c) => {
         if (!c) return;
         data[i * 4] = c.r; data[i * 4 + 1] = c.g; data[i * 4 + 2] = c.b; data[i * 4 + 3] = 255;

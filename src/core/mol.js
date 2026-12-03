@@ -662,7 +662,20 @@ window.py2dmol_paletteColors = getPaletteColors;
 // mode that exists is a mode the picker can offer.
 window.py2dmol_colorModes = getAllValidColorModes;
 
-function hexToRgb(hex) { if (!hex || typeof hex !== 'string') { return { r: 128, g: 128, b: 128 }; } const r = parseInt(hex.slice(1, 3), 16); const g = parseInt(hex.slice(3, 5), 16); const b = parseInt(hex.slice(5, 7), 16); return { r, g, b }; }
+function hexToRgb(hex) {
+    if (!hex || typeof hex !== 'string') return { r: 128, g: 128, b: 128 };
+    const cache = hexToRgb._c || (hexToRgb._c = new Map());
+    const hit = cache.get(hex);
+    if (hit !== undefined) return hit;
+    const rgb = Object.freeze({
+        r: parseInt(hex.slice(1, 3), 16),
+        g: parseInt(hex.slice(3, 5), 16),
+        b: parseInt(hex.slice(5, 7), 16),
+    });
+    if (cache.size >= 512) cache.clear();
+    cache.set(hex, rgb);
+    return rgb;
+}
 function rgbToHex({ r, g, b }) { const clamp = (v) => Math.max(0, Math.min(255, Math.round(v))); const cr = clamp(r).toString(16).padStart(2, '0'); const cg = clamp(g).toString(16).padStart(2, '0'); const cb = clamp(b).toString(16).padStart(2, '0'); return `#${cr}${cg}${cb}`; }
 function lightenRgb(color, factor = LIGHTEN_FACTOR) { return { r: Math.round(color.r * (1 - factor) + 255 * factor), g: Math.round(color.g * (1 - factor) + 255 * factor), b: Math.round(color.b * (1 - factor) + 255 * factor) }; }
 function lightenHex(hex, factor = LIGHTEN_FACTOR) { return rgbToHex(lightenRgb(hexToRgb(hex), factor)); }
