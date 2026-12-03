@@ -2648,14 +2648,16 @@ let lastFillBytes = 0;
 let lastEdgeBytes = 0;
 let appOwner = null;
 let appPalSig = '';
+let appResized = false;
 const objIds = new WeakMap();
 let nextObjId = 1;
 
 function objIdOf(o) {
-    if (!o || typeof o !== 'object') return 0;
+    if (o == null) return '0';
+    if (typeof o !== 'object') return (typeof o)[0] + ':' + encodeURIComponent(String(o));
     let id = objIds.get(o);
     if (!id) objIds.set(o, id = nextObjId++);
-    return id;
+    return 'o:' + id;
 }
 
 // Tracks both the base palette and per-object/frame color-override objects so
@@ -2675,9 +2677,10 @@ function palSigOf(renderer, colors) {
     return colourKeyOf(colors) + '|' + mode + '|' + (renderer.ssPalette || '') + ovTag;
 }
 
-function setAppState(sig, renderer) {
+function setAppState(sig, renderer, resized) {
     appSig = sig;
     appOwner = sig ? (renderer || null) : null;
+    appResized = !!(sig && resized);
     if (sig && renderer) renderer._lastGpuSig = sig;
 }
 
@@ -2695,6 +2698,7 @@ function freeMeshGL(m) {
         if (m.glFillBuf && m.glFillBuf !== buf3) gl.deleteBuffer(m.glFillBuf);
         if (m.glEdgeBuf && m.glEdgeBuf !== bufInk) gl.deleteBuffer(m.glEdgeBuf);
         if (m.glPalTex && m.glPalTex !== palTex) gl.deleteTexture(m.glPalTex);
+        if (m.glVisTex && m.glVisTex !== visTex) gl.deleteTexture(m.glVisTex);
     }
     m.glFillBuf = null;
     m.glEdgeBuf = null;
@@ -2702,20 +2706,31 @@ function freeMeshGL(m) {
     m.glPalW = 0;
     m.glPalH = 0;
     m.glPalSig = '';
+    m.glVisTex = null;
+    m.glVisW = 0;
+    m.glVisH = 0;
+    m.glVisData = null;
+    m.glVisStamp = '';
 }
 
-function releaseUnsharedLiveGL(keepFill, keepEdge, keepPal) {
+function releaseUnsharedLiveGL(keepFill, keepEdge, keepPal, keepVis) {
     if (!gl) return;
     if (buf3 && buf3 !== keepFill && !isCachedHandle('glFillBuf', buf3)) gl.deleteBuffer(buf3);
     if (bufInk && bufInk !== keepEdge && !isCachedHandle('glEdgeBuf', bufInk)) gl.deleteBuffer(bufInk);
     if (palTex && palTex !== keepPal && !isCachedHandle('glPalTex', palTex)) gl.deleteTexture(palTex);
+    if (visTex && visTex !== keepVis && !isCachedHandle('glVisTex', visTex)) gl.deleteTexture(visTex);
 }
 
-function clearMeshCache() {
+function clearCacheEntries() {
     for (const entry of meshCache.values()) freeMeshGL(entry);
     if (spareMesh && !meshCache.has(spareMesh.sig)) freeMeshGL(spareMesh);
     spareMesh = null;
     meshCache.clear();
+    if (typeof window !== 'undefined' && window.__spareMesh) window.__spareMesh = null;
+}
+
+function clearMeshCache() {
+    clearCacheEntries();
     lastFillBytes = 0;
     lastEdgeBytes = 0;
     appOwner = null;
@@ -3283,7 +3298,7 @@ function initGL(cv) {
     // nothing. Clearing the handles is what makes initGL safe to call twice.
     visTex = null; visW = 0; visH = 0; visData = null; visStamp = '';
     palTex = null; palW = 0; palH = 0;
-    spareMesh = null; meshCache.clear(); lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = '';
+    spareMesh = null; meshCache.clear(); lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false;
     edgeCount = 0;
     residentHasContacts = false;
     residentPluginKey = '';
@@ -3715,20 +3730,41 @@ function bindPaper(prg, cv, amount) {
     gl.activeTexture(gl.TEXTURE0);
 }
 
-function ensureVisTexture(n) {
-    const w = Math.min(4096, Math.max(1, n));
-    const h = Math.ceil(n / w) || 1;
-    if (visTex && visW === w && visH === h) return;
-    visW = w; visH = h;
-    visData = new Uint8Array(w * h).fill(255);
-    if (!visTex) visTex = gl.createTexture();
+function initVisTexStorage() {
     gl.bindTexture(gl.TEXTURE_2D, visTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, w, h, 0, gl.RED, gl.UNSIGNED_BYTE, visData);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, visW, visH, 0, gl.RED, gl.UNSIGNED_BYTE, visData);
+}
+
+// Copy-on-write when mutating a live visibility texture still referenced by meshCache.
+function detachCachedVisTex(preserveContents) {
+    if (!gl || !visTex || !isCachedHandle('glVisTex', visTex)) return;
+    visTex = gl.createTexture();
+    if (visW > 0 && visH > 0) {
+        visData = (preserveContents && visData)
+            ? new Uint8Array(visData)
+            : new Uint8Array(visW * visH).fill(255);
+        initVisTexStorage();
+    } else {
+        visData = null;
+    }
+    visStamp = '';
+}
+
+function ensureVisTexture(n) {
+    const w = Math.min(4096, Math.max(1, n));
+    const h = Math.ceil(n / w) || 1;
+    const shared = isCachedHandle('glVisTex', visTex);
+    if (visTex && !shared && visW === w && visH === h) return;
+    visW = w; visH = h;
+    visData = new Uint8Array(w * h).fill(255);
+    visStamp = '';
+    if (!visTex || shared) visTex = gl.createTexture();
+    initVisTexStorage();
 }
 // THE EDIT. Show, hide, or GHOST one residue's geometry without touching the
 // mesh. The texel is a coverage: 0 hides, 255 draws solid, and everything
@@ -3744,6 +3780,7 @@ function setResidueOpacity(idx, alpha) {
 function setResidueCover(idx, v) {
     if (!visData || idx < 0 || idx >= visData.length) return;
     if (visData[idx] === v) return;
+    detachCachedVisTex(true);
     visData[idx] = v;
     gl.bindTexture(gl.TEXTURE_2D, visTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -3758,6 +3795,7 @@ function setAllResiduesOpacity(alpha) {
 }
 function setAllResiduesCover(v) {
     if (!visData) return;
+    detachCachedVisTex(false);
     visData.fill(v);
     gl.bindTexture(gl.TEXTURE_2D, visTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -3782,6 +3820,7 @@ function applyResidueOpacity(renderer) {
     const stamp = ver + '|' + visW + 'x' + visH + '|' + (map ? map.size : 0)
         + '|' + vid + '|' + (renderer ? renderer.currentObjectName : '');
     if (stamp === visStamp) return;
+    detachCachedVisTex(false);
     visStamp = stamp;
     visData.fill(255);
     if (map && map.size) {
@@ -6358,6 +6397,9 @@ function installParts(parts, scale) {
     if (!nEdge && isCachedHandle('glEdgeBuf', bufInk)) bufInk = null;
     if (palTex && isCachedHandle('glPalTex', palTex)) {
         palTex = null; palW = 0; palH = 0; appPalSig = '';
+    }
+    if (visTex && isCachedHandle('glVisTex', visTex)) {
+        visTex = null; visW = 0; visH = 0; visData = null; visStamp = '';
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, buf3);
     gl.bufferData(gl.ARRAY_BUFFER, fill, gl.STATIC_DRAW);
@@ -9528,6 +9570,11 @@ function captureMesh(sig) {
         glPalW: palW,
         glPalH: palH,
         glPalSig: appPalSig,
+        glVisTex: (gl && visTex) ? visTex : null,
+        glVisW: visW,
+        glVisH: visH,
+        glVisData: visData,
+        glVisStamp: visStamp,
         srCache,
         srKey,
         bytes: lastFillBytes + lastEdgeBytes,
@@ -9539,13 +9586,21 @@ function restoreMeshGL(m, hasEdges) {
     const reuseEdge = !hasEdges || !!(m.glEdgeBuf && gl.isBuffer(m.glEdgeBuf));
     if (reuseFill && reuseEdge) {
         const keepPal = (m.glPalTex && gl.isTexture(m.glPalTex)) ? m.glPalTex : null;
-        releaseUnsharedLiveGL(m.glFillBuf, hasEdges ? m.glEdgeBuf : null, keepPal);
+        const keepVis = !!(m.glVisTex && gl.isTexture(m.glVisTex) && m.glVisData
+            && m.glVisW > 0 && m.glVisH > 0);
+        const visHandle = keepVis ? m.glVisTex : null;
+        releaseUnsharedLiveGL(m.glFillBuf, hasEdges ? m.glEdgeBuf : null, keepPal, visHandle);
         buf3 = m.glFillBuf;
         bufInk = hasEdges ? m.glEdgeBuf : null;
         palTex = keepPal;
         palW = keepPal ? m.glPalW : 0;
         palH = keepPal ? m.glPalH : 0;
         appPalSig = keepPal ? (m.glPalSig || '') : '';
+        visTex = visHandle;
+        visW = keepVis ? m.glVisW : 0;
+        visH = keepVis ? m.glVisH : 0;
+        visData = keepVis ? m.glVisData : null;
+        visStamp = keepVis ? (m.glVisStamp || '') : '';
         return true;
     }
     if (!m.fill || (hasEdges && !m.edges)) return false;
@@ -9553,6 +9608,8 @@ function restoreMeshGL(m, hasEdges) {
     if (hasEdges && (!bufInk || isCachedHandle('glEdgeBuf', bufInk))) bufInk = gl.createBuffer();
     if (palTex && isCachedHandle('glPalTex', palTex)) palTex = null;
     palW = 0; palH = 0; appPalSig = '';
+    if (visTex && isCachedHandle('glVisTex', visTex)) visTex = null;
+    visW = 0; visH = 0; visData = null; visStamp = '';
     gl.bindBuffer(gl.ARRAY_BUFFER, buf3);
     gl.bufferData(gl.ARRAY_BUFFER, m.fill, gl.STATIC_DRAW);
     if (hasEdges && bufInk) {
@@ -9562,6 +9619,7 @@ function restoreMeshGL(m, hasEdges) {
     m.glFillBuf = buf3;
     m.glEdgeBuf = hasEdges ? bufInk : null;
     m.glPalTex = null; m.glPalW = 0; m.glPalH = 0; m.glPalSig = '';
+    m.glVisTex = null; m.glVisW = 0; m.glVisH = 0; m.glVisData = null; m.glVisStamp = '';
     return true;
 }
 
@@ -9611,6 +9669,10 @@ function collectLiveOwners() {
 }
 
 function evictMeshCache(protectedSig) {
+    if (meshCacheMaxEntries <= 0 || meshCacheMaxBytes <= 0) {
+        clearCacheEntries();
+        return;
+    }
     let totalBytes = 0;
     for (const entry of meshCache.values()) {
         if (entry) totalBytes += entry.bytes || 0;
@@ -9647,7 +9709,7 @@ function evictMeshCache(protectedSig) {
  * leaves every second toggle rebuilding.
  */
 function keepMesh(sig, protectedSig) {
-    if (meshCacheMaxEntries <= 0 || meshCacheMaxBytes <= 0) {
+    if (appResized || meshCacheMaxEntries <= 0 || meshCacheMaxBytes <= 0) {
         spareMesh = null;
         return;
     }
@@ -9724,8 +9786,17 @@ function releaseOwner(renderer) {
             freeMeshGL(e);
         }
     }
-    if (spareMesh && spareMesh.owner === renderer) spareMesh = null;
+    if (spareMesh && spareMesh.owner === renderer) {
+        freeMeshGL(spareMesh);
+        spareMesh = null;
+    }
     if (appOwner === renderer) {
+        releaseUnsharedLiveGL(null, null, null, null);
+        buf3 = null; bufInk = null;
+        palTex = null; palW = 0; palH = 0; appPalSig = '';
+        visTex = null; visW = 0; visH = 0; visData = null; visStamp = '';
+        edgeCount = 0;
+        clearResident();
         setAppState(null);
         lastFill = null; lastEdges = null;
         lastFillBytes = 0; lastEdgeBytes = 0;
@@ -10005,9 +10076,9 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
         // rebuild, no station update, nothing to go stale, because nothing
         // about the geometry has changed. tests/resize_reuse.py measures the
         // picture this produces against the same frame rebuilt.
-        if (sig !== appSig && resident && appSig
+        if (sig !== appSig && resident && appSig && appOwner === renderer
             && String(appSig).slice(0, String(appSig).lastIndexOf('|wh')) === sigBody) {
-            setAppState(sig, renderer);
+            setAppState(sig, renderer, true);
         }
         // ...and the topology-only key only when something could use it. It is a
         // second full key built from a dozen terms, every frame, and with the
@@ -10107,6 +10178,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
             if (!stationsOwe) setAppState(sig, renderer);
             else {
                 appOwner = renderer || null;
+                appResized = false;
                 if (renderer) renderer._lastGpuSig = sig;
             }
             appTopoSig = topoSig;
@@ -10781,10 +10853,9 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
             // mutation is not missed - what is dropped is treating a new
             // OBJECT as a new COLOUR.
             if (key !== appColourKey || wantPalSig !== appPalSig) {
-                const keyMoved = key !== appColourKey;
                 appColors = colors;
                 appColourKey = key;
-                if (appPalComplete || !keyMoved) {
+                if (appPalComplete) {
                     recolour();
                     appPalSig = wantPalSig;
                 } else {
@@ -12048,7 +12119,7 @@ function clearResident() { resident = null; }
 function hasGL() { return !!gl; }
 function clearGL() {
     gl = null; spareMesh = null; meshCache.clear();
-    lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; visStamp = '';
+    lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false; visStamp = '';
     ownerHandoffTimes = []; directSuppressUntil = 0; lastRenderOwner = null; directRadius = '';
 }
 function getShow() { return { ribbon: showRibbon, sticks: showSticks }; }
