@@ -716,6 +716,7 @@ function paintCPU(cv, faces, zMin, zMax) {
 // is behind it, and at export resolution the pattern is finer than the ink.
 const CLIP_GLSL = `
 uniform float uClipNear, uClipFar, uClipFade;
+uniform vec2 uViewportOrg;
 // 1 inside the slab, 0 past the fade, a straight ramp between. The mirror of
 // the renderer's own clipCoverage - the two are tested against each other.
 float clipCover(float z) {
@@ -740,7 +741,7 @@ bool clipped(float z, float fade) {
     12.0,  4.0, 14.0,  6.0,
      3.0, 11.0,  1.0,  9.0,
     15.0,  7.0, 13.0,  5.0);
-  ivec2 pxy = ivec2(gl_FragCoord.xy);
+  ivec2 pxy = ivec2(gl_FragCoord.xy - uViewportOrg);
   int bi = (pxy.y - (pxy.y / 4) * 4) * 4 + (pxy.x - (pxy.x / 4) * 4);
   return c < (BAYER[bi] + 0.5) / 16.0;
 }
@@ -2073,16 +2074,18 @@ precision highp float;
 uniform sampler2D uAOTex;
 uniform sampler2D uZTex;
 uniform vec2 uTexel;
+uniform vec2 uUVMax;
 out vec2 fragAO;
 void main() {
-  vec2 uv = gl_FragCoord.xy * uTexel;
+  vec2 uvMin = 0.5 * uTexel;
+  vec2 uv = clamp(gl_FragCoord.xy * uTexel, uvMin, uUVMax);
   float zc = texture(uZTex, uv).r;
   if (zc < -1.0e8) { fragAO = vec2(1.0, 1.0); return; }
   vec2 acc = vec2(0.0);
   float wsum = 0.0;
   for (int y = -2; y <= 1; y++) {
     for (int x = -2; x <= 1; x++) {
-      vec2 uvk = uv + vec2(float(x), float(y)) * uTexel;
+      vec2 uvk = clamp(uv + vec2(float(x), float(y)) * uTexel, uvMin, uUVMax);
       float zn = texture(uZTex, uvk).r;
       if (zn < -1.0e8) continue;
       float w = exp(-abs(zn - zc) * 1.5);
@@ -2097,6 +2100,7 @@ const FSAO = `#version 300 es
 precision highp float;
 uniform sampler2D uZTex;
 uniform vec2 uTexel;           // 1 / size of the depth texture, in pixels
+uniform vec2 uUVMax;
 uniform float uScale;          // device pixels per Angstrom at pe = 1
 uniform float uPersp, uFL;
 uniform float uShadowCut, uShadowMax;   // Angstrom, from REF_LENGTHS
@@ -2109,7 +2113,8 @@ out vec2 fragAO;
 const int NS = 28;             // burial: a wide disc, area-uniform
 const int NT = 10;             // contact: a tight disc, where crossings live
 void main() {
-  vec2 uv = gl_FragCoord.xy * uTexel;
+  vec2 uvMin = 0.5 * uTexel;
+  vec2 uv = clamp(gl_FragCoord.xy * uTexel, uvMin, uUVMax);
   float zc = texture(uZTex, uv).r;
   if (zc < -1.0e8) { fragAO = vec2(1.0, 1.0); return; }   // paper
   float pe = uPersp > 0.5 ? uFL / max(0.1, uFL - zc) : 1.0;
@@ -2142,7 +2147,7 @@ void main() {
     float rr = sqrt(fi);
     float dA = rr * uShadowMax;
     vec2 off = vec2(cos(ang), sin(ang)) * dA * pxPerA;
-    float zs = texture(uZTex, uv + off * uTexel).r;
+    float zs = texture(uZTex, clamp(uv + off * uTexel, uvMin, uUVMax)).r;
     if (zs < -1.0e8) continue;
     float dz = zs - zc;
     if (dz <= uSelfBias) continue;          // behind, or the same tube's bulge
@@ -2156,7 +2161,7 @@ void main() {
     float ang = float(i) * 2.39996323 + rot + 1.1;
     float dA = sqrt(fi) * uTintMax;
     vec2 off = vec2(cos(ang), sin(ang)) * dA * pxPerA;
-    float zs = texture(uZTex, uv + off * uTexel).r;
+    float zs = texture(uZTex, clamp(uv + off * uTexel, uvMin, uUVMax)).r;
     if (zs < -1.0e8) continue;
     if (zs - zc <= uSelfBias) continue;
     maxTint = max(maxTint, tc2 / (tc2 + dA * dA * 2.0));
@@ -2199,6 +2204,8 @@ uniform float uLit;
 uniform float uZOnly;
 uniform float uUseAO;
 uniform vec2 uSizeF;
+uniform vec2 uAOTexel;
+uniform vec2 uAOUVMax;
 uniform sampler2D uAOTex;
 out vec4 fragColor;
 void main() {
@@ -2219,7 +2226,7 @@ void main() {
   // carried the fragment there. The two passes agree by construction and the
   // prepass can go back to the tube's own quad. vA/vB measure y downward from
   // the top, gl_FragCoord upward from the bottom.
-  vec2 vPx = vec2(gl_FragCoord.x, uSizeF.y - gl_FragCoord.y);
+  vec2 vPx = vec2(gl_FragCoord.x - uViewportOrg.x, uSizeF.y - (gl_FragCoord.y - uViewportOrg.y));
   // distance to the segment, in pixels, and how far along it the nearest point is
   vec2 d = vB - vA;
   float L2 = dot(d, d);
@@ -2424,7 +2431,7 @@ void main() {
   // how much lies in front of it. Same constants, same order - see the
   // shading block in core/mol.js.
   if (uUseAO > 0.5 && vNoAO < 0.5) {
-    vec2 ao = texture(uAOTex, gl_FragCoord.xy / uSizeF).rg;
+    vec2 ao = texture(uAOTex, clamp((gl_FragCoord.xy - uViewportOrg) * uAOTexel, 0.5 * uAOTexel, uAOUVMax)).rg;
     col += (1.0 - col) * ((0.50 * ao.g) / 3.0);
     col *= (0.20 + 0.80 * ao.r);
   }
@@ -2469,7 +2476,8 @@ vec3 grainAt(vec3 c) {
   // the 2D frame and a half-tile shift in noise would swamp every real
   // difference. gl_FragCoord.y counts up and canvas y counts down.
   vec2 ctr = uPaperSize * 0.5;
-  vec2 p = vec2(gl_FragCoord.x, uPaperSize.y - gl_FragCoord.y);
+  vec2 localP = gl_FragCoord.xy - uViewportOrg;
+  vec2 p = vec2(localP.x, uPaperSize.y - localP.y);
   vec2 u = (p - ctr) / uGrainK + ctr;
   vec3 g = texture(uPaperTex, u / 128.0).rgb;
   // The canvas does dst*(1-a) + a*dst*src, which is dst * mix(1, src, a) -
@@ -2487,8 +2495,9 @@ vec3 grainAt(vec3 c) {
 const FSCOPY = `#version 300 es
 precision highp float;
 uniform sampler2D uSrc;
+uniform vec2 uViewportOrg;
 out vec4 fragColor;
-void main() { fragColor = texelFetch(uSrc, ivec2(gl_FragCoord.xy), 0); }`;
+void main() { fragColor = texelFetch(uSrc, ivec2(gl_FragCoord.xy - uViewportOrg), 0); }`;
 
 const FSINK = `#version 300 es
 precision highp float;
@@ -2520,6 +2529,8 @@ uniform float uDiscInk;
 // how much of the colour the shadow may take where it is fully buried
 uniform float uAOAmt;
 uniform vec2 uSizeF;
+uniform vec2 uAOTexel;
+uniform vec2 uAOUVMax;
 uniform sampler2D uAOTex;
 ${CLIP_GLSL}
 ${GRAIN_GLSL}
@@ -2599,7 +2610,7 @@ void main() {
     // whole drawing 11 levels LIGHTER with no shadow to show for it: every
     // inked pixel lighter, not one darker, and barely a difference between the
     // crowded places and the bare ones.
-    vec2 ao = texture(uAOTex, gl_FragCoord.xy / uSizeF).rg;
+    vec2 ao = texture(uAOTex, clamp((gl_FragCoord.xy - uViewportOrg) * uAOTexel, 0.5 * uAOTexel, uAOUVMax)).rg;
     col *= (1.0 - uAOAmt) + uAOAmt * ao.r;
   }
   fragColor = vec4(grainAt(col), 1.0);
@@ -3070,6 +3081,47 @@ let zFbo = null, zTex = null, zRb = null;   // the view-depth prepass target
 // THE PICTURE'S OWN TARGET, sharing the prepass's DEPTH renderbuffer - which is
 // the whole point of it (see drawTube).
 let gFbo = null, cTex = null;
+let occTexW = 0, occTexH = 0;     // grow-only bucketed physical dimensions
+let occAllocs = 0, appResizes = 0;
+let activeVX = 0, activeVY = 0, activeW = 0, activeH = 0;
+let maxBackingCache = 0;
+
+function maxGLBackingDim() {
+    if (maxBackingCache > 0) return maxBackingCache;
+    if (!gl) return 4096;
+    const vp = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+    const maxVp = vp ? Math.min(vp[0] || 4096, vp[1] || 4096) : 4096;
+    const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096;
+    const maxRb = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) || 4096;
+    maxBackingCache = Math.max(256, Math.min(4096, maxVp, maxTex, maxRb));
+    return maxBackingCache;
+}
+
+function bucketDim(n) {
+    const req = Math.max(1, Math.round(n));
+    const maxDim = maxGLBackingDim();
+    if (req >= maxDim) return maxDim;
+    const step = req > 512 ? 128 : 64;
+    return Math.min(maxDim, Math.ceil(req / step) * step);
+}
+
+function growCanvasBucket(cv, minW, minH) {
+    const bw = bucketDim(minW);
+    const bh = bucketDim(minH);
+    if (!cv.width || !cv.height || cv.width < minW || cv.height < minH) {
+        cv.width = Math.max(cv.width || 0, bw);
+        cv.height = Math.max(cv.height || 0, bh);
+        if (cv === appCv) appResizes++;
+        return true;
+    }
+    return false;
+}
+
+function setActiveViewport(x, y, w, h) {
+    gl.viewport(x, y, w, h);
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(x, y, w, h);
+}
 let aoFbo = null, aoTex = null;             // its shadow/tint answer
 let aoFbo2 = null, aoTex2 = null;           // ...resolved
 let occW = 0, occH = 0;
@@ -3381,6 +3433,7 @@ function initGL(cv) {
 }
 
 function paintGPU(cv, faces, zMin, zMax, useDepth) {
+    activeVX = 0; activeVY = 0; activeW = cv.width; activeH = cv.height;
     const data = new Float32Array(faces.length * 6 * 6);   // 2 triangles x 6 floats
     let o = 0;
     for (const f of faces) {
@@ -3392,7 +3445,7 @@ function paintGPU(cv, faces, zMin, zMax, useDepth) {
         push(f.q[0]); push(f.q[1]); push(f.q[2]);
         push(f.q[0]); push(f.q[2]); push(f.q[3]);
     }
-    gl.viewport(0, 0, cv.width, cv.height);
+    setActiveViewport(0, 0, cv.width, cv.height);
     // THE CONTROL. Without the depth test WebGL draws in submission order -
     // the painter's algorithm, on the GPU. Diffing the 2D canvas against THAT
     // measures rasterisation alone (fill rules, antialiasing at every face
@@ -3723,7 +3776,7 @@ function bindPaper(prg, cv, amount) {
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, ensurePaperTexture());
     gl.uniform1i(gl.getUniformLocation(prg, 'uPaperTex'), 2);
-    gl.uniform2f(gl.getUniformLocation(prg, 'uPaperSize'), cv.width, cv.height);
+    gl.uniform2f(gl.getUniformLocation(prg, 'uPaperSize'), activeW || cv.width, activeH || cv.height);
     gl.uniform1f(gl.getUniformLocation(prg, 'uGrainK'), K.GRAIN_SCALE);
     gl.uniform1f(gl.getUniformLocation(prg, 'uPencil'),
         Math.max(0, Math.min(1, amount || 0)) * K.STRENGTH);
@@ -6581,14 +6634,16 @@ function runOcclusion(cv, o) {
     // drawing turned white and the density knob did nothing, because the damage
     // was in the palette rather than in the shadow.
         gl.bindFramebuffer(gl.FRAMEBUFFER, aoFbo);
-        gl.viewport(0, 0, cv.width, cv.height);
+        setActiveViewport(0, 0, activeW, activeH);
         gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
         gl.useProgram(progAO);
         const ua = (nm, v) => gl.uniform1f(gl.getUniformLocation(progAO, nm), v);
         gl.activeTexture(gl.TEXTURE4);
         gl.bindTexture(gl.TEXTURE_2D, zTex);
         gl.uniform1i(gl.getUniformLocation(progAO, 'uZTex'), 4);
-        gl.uniform2f(gl.getUniformLocation(progAO, 'uTexel'), 1 / cv.width, 1 / cv.height);
+        gl.uniform2f(gl.getUniformLocation(progAO, 'uTexel'), 1 / occTexW, 1 / occTexH);
+        gl.uniform2f(gl.getUniformLocation(progAO, 'uUVMax'),
+            (activeW - 0.5) / occTexW, (activeH - 0.5) / occTexH);
         ua('uScale', o.scale);
         ua('uPersp', isPersp() ? 1 : 0);
         ua('uFL', focalLength());
@@ -6616,7 +6671,7 @@ function runOcclusion(cv, o) {
 
         // RESOLVE: the 4x4 box that matches the interleaved rotation.
         gl.bindFramebuffer(gl.FRAMEBUFFER, aoFbo2);
-        gl.viewport(0, 0, cv.width, cv.height);
+        setActiveViewport(0, 0, activeW, activeH);
         gl.useProgram(progBlur);
         gl.activeTexture(gl.TEXTURE5);
         gl.bindTexture(gl.TEXTURE_2D, aoTex);
@@ -6624,7 +6679,9 @@ function runOcclusion(cv, o) {
         gl.activeTexture(gl.TEXTURE4);
         gl.bindTexture(gl.TEXTURE_2D, zTex);
         gl.uniform1i(gl.getUniformLocation(progBlur, 'uZTex'), 4);
-        gl.uniform2f(gl.getUniformLocation(progBlur, 'uTexel'), 1 / cv.width, 1 / cv.height);
+        gl.uniform2f(gl.getUniformLocation(progBlur, 'uTexel'), 1 / occTexW, 1 / occTexH);
+        gl.uniform2f(gl.getUniformLocation(progBlur, 'uUVMax'),
+            (activeW - 0.5) / occTexW, (activeH - 0.5) / occTexH);
         const tmB = tmStart('3-blur');
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         tmEnd(tmB);
@@ -8439,7 +8496,7 @@ function drawResident(cv, prm, prmAO) {
         window.__drawStale = residentStations ? !!residentStations.stale : null;
     }
     gl.useProgram(P);
-    gl.viewport(0, 0, cv.width, cv.height);
+    setActiveViewport(activeVX, activeVY, activeW, activeH);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LESS);
     if (!composeKeepFrame) {
@@ -8486,7 +8543,8 @@ function drawResident(cv, prm, prmAO) {
     gl.uniformMatrix3fv(gl.getUniformLocation(P, 'uRot'), false,
         new Float32Array([R[0][0], R[1][0], R[2][0],
             R[0][1], R[1][1], R[2][1], R[0][2], R[1][2], R[2][2]]));
-    gl.uniform2f(gl.getUniformLocation(P, 'uSize'), cv.width, cv.height);
+    gl.uniform2f(gl.getUniformLocation(P, 'uSize'), activeW, activeH);
+    gl.uniform2f(gl.getUniformLocation(P, 'uViewportOrg'), activeVX, activeVY);
     const dzprog3 = shiftZ();
     const zr3 = composeZ || [resident.zMin + dzprog3, resident.zMax + dzprog3];
     gl.uniform2f(gl.getUniformLocation(P, 'uZRange'), zr3[0], zr3[1]);
@@ -8559,11 +8617,12 @@ function drawResident(cv, prm, prmAO) {
     // that matches its interleaved rotation. FSAO reads a depth field and
     // knows nothing about what drew it, which is why this needs no shader of
     // its own - only its own two constants. See cartoonAOSelfBias.
-    const wantAO = !!prmAO && ensureOcc(cv.width, cv.height);
+    const wantAO = !!prmAO && ensureOcc(activeW, activeH);
     if (wantAO) {
         const tmZ = tmStart('c0-prepass');
         gl.bindFramebuffer(gl.FRAMEBUFFER, zFbo);
-        gl.viewport(0, 0, cv.width, cv.height);
+        setActiveViewport(0, 0, activeW, activeH);
+        gl.uniform2f(gl.getUniformLocation(P, 'uViewportOrg'), 0, 0);
         gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
         gl.clearColor(-1e9, 0, 0, 1);       // -1e9 is "no surface here"
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -8583,13 +8642,17 @@ function drawResident(cv, prm, prmAO) {
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, palTex);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        gl.viewport(0, 0, cv.width, cv.height);
+        setActiveViewport(activeVX, activeVY, activeW, activeH);
+        gl.uniform2f(gl.getUniformLocation(P, 'uViewportOrg'), activeVX, activeVY);
         gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
         gl.useProgram(P);
         gl.activeTexture(gl.TEXTURE3);
         gl.bindTexture(gl.TEXTURE_2D, aoTex2);
         gl.uniform1i(gl.getUniformLocation(P, 'uAOTex'), 3);
-        gl.uniform2f(gl.getUniformLocation(P, 'uSizeF'), cv.width, cv.height);
+        gl.uniform2f(gl.getUniformLocation(P, 'uSizeF'), activeW, activeH);
+        gl.uniform2f(gl.getUniformLocation(P, 'uAOTexel'), 1 / occTexW, 1 / occTexH);
+        gl.uniform2f(gl.getUniformLocation(P, 'uAOUVMax'),
+            (activeW - 0.5) / occTexW, (activeH - 0.5) / occTexH);
     }
     u('uUseAO', wantAO ? 1 : 0);
     u('uAOAmt', wantAO && prmAO ? (typeof prmAO.amount === 'number' ? prmAO.amount : 0.8) : 0);
@@ -8688,7 +8751,8 @@ function drawInk(cv, prm) {
     gl.uniformMatrix3fv(gl.getUniformLocation(progInk, 'uRot'), false,
         new Float32Array([R[0][0], R[1][0], R[2][0],
             R[0][1], R[1][1], R[2][1], R[0][2], R[1][2], R[2][2]]));
-    gl.uniform2f(gl.getUniformLocation(progInk, 'uSize'), cv.width, cv.height);
+    gl.uniform2f(gl.getUniformLocation(progInk, 'uSize'), activeW, activeH);
+    gl.uniform2f(gl.getUniformLocation(progInk, 'uViewportOrg'), activeVX, activeVY);
     const dzprogInk = shiftZ();
     const zrInk = composeZ || [resident.zMin + dzprogInk, resident.zMax + dzprogInk];
     gl.uniform2f(gl.getUniformLocation(progInk, 'uZRange'), zrInk[0], zrInk[1]);
@@ -9959,7 +10023,7 @@ function projectPositions(renderer, dw, dh) {
 // what it did for every export before this.
 function bufferFits(w, h) {
     if (!gl) return true;                 // nothing made yet; the caller inits
-    return gl.drawingBufferWidth === w && gl.drawingBufferHeight === h;
+    return gl.drawingBufferWidth >= w && gl.drawingBufferHeight >= h;
 }
 
 function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) {
@@ -10009,10 +10073,15 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
                 appCv = null; setAppState(null); clearResident(); clearGL();
             });
         }
+        const willPresentDirect = canPresent(renderer, ctx, compose);
+        activeVX = 0; activeVY = 0; activeW = w; activeH = h;
         trackRenderOwner(renderer);
         keepOwnerFrame(renderer);   // before the canvas is resized or drawn: it may be another viewer's layer
-        const sizeMoved = appCv.width !== w || appCv.height !== h;
-        if (sizeMoved) { appCv.width = w; appCv.height = h; }
+        if (willPresentDirect) {
+            if (appCv.width !== w || appCv.height !== h) { appCv.width = w; appCv.height = h; }
+        } else {
+            growCanvasBucket(appCv, w, h);
+        }
         // A RESIZE DOES NOT DROP THE CONTEXT, but the first call must make one.
         const hadGl = !!gl;
         if (!gl && !initGL(appCv)) return false;
@@ -10954,7 +11023,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
         // holding, which is why this saves and restores it - or, presenting
         // directly, the layer is placed under that canvas and nothing is copied.
         if (canPresent(renderer, ctx, compose)) presentApp(renderer, ctx);
-        else if (!compose || compose.blit !== false) blitApp(ctx);
+        else if (!compose || compose.blit !== false) blitApp(ctx, activeVX, activeVY, activeW, activeH);
         return true;
     } catch (err) {
         // A FAILURE HERE FALLS BACK, it does not break the viewer. The 2D path
@@ -11438,10 +11507,11 @@ function drawTube(cv, renderer, prm) {
     // by the ratio between the two and drew the structure three times too
     // large. The caller passes the size it is drawing at.
     const dw = (prm && prm.displayWidth > 0 ? prm.displayWidth : 0)
-        || renderer.displayWidth || cv.width;
-    const ratio = dw > 0 ? cv.width / dw : 1;
+        || renderer.displayWidth || activeW;
+    const ratio = dw > 0 ? activeW / dw : 1;
     gl.useProgram(progTube);
-    gl.viewport(0, 0, cv.width, cv.height);
+    setActiveViewport(activeVX, activeVY, activeW, activeH);
+    gl.uniform2f(gl.getUniformLocation(progTube, 'uViewportOrg'), activeVX, activeVY);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LESS);
     gl.depthMask(true);
@@ -11479,7 +11549,7 @@ function drawTube(cv, renderer, prm) {
     gl.uniformMatrix3fv(gl.getUniformLocation(progTube, 'uRot'), false,
         new Float32Array([R[0][0], R[1][0], R[2][0],
             R[0][1], R[1][1], R[2][1], R[0][2], R[1][2], R[2][2]]));
-    gl.uniform2f(gl.getUniformLocation(progTube, 'uSize'), cv.width, cv.height);
+    gl.uniform2f(gl.getUniformLocation(progTube, 'uSize'), activeW, activeH);
     // THE SHIFT, AND THE DEPTH RANGE THAT TRAVELS WITH IT. The range was
     // measured about the centre the instances were built around, and a shift
     // moves every z by the same amount - the rotated shift's z component.
@@ -11501,7 +11571,7 @@ function drawTube(cv, renderer, prm) {
     // buildTube, exactly as the 2D pass bakes it; ramping on top of that would
     // darken the back of the structure twice. It only runs with shadows off.
     u('uDepthCue', 0);
-    gl.uniform2f(gl.getUniformLocation(progTube, 'uSizeF'), cv.width, cv.height);
+    gl.uniform2f(gl.getUniformLocation(progTube, 'uSizeF'), activeW, activeH);
 
     // THE OUTLINE'S WIDTH, needed before the prepass because the prepass has to
     // rasterise EXACTLY the geometry the draw will (see below).
@@ -11512,7 +11582,7 @@ function drawTube(cv, renderer, prm) {
     // carries view z. Then one full-screen pass turns that depth field into the
     // shadow/tint pair the 2D renderer computes on the CPU by testing every
     // segment against every segment in front of it.
-    const wantAO = renderer.shadowEnabled !== false && ensureOcc(cv.width, cv.height);
+    const wantAO = renderer.shadowEnabled !== false && ensureOcc(activeW, activeH);
     // ...AND IN A COMPOSED FRAME IT DRAWS STRAIGHT INTO THE SHARED BUFFER.
     //
     // gFbo is an OPTIMISATION, not the occlusion: it lets the final pass test
@@ -11530,7 +11600,8 @@ function drawTube(cv, renderer, prm) {
     const useG = !!gFbo && !composeZ;
     if (wantAO) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, zFbo);
-        gl.viewport(0, 0, cv.width, cv.height);
+        setActiveViewport(0, 0, activeW, activeH);
+        gl.uniform2f(gl.getUniformLocation(progTube, 'uViewportOrg'), 0, 0);
         gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
         // -1e9 is "no surface here". The occlusion pass tests for it rather
         // than trusting a zero, which is a perfectly ordinary depth.
@@ -11580,11 +11651,17 @@ function drawTube(cv, renderer, prm) {
         // Writing costs nothing here: the rejection that makes this fast is the
         // hardware testing against a buffer that is already complete, and a
         // fragment that passes writes the depth that was already there.
+        const destX = useG ? 0 : activeVX;
+        const destY = useG ? 0 : activeVY;
         gl.bindFramebuffer(gl.FRAMEBUFFER, useG ? gFbo : null);
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, aoTex2);
         gl.uniform1i(gl.getUniformLocation(progTube, 'uAOTex'), 1);
-        gl.viewport(0, 0, cv.width, cv.height);
+        setActiveViewport(destX, destY, activeW, activeH);
+        gl.uniform2f(gl.getUniformLocation(progTube, 'uViewportOrg'), destX, destY);
+        gl.uniform2f(gl.getUniformLocation(progTube, 'uAOTexel'), 1 / occTexW, 1 / occTexH);
+        gl.uniform2f(gl.getUniformLocation(progTube, 'uAOUVMax'),
+            (activeW - 0.5) / occTexW, (activeH - 0.5) / occTexH);
         gl.enable(gl.DEPTH_TEST);
         gl.depthMask(true);
         if (useG) gl.depthFunc(gl.LEQUAL);
@@ -11632,12 +11709,13 @@ function drawTube(cv, renderer, prm) {
     if (wantAO && useG) {
         const tmC = tmStart('5-copy');
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        gl.viewport(0, 0, cv.width, cv.height);
+        setActiveViewport(activeVX, activeVY, activeW, activeH);
         gl.disable(gl.DEPTH_TEST);
         gl.useProgram(progCopy);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, cTex);
         gl.uniform1i(gl.getUniformLocation(progCopy, 'uSrc'), 0);
+        gl.uniform2f(gl.getUniformLocation(progCopy, 'uViewportOrg'), activeVX, activeVY);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         gl.enable(gl.DEPTH_TEST);
         tmEnd(tmC);
@@ -11661,12 +11739,17 @@ function drawTube(cv, renderer, prm) {
 // resize, which is exactly the frame anyone looks at.
 function ensureOcc(w, h) {
     if (!occOk) return false;
-    if (zFbo && occW === w && occH === h) return true;
+    occW = w; occH = h;
+    if (zFbo && occTexW >= w && occTexH >= h) return true;
+    const maxDim = maxGLBackingDim();
+    if (w > maxDim || h > maxDim) return false;
+    const bw = Math.max(occTexW || 0, bucketDim(w));
+    const bh = Math.max(occTexH || 0, bucketDim(h));
     const hadBound = gl.getParameter(gl.TEXTURE_BINDING_2D);
     const tex = (fmt, type, internal) => {
         const t = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, t);
-        gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, fmt, type, null);
+        gl.texImage2D(gl.TEXTURE_2D, 0, internal, bw, bh, 0, fmt, type, null);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -11691,7 +11774,7 @@ function ensureOcc(w, h) {
     // surface is whichever segment happened to be drawn last.
     zRb = gl.createRenderbuffer();
     gl.bindRenderbuffer(gl.RENDERBUFFER, zRb);
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, bw, bh);
     zFbo = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, zFbo);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, zTex, 0);
@@ -11724,9 +11807,9 @@ function ensureOcc(w, h) {
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, zRb);
     const okG = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    occW = w; occH = h;
+    occTexW = bw; occTexH = bh; occAllocs++;
     gl.bindTexture(gl.TEXTURE_2D, hadBound);
-    if (!okZ || !okA || !okB) { occOk = false; return false; }
+    if (!okZ || !okA || !okB) { occOk = false; occTexW = 0; occTexH = 0; return false; }
     if (!okG) { gFbo = null; }      // the draw then goes straight to the canvas
     return true;
 }
@@ -11766,12 +11849,18 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
                 clearResident(); clearGL();
             });
         }
+        const willPresentDirect = canPresent(renderer, ctx, compose);
+        activeVX = 0; activeVY = 0; activeW = w; activeH = h;
         trackRenderOwner(renderer);
         keepOwnerFrame(renderer);   // before the canvas is resized or drawn: it may be another viewer's layer
-        const fresh = !gl || appCv.width !== w || appCv.height !== h;
-        if (appCv.width !== w || appCv.height !== h) { appCv.width = w; appCv.height = h; }
+        const hadGl = !!gl;
+        if (willPresentDirect) {
+            if (appCv.width !== w || appCv.height !== h) { appCv.width = w; appCv.height = h; }
+        } else {
+            growCanvasBucket(appCv, w, h);
+        }
         if (!gl && !initGL(appCv)) return false;
-        if (fresh) tubeSig = null;
+        if (!hadGl) tubeSig = null;
 
         if (!bufferFits(w, h)) return false;
         setRot(renderer.viewerState.rotation);
@@ -11843,7 +11932,7 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
             { outlineWidthPx: S.outlineWidthPx || 0, hasOcclusion: !!S.renderShadows,
                 displayWidth })) return false;
         if (canPresent(renderer, ctx, compose)) presentApp(renderer, ctx);
-        else if (!compose || compose.blit !== false) blitApp(ctx);
+        else if (!compose || compose.blit !== false) blitApp(ctx, activeVX, activeVY, activeW, activeH);
         return true;
     } catch (err) {
         if (window.console) window.console.warn('tube GPU path unavailable:', err);
@@ -12077,11 +12166,17 @@ function directPresent() {
  * because a composed frame's last painter may be the one that declined, and
  * the pixels the first one drew still have to reach the page.
  */
-function blitApp(ctx) {
+function blitApp(ctx, sx, sy, sw, sh) {
     if (!appCv || !ctx || !ctx.drawImage) return false;
     const prev = ctx.getTransform ? ctx.getTransform() : null;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(appCv, 0, 0);
+    const dw = sw || ctx.canvas.width;
+    const dh = sh || ctx.canvas.height;
+    const ox = sx || 0;
+    const oy = Math.max(0, appCv.height - ((sy || 0) + dh));
+    const cw = Math.min(dw, Math.max(0, appCv.width - ox));
+    const ch = Math.min(dh, Math.max(0, appCv.height - oy));
+    if (cw > 0 && ch > 0) ctx.drawImage(appCv, ox, oy, cw, ch, 0, 0, dw, dh);
     if (prev) ctx.setTransform(prev.a, prev.b, prev.c, prev.d, prev.e, prev.f);
     return true;
 }
@@ -12121,6 +12216,7 @@ function clearGL() {
     gl = null; spareMesh = null; meshCache.clear();
     lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false; visStamp = '';
     ownerHandoffTimes = []; directSuppressUntil = 0; lastRenderOwner = null; directRadius = '';
+    occTexW = 0; occTexH = 0; activeVX = 0; activeVY = 0; activeW = 0; activeH = 0; maxBackingCache = 0;
 }
 function getShow() { return { ribbon: showRibbon, sticks: showSticks }; }
 function isCapturing() { return capturing; }
@@ -12403,6 +12499,8 @@ window.py2dmolCartoonGPU = {
     // the GL canvas on the page under the app's, instead of copied into it
     setDirectPresent, directPresent, screenFrame, holdDirect, syncDirect,
     invalidate, setMeshCacheConfig, meshCacheStats, releaseOwner, paramsFromRenderer,
+    occStats: () => ({ occAllocs, appResizes, occW, occH, occTexW, occTexH,
+        appW: appCv ? appCv.width : 0, appH: appCv ? appCv.height : 0 }),
     available, initGL, hasGL, clearGL, setZoomExact,
     setResidueMap, setSize, setPaletteSource, setDefaultParams, setOrtho,
     setPixelRatio, setFocalLength, setPaper, recolour,
