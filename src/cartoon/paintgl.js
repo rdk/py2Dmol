@@ -830,9 +830,11 @@ uniform vec3 uShift;
 uniform float uPersp, uFL;      // 0 = orthographic; uFL is the focal length
 uniform float uFlatCull;
 uniform float uShowRibbon, uShowSticks;
-uniform sampler2D uVis;     // one texel per residue: 0 hides it
+uniform sampler2D uVis;     // RG8 texel per residue: r = cover, g = state bits
 uniform float uVisW;
 uniform float uVisN;    // how many residues the texture actually holds
+uniform float uStateOn;
+uniform vec4 uHoverTint, uSelectTint, uDimTint;
 uniform sampler2D uPal;     // three texels per segment: base, half a, half b
 uniform float uPalW;
 uniform float uShadeAmt, uInnerShade, uHiGain, uKnee, uDepthFloor, uCel, uExact;
@@ -915,6 +917,15 @@ void main() {
   // 8 = a lone atom's disc.
   // All per-face booleans, bit-packed into the one spare slot.
   float aPal = aFlags2.x, aColMode = aFlags2.y;
+  float resCover = 1.0;
+  int resState = 0;
+  if (uVisW > 0.5 && aRes >= 0.0) {
+    int ri = clamp(int(aRes + 0.5), 0, int(uVisN) - 1);
+    int w = int(uVisW);
+    vec2 vs = texelFetch(uVis, ivec2(ri % w, ri / w), 0).rg;
+    resCover = vs.r;
+    if (uStateOn > 0.5) resState = int(floor(vs.g * 255.0 + 0.5));
+  }
   // 🔴 THE TWO-TONE, DECIDED HERE AND NOT BAKED. aColMode 3 marks a face that
   // CAN take the pale inner tint - a broad face of an uncoloured Richardson
   // helix - and this is where it finds out whether it does. aK is the piece's
@@ -1138,6 +1149,11 @@ void main() {
   }
   else if (aColMode > 1.5) base = vec3(244.0, 246.0, 240.0);
   else if (aColMode > 0.5) base = base + (vec3(255.0) - base) * 0.68;
+  if (uStateOn > 0.5 && resState > 0) {
+    if ((resState & 1) != 0) base = mix(base, uDimTint.rgb, uDimTint.a);
+    if ((resState & 2) != 0) base = mix(base, uSelectTint.rgb, uSelectTint.a);
+    if ((resState & 4) != 0) base = mix(base, uHoverTint.rgb, uHoverTint.a);
+  }
   // straight through: no light, no depth blend, no cel banding (except a
   // lone-atom disc, which takes depth blend here and 2D band shading in FS)
   vCol = aUnlit > 0.5
@@ -1176,12 +1192,7 @@ void main() {
   // A NEGATIVE RESIDUE BELONGS TO NO RESIDUE - a plugin's ball or triangle -
   // and no residue's visibility hides it, as the edge shader already reads -1.
   if (show >= 0.5 && uVisW > 0.5 && aRes >= 0.0) {
-    // clamped: an out-of-range texelFetch returns 0, which reads as hidden, so
-    // a stray index does not silently delete geometry
-    int ri = clamp(int(aRes + 0.5), 0, int(uVisN) - 1);
-    int w = int(uVisW);
-    float cover = texelFetch(uVis, ivec2(ri % w, ri / w), 0).r;
-    if (cover <= 0.0) show = 0.0; else vFade = cover;
+    if (resCover <= 0.0) show = 0.0; else vFade = resCover;
   }
   if (show < 0.5) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
   // ...and a double-sided face is never culled: there is no back of it to be on.
@@ -1912,6 +1923,8 @@ in float aNoAO;
 in float aResA, aResB;
 uniform sampler2D uVis;
 uniform float uVisW, uVisN;
+uniform float uStateOn;
+uniform vec4 uHoverTint, uSelectTint, uDimTint;
 out float vFade;
 uniform mat3 uRot;
 uniform vec2 uSize;
@@ -1954,21 +1967,38 @@ void main() {
   // geometry. A contact is annotation laid across the chain and keeps its own
   // ends, so it is not ghosted with the residues it happens to touch.
   vFade = 1.0;
+  int stA = 0, stB = 0;
   if (uVisW > 0.5 && aNoAO < 0.5) {
     int w = int(uVisW);
     int ra = clamp(int(aResA + 0.5), 0, int(uVisN) - 1);
     int rb = clamp(int(aResB + 0.5), 0, int(uVisN) - 1);
-    float ca = texelFetch(uVis, ivec2(ra % w, ra / w), 0).r;
-    float cb = texelFetch(uVis, ivec2(rb % w, rb / w), 0).r;
-    vFade = (ca + cb) * 0.5;
+    vec2 va = texelFetch(uVis, ivec2(ra % w, ra / w), 0).rg;
+    vec2 vb = texelFetch(uVis, ivec2(rb % w, rb / w), 0).rg;
+    vFade = (va.r + vb.r) * 0.5;
     // ...and a segment with nothing left of it is dropped outright rather than
     // dithered down to no pixels, which is what the fills do at zero.
     if (vFade <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+    if (uStateOn > 0.5) {
+      stA = int(floor(va.g * 255.0 + 0.5));
+      stB = int(floor(vb.g * 255.0 + 0.5));
+    }
   }
   vJColA = vec3(floor(aJCol.x / 65536.0),
       floor(mod(aJCol.x / 256.0, 256.0)), floor(mod(aJCol.x, 256.0))) / 255.0;
   vJColB = vec3(floor(aJCol.y / 65536.0),
       floor(mod(aJCol.y / 256.0, 256.0)), floor(mod(aJCol.y, 256.0))) / 255.0;
+  if (uStateOn > 0.5) {
+    if (stA > 0) {
+      if ((stA & 1) != 0) vJColA = mix(vJColA, uDimTint.rgb, uDimTint.a);
+      if ((stA & 2) != 0) vJColA = mix(vJColA, uSelectTint.rgb, uSelectTint.a);
+      if ((stA & 4) != 0) vJColA = mix(vJColA, uHoverTint.rgb, uHoverTint.a);
+    }
+    if (stB > 0) {
+      if ((stB & 1) != 0) vJColB = mix(vJColB, uDimTint.rgb, uDimTint.a);
+      if ((stB & 2) != 0) vJColB = mix(vJColB, uSelectTint.rgb, uSelectTint.a);
+      if ((stB & 4) != 0) vJColB = mix(vJColB, uHoverTint.rgb, uHoverTint.a);
+    }
+  }
   // ONE TONE PER SEGMENT, and that is the point. The style is flat segments
   // with a dark rim, not lit tubes: the shading has to be constant across a
   // capsule or it stops reading as a flat mark. So the depth cue is computed
@@ -1981,6 +2011,14 @@ void main() {
   float zMid = (a.z + b.z) * 0.5;
   float near01 = clamp((zMid - uZRange.x) / max(1e-6, uZRange.y - uZRange.x), 0.0, 1.0);
   vTCol = (aTCol / 255.0) * (uDepthCue > 0.5 ? (0.74 + 0.26 * near01) : 1.0);
+  if (uStateOn > 0.5 && aNoAO < 0.5) {
+    int stSeg = ((stA & stB & 1) != 0 ? 1 : 0) | ((stA | stB) & 6);
+    if (stSeg > 0) {
+      if ((stSeg & 1) != 0) vTCol = mix(vTCol, uDimTint.rgb, uDimTint.a);
+      if ((stSeg & 2) != 0) vTCol = mix(vTCol, uSelectTint.rgb, uSelectTint.a);
+      if ((stSeg & 4) != 0) vTCol = mix(vTCol, uHoverTint.rgb, uHoverTint.a);
+    }
+  }
   // THE RADIUS FOLLOWS THE PERSPECTIVE, averaged over the segment, which is
   // what the 2D pass does: it scales the stroke by the mean of its two ends'
   // perspective factors rather than per pixel.
@@ -3363,7 +3401,7 @@ function initGL(cv) {
     // creators both short-circuit when the handle is already set - so after a
     // renderer switch they were rebound from the dead context and silently did
     // nothing. Clearing the handles is what makes initGL safe to call twice.
-    visTex = null; visW = 0; visH = 0; visData = null; visStamp = '';
+    visTex = null; visW = 0; visH = 0; visData = null; visStamp = ''; visStateStamp = '';
     palTex = null; palW = 0; palH = 0;
     spareMesh = null; meshCache.clear(); lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false;
     edgeCount = 0;
@@ -3798,6 +3836,12 @@ function bindPaper(prg, cv, amount) {
     gl.activeTexture(gl.TEXTURE0);
 }
 
+function makeDefaultVisData(texels, cover = 255) {
+    const out = new Uint8Array(texels * 2);
+    for (let i = 0; i < texels; i++) out[i * 2] = cover;
+    return out;
+}
+
 function initVisTexStorage() {
     gl.bindTexture(gl.TEXTURE_2D, visTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
@@ -3805,7 +3849,7 @@ function initVisTexStorage() {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, visW, visH, 0, gl.RED, gl.UNSIGNED_BYTE, visData);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, visW, visH, 0, gl.RG, gl.UNSIGNED_BYTE, visData);
 }
 
 // Copy-on-write when mutating a live visibility texture still referenced by meshCache.
@@ -3815,12 +3859,13 @@ function detachCachedVisTex(preserveContents) {
     if (visW > 0 && visH > 0) {
         visData = (preserveContents && visData)
             ? new Uint8Array(visData)
-            : new Uint8Array(visW * visH).fill(255);
+            : makeDefaultVisData(visW * visH, 255);
         initVisTexStorage();
     } else {
         visData = null;
     }
     visStamp = '';
+    visStateStamp = '';
 }
 
 function ensureVisTexture(n) {
@@ -3829,15 +3874,15 @@ function ensureVisTexture(n) {
     const shared = isCachedHandle('glVisTex', visTex);
     if (visTex && !shared && visW === w && visH === h) return;
     visW = w; visH = h;
-    visData = new Uint8Array(w * h).fill(255);
+    visData = makeDefaultVisData(w * h, 255);
     visStamp = '';
+    visStateStamp = '';
     if (!visTex || shared) visTex = gl.createTexture();
     initVisTexStorage();
 }
 // THE EDIT. Show, hide, or GHOST one residue's geometry without touching the
-// mesh. The texel is a coverage: 0 hides, 255 draws solid, and everything
-// between is dropped through the fragment shader's ordered dither - so an
-// opacity is one texel write, no capture and no rebuild. See VS3D.
+// mesh. The texel is a coverage (R) + state bitmask (G): 0 hides, 255 draws
+// solid, and everything between is dropped through ordered dither. See VS3D.
 function setResidueVisible(idx, on) {
     setResidueCover(idx, on ? 255 : 0);
 }
@@ -3846,14 +3891,15 @@ function setResidueOpacity(idx, alpha) {
     setResidueCover(idx, Math.round(a * 255));
 }
 function setResidueCover(idx, v) {
-    if (!visData || idx < 0 || idx >= visData.length) return;
-    if (visData[idx] === v) return;
+    const texels = visData ? (visData.length >> 1) : 0;
+    if (!visData || idx < 0 || idx >= texels) return;
+    if (visData[idx * 2] === v) return;
     detachCachedVisTex(true);
-    visData[idx] = v;
+    visData[idx * 2] = v;
     gl.bindTexture(gl.TEXTURE_2D, visTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, idx % visW, Math.floor(idx / visW), 1, 1,
-        gl.RED, gl.UNSIGNED_BYTE, visData.subarray(idx, idx + 1));
+        gl.RG, gl.UNSIGNED_BYTE, visData.subarray(idx * 2, idx * 2 + 2));
 }
 function setAllResiduesVisible(on) {
     setAllResiduesCover(on ? 255 : 0);
@@ -3864,44 +3910,101 @@ function setAllResiduesOpacity(alpha) {
 function setAllResiduesCover(v) {
     if (!visData) return;
     detachCachedVisTex(false);
-    visData.fill(v);
+    const texels = visData.length >> 1;
+    for (let i = 0; i < texels; i++) visData[i * 2] = v;
     gl.bindTexture(gl.TEXTURE_2D, visTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, visW, visH, gl.RED, gl.UNSIGNED_BYTE, visData);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, visW, visH, gl.RG, gl.UNSIGNED_BYTE, visData);
 }
 
-// WHAT THE RENDERER SAYS IS GHOSTED, onto the texture. `residueOpacity` is a
-// Map of position index to a number in 0..1, or null for "all solid"; the
-// stamp is the renderer's own counter beside the texture's shape, so a rebuild
-// (which resizes it and fills it solid) re-applies and a still frame does not.
 let visStamp = '';
+let visStateStamp = '';
+let visStateUploads = 0;
 function applyResidueOpacity(renderer) {
     if (!gl || !visData || !visTex) return;
-    // ...FROM THE OBJECTS THAT ARE DRAWN, each in its own numbering - see
-    // drawnOpacity in core/mol.js. The fade belongs to the object, so adding
-    // another one cannot take it away and loading another cannot inherit it.
     const map = (renderer && typeof renderer.drawnOpacity === 'function')
         ? renderer.drawnOpacity() : null;
     const ver = (renderer && renderer._opacityVersion) || 0;
+    const hs = (renderer && renderer._highlightState) || null;
+    const sVer = (renderer && renderer._highlightStateVersion) || 0;
     // Separate viewers can share a default object name (e.g. 'structure') on the same visTex.
     const vid = (renderer && renderer.viewerId) || '';
+    const obj = (renderer && renderer.currentObjectName) || '';
     const stamp = ver + '|' + visW + 'x' + visH + '|' + (map ? map.size : 0)
-        + '|' + vid + '|' + (renderer ? renderer.currentObjectName : '');
-    if (stamp === visStamp) return;
-    detachCachedVisTex(false);
+        + '|' + vid + '|' + obj;
+    const stateStamp = sVer + '|' + visW + 'x' + visH + '|' + vid + '|' + obj;
+    if (stamp === visStamp && stateStamp === visStateStamp) return;
+    detachCachedVisTex(true);
     visStamp = stamp;
-    visData.fill(255);
+    visStateStamp = stateStamp;
+    const texels = visData.length >> 1;
+    const useState = !!(hs && (hs.dimUnmarked || hs.dimmed || hs.selected || hs.hovered));
+    const dimUnmarked = !!(useState && hs.dimUnmarked);
+    const dimCover = (useState && typeof hs.dimCover === 'number')
+        ? Math.round(Math.max(0, Math.min(1, hs.dimCover)) * 255)
+        : 255;
+    const baseCover = dimUnmarked ? dimCover : 255;
+    const baseState = dimUnmarked ? 1 : 0;
+    for (let i = 0; i < texels; i++) {
+        visData[i * 2] = baseCover;
+        visData[i * 2 + 1] = baseState;
+    }
     if (map && map.size) {
         for (const [idx, a] of map) {
-            if (idx >= 0 && idx < visData.length) {
-                visData[idx] = Math.round(Math.max(0, Math.min(1, +a)) * 255);
+            if (idx >= 0 && idx < texels) {
+                visData[idx * 2] = Math.round(Math.max(0, Math.min(1, +a)) * 255);
             }
         }
     }
-    // Single full-texture upload replaces 1 texSubImage2D call per faded residue.
+    if (useState) {
+        if (hs.dimmed) {
+            for (const idx of hs.dimmed) {
+                if (idx >= 0 && idx < texels) {
+                    visData[idx * 2 + 1] |= 1;
+                    if (typeof hs.dimCover === 'number' && (!map || !map.has(idx))) {
+                        visData[idx * 2] = dimCover;
+                    }
+                }
+            }
+        }
+        if (hs.selected) {
+            for (const idx of hs.selected) {
+                if (idx >= 0 && idx < texels) {
+                    visData[idx * 2 + 1] = (visData[idx * 2 + 1] & ~1) | 2;
+                    if (!map || !map.has(idx)) visData[idx * 2] = 255;
+                }
+            }
+        }
+        if (hs.hovered) {
+            for (const idx of hs.hovered) {
+                if (idx >= 0 && idx < texels) {
+                    visData[idx * 2 + 1] = (visData[idx * 2 + 1] & ~1) | 4;
+                    if (!map || !map.has(idx)) visData[idx * 2] = 255;
+                }
+            }
+        }
+        visStateUploads++;
+    }
     gl.bindTexture(gl.TEXTURE_2D, visTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, visW, visH, gl.RED, gl.UNSIGNED_BYTE, visData);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, visW, visH, gl.RG, gl.UNSIGNED_BYTE, visData);
+}
+
+function uploadStateUniforms(prg, renderer, norm255) {
+    const hs = renderer && renderer._highlightState;
+    const on = !!(hs && (hs.dimUnmarked || hs.dimmed || hs.selected || hs.hovered));
+    gl.uniform1f(gl.getUniformLocation(prg, 'uStateOn'), on ? 1 : 0);
+    if (!on) return;
+    const k = norm255 ? 1 / 255 : 1;
+    const hv = hs.hoverColor || [245, 194, 66, 0.92];
+    const sv = hs.selectColor || [96, 178, 255, 0.85];
+    const dv = hs.dimColor || [120, 128, 142, 0.52];
+    gl.uniform4f(gl.getUniformLocation(prg, 'uHoverTint'),
+        hv[0] * k, hv[1] * k, hv[2] * k, typeof hv[3] === 'number' ? hv[3] : 0.92);
+    gl.uniform4f(gl.getUniformLocation(prg, 'uSelectTint'),
+        sv[0] * k, sv[1] * k, sv[2] * k, typeof sv[3] === 'number' ? sv[3] : 0.85);
+    gl.uniform4f(gl.getUniformLocation(prg, 'uDimTint'),
+        dv[0] * k, dv[1] * k, dv[2] * k, typeof dv[3] === 'number' ? dv[3] : 0.52);
 }
 
 // THE PALETTE, as a texture. Three texels per segment - its own colour and the
@@ -6467,7 +6570,7 @@ function installParts(parts, scale) {
         palTex = null; palW = 0; palH = 0; appPalSig = '';
     }
     if (visTex && isCachedHandle('glVisTex', visTex)) {
-        visTex = null; visW = 0; visH = 0; visData = null; visStamp = '';
+        visTex = null; visW = 0; visH = 0; visData = null; visStamp = ''; visStateStamp = '';
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, buf3);
     gl.bufferData(gl.ARRAY_BUFFER, fill, gl.STATIC_DRAW);
@@ -8593,6 +8696,7 @@ function drawResident(cv, prm, prmAO) {
     gl.uniform1f(gl.getUniformLocation(P, 'uVisW'), visTex ? visW : 0);
     gl.uniform1f(gl.getUniformLocation(P, 'uVisN'),
         (resMap && resMap.nBase) ? resMap.nBase : 1);
+    uploadStateUniforms(P, (prm && prm.renderer) || appOwner, false);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, palTex);
     gl.uniform1i(gl.getUniformLocation(P, 'uPal'), 1);
@@ -9654,6 +9758,7 @@ function captureMesh(sig) {
         glVisH: visH,
         glVisData: visData,
         glVisStamp: visStamp,
+        glVisStateStamp: visStateStamp,
         srCache,
         srKey,
         bytes: lastFillBytes + lastEdgeBytes,
@@ -9680,6 +9785,7 @@ function restoreMeshGL(m, hasEdges) {
         visH = keepVis ? m.glVisH : 0;
         visData = keepVis ? m.glVisData : null;
         visStamp = keepVis ? (m.glVisStamp || '') : '';
+        visStateStamp = keepVis ? (m.glVisStateStamp || '') : '';
         return true;
     }
     if (!m.fill || (hasEdges && !m.edges)) return false;
@@ -9688,7 +9794,7 @@ function restoreMeshGL(m, hasEdges) {
     if (palTex && isCachedHandle('glPalTex', palTex)) palTex = null;
     palW = 0; palH = 0; appPalSig = '';
     if (visTex && isCachedHandle('glVisTex', visTex)) visTex = null;
-    visW = 0; visH = 0; visData = null; visStamp = '';
+    visW = 0; visH = 0; visData = null; visStamp = ''; visStateStamp = '';
     gl.bindBuffer(gl.ARRAY_BUFFER, buf3);
     gl.bufferData(gl.ARRAY_BUFFER, m.fill, gl.STATIC_DRAW);
     if (hasEdges && bufInk) {
@@ -9873,7 +9979,7 @@ function releaseOwner(renderer) {
         releaseUnsharedLiveGL(null, null, null, null);
         buf3 = null; bufInk = null;
         palTex = null; palW = 0; palH = 0; appPalSig = '';
-        visTex = null; visW = 0; visH = 0; visData = null; visStamp = '';
+        visTex = null; visW = 0; visH = 0; visData = null; visStamp = ''; visStateStamp = '';
         edgeCount = 0;
         clearResident();
         setAppState(null);
@@ -11042,6 +11148,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
         // rebuild would be quietly undone. Applying it on the frame, against a
         // stamp, costs one comparison when nothing has moved.
         applyResidueOpacity(renderer);
+        prm.renderer = renderer;
         drawResident(appCv, prm, aoOpts);
         projectPositions(renderer, displayWidth, displayHeight);
         // ...and onto the canvas the app owns, under whatever transform it is
@@ -11571,6 +11678,7 @@ function drawTube(cv, renderer, prm) {
     gl.uniform1i(gl.getUniformLocation(progTube, 'uVis'), 0);
     u('uVisW', visTex ? visW : 0);
     u('uVisN', (resMap && resMap.nBase) ? resMap.nBase : 1);
+    uploadStateUniforms(progTube, renderer, true);
     gl.uniformMatrix3fv(gl.getUniformLocation(progTube, 'uRot'), false,
         new Float32Array([R[0][0], R[1][0], R[2][0],
             R[0][1], R[1][1], R[2][1], R[0][2], R[1][2], R[2][2]]));
@@ -12301,7 +12409,7 @@ function clearResident() { resident = null; }
 function hasGL() { return !!gl; }
 function clearGL() {
     gl = null; spareMesh = null; meshCache.clear();
-    lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false; visStamp = '';
+    lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false; visStamp = ''; visStateStamp = '';
     ownerHandoffTimes = []; directSuppressUntil = 0; lastRenderOwner = null; directRadius = '';
     occTexW = 0; occTexH = 0; activeVX = 0; activeVY = 0; activeW = 0; activeH = 0; maxBackingCache = 0;
 }
@@ -12586,7 +12694,7 @@ window.py2dmolCartoonGPU = {
     // the GL canvas on the page under the app's, instead of copied into it
     setDirectPresent, directPresent, screenFrame, holdDirect, syncDirect,
     invalidate, setMeshCacheConfig, meshCacheStats, releaseOwner, paramsFromRenderer,
-    occStats: () => ({ occAllocs, appResizes, aoPasses, aoSkipsMotion,
+    occStats: () => ({ occAllocs, appResizes, aoPasses, aoSkipsMotion, visStateUploads,
         occW, occH, occTexW, occTexH,
         appW: appCv ? appCv.width : 0, appH: appCv ? appCv.height : 0 }),
     available, initGL, hasGL, clearGL, setZoomExact,

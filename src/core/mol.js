@@ -5107,6 +5107,16 @@ function initializePy2DmolViewer(containerElement, viewerId) {
          * @param {*} sel      any selector selectTo takes, or null for all
          * @param {number} a   0 hides, 1 is solid; anything between ghosts
          */
+        /**
+         * Set transient GPU per-residue highlight/selection/dim state without
+         * rebuilding residue colors or palette textures.
+         */
+        setHighlightState(spec, skipRender = false) {
+            this._highlightState = spec || null;
+            this._highlightStateVersion = (this._highlightStateVersion || 0) + 1;
+            if (!skipRender) this.render('highlight-state');
+        }
+
         setOpacity(sel, alphaIn) {
             const alpha = Math.max(0, Math.min(1, Number(alphaIn)));
             // 🔴 ON THE OBJECT, IN THE OBJECT'S OWN NUMBERING - like its side
