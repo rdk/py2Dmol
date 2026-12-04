@@ -12329,6 +12329,14 @@ function initializePy2DmolViewer(containerElement, viewerId) {
          */
         _ensurePickProjection() {
             this._ensureRotated();
+            const ap = this._appPickPending;
+            if (ap) {
+                this._appPickPending = null;
+                const G = (typeof window !== 'undefined') ? window.py2dmolCartoonGPU : null;
+                if (G && typeof G.projectPending === 'function') {
+                    G.projectPending(this, ap, null);
+                }
+            }
             const p = this._pickPending;
             if (p) {
                 this._pickPending = null;
@@ -12565,6 +12573,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             // positions - the card has them - and the two things that do
             // (pickResidueAt, _paintSelectionHalo) run on an event, not on a
             // frame. What is recorded is enough to do it when one of them asks.
+            this._appPickPending = null;
             this._pickPending = { dw: displayWidth, dh: displayHeight, scale };
             return true;
         }
@@ -12639,6 +12648,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
         _invalidateScreenProjection() {
             this.screenFrameId++;
             this._pickPending = null;
+            this._appPickPending = null;
         }
 
         /* WHAT A PROJECTION NEEDS THAT DOES NOT CHANGE PER POSITION. Same
@@ -12708,6 +12718,13 @@ function initializePy2DmolViewer(containerElement, viewerId) {
          * and the caller falls back to the full projection.
          */
         _projectMarks(marks) {
+            const ap = this._appPickPending;
+            if (ap && marks && marks.size) {
+                const G = (typeof window !== 'undefined') ? window.py2dmolCartoonGPU : null;
+                if (G && typeof G.projectPending === 'function') {
+                    return G.projectPending(this, ap, marks);
+                }
+            }
             const p = this._pickPending;
             if (!p || !marks || !marks.size) return false;
             const np = this.coords.length;

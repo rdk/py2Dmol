@@ -3121,6 +3121,7 @@ let zFbo = null, zTex = null, zRb = null;   // the view-depth prepass target
 let gFbo = null, cTex = null;
 let occTexW = 0, occTexH = 0;     // grow-only bucketed physical dimensions
 let occAllocs = 0, appResizes = 0, aoPasses = 0, aoSkipsMotion = 0;
+let projectCalls = 0, projectMarkCalls = 0;
 let activeVX = 0, activeVY = 0, activeW = 0, activeH = 0;
 let maxBackingCache = 0;
 
@@ -10052,66 +10053,93 @@ function spanFit(displayWidth, displayHeight, half) {
 // THE SAME PROJECTION THE 2D TAIL DOES, from the captured model-space drawn
 // positions. Display pixels, because that is the space every consumer of
 // screenX/screenY works in.
-function projectPositions(renderer, dw, dh) {
-    const n = renderer.coords ? renderer.coords.length : 0;
-    if (!appPos || !renderer.screenX || renderer.screenX.length < n) return;
+function captureAppProjection(renderer, dw, dh) {
+    if (!appPos || !appPos.length) return null;
     const R = currentRot();
-    const persp = isPersp();
-    const fl = focalLength();
+    return {
+        appPos,
+        rot: [
+            [R[0][0], R[0][1], R[0][2]],
+            [R[1][0], R[1][1], R[1][2]],
+            [R[2][0], R[2][1], R[2][2]],
+        ],
+        viewShift: [viewShift[0], viewShift[1], viewShift[2]],
+        persp: isPersp(),
+        fl: focalLength(),
+        sc: drawScale() / pixelRatio,
+        dw,
+        dh,
+    };
+}
+
+function projectPositions(renderer, dw, dh, snap, onlySet) {
+    const n = renderer.coords ? renderer.coords.length : 0;
+    const src = snap ? snap.appPos : appPos;
+    if (!src || !renderer.screenX || renderer.screenX.length < n) return false;
+    const R = snap ? snap.rot : currentRot();
+    const persp = snap ? snap.persp : isPersp();
+    const fl = snap ? snap.fl : focalLength();
     // EXACTLY WHAT THE FILLS ARE DRAWN AT, in display pixels: the mesh's scale
     // carries the zoom and the view span it was captured under, and drawScale
     // divides both out and applies the live ones. A halo that used a different
     // scale from the picture it sits on is a halo in the wrong place.
-    const sc = drawScale() / pixelRatio;
-    const cx = dw / 2;
-    const cy = dh / 2;
+    const sc = snap ? snap.sc : (drawScale() / pixelRatio);
+    const outW = snap ? snap.dw : dw;
+    const outH = snap ? snap.dh : dh;
+    const vs = snap ? snap.viewShift : viewShift;
+    const cx = outW / 2;
+    const cy = outH / 2;
     renderer.screenFrameId++;
     const fid = renderer.screenFrameId;
-    // THE VISIBILITY MASK IS A SET, and the renderer's own test for it is
-    // `!mask || mask.has(i)`. Indexing it like an array - which is what this
-    // did - returns undefined for EVERY residue, so every one was marked
-    // invalid and no screen position was ever written. The arrays then kept
-    // whatever the last 2D render left in them: exactly right until the model
-    // turned, and steadily wrong afterwards. Precisely the fault this function
-    // exists to fix, reintroduced one line below the fix.
     const mask = renderer.visiblePositions;
-    // ...and a SELECTED position is projected whether or not it is drawn: the
-    // band over it says where the selection is, which is worth most when the
-    // thing itself is hidden. See _projectForPicking, which does the same.
     const marked = renderer.selectionInk ? renderer.selectionInk() : renderer.residueSelection;
     const shown = (i) => !mask || (mask.has ? mask.has(i) : !!mask[i])
         || !!(marked && marked.has(i));
     const lw = (renderer.lineWidth || 3.0) * sc;
-    for (let i = 0; i < n; i++) {
+    const projectOne = (i) => {
         const o = i * 3;
-        if (o + 2 >= appPos.length || !(appPos[o] === appPos[o])) {
+        if (o + 2 >= src.length || !(src[o] === src[o])) {
             renderer.screenValid[i] = 0;
-            continue;
+            return;
         }
-        if (!shown(i)) { renderer.screenValid[i] = 0; continue; }
-        const x = appPos[o] + viewShift[0];
-        const y = appPos[o + 1] + viewShift[1];
-        const z = appPos[o + 2] + viewShift[2];
+        if (!shown(i)) { renderer.screenValid[i] = 0; return; }
+        const x = src[o] + vs[0];
+        const y = src[o + 1] + vs[1];
+        const z = src[o + 2] + vs[2];
         const vx = R[0][0] * x + R[0][1] * y + R[0][2] * z;
         const vy = R[1][0] * x + R[1][1] * y + R[1][2] * z;
         const vz = R[2][0] * x + R[2][1] * y + R[2][2] * z;
         let pe = 1;
         if (persp) {
             const dz = fl - vz;
-            if (dz <= 0.1) { renderer.screenValid[i] = 0; continue; }
+            if (dz <= 0.1) { renderer.screenValid[i] = 0; return; }
             pe = fl / dz;
         }
         renderer.screenX[i] = cx + vx * sc * pe;
         renderer.screenY[i] = cy - vy * sc * pe;
-        // the renderer's own rule for both radii - see _positionRadiiPx, and
-        // the note beside the same call in cartoon/geom.js. wm 0.5 is this
-        // line's own `lw * 0.25 * pe`.
         const rr = renderer._positionRadiiPx
             ? renderer._positionRadiiPx(i, lw, 0.5, pe, sc) : null;
         renderer.screenRadius[i] = rr ? rr.pick : Math.max(2, lw * 0.25 * pe);
         if (rr && renderer.screenDrawRadius) renderer.screenDrawRadius[i] = rr.drawn;
         renderer.screenValid[i] = fid;
+    };
+    if (onlySet && onlySet.size) {
+        projectMarkCalls++;
+        for (const i of onlySet) {
+            if (i >= 0 && i < n) projectOne(i);
+        }
+        return true;
     }
+    projectCalls++;
+    for (let i = 0; i < n; i++) projectOne(i);
+    renderer._pickIdx = null;
+    if (renderer._appPickPending === snap) renderer._appPickPending = null;
+    return true;
+}
+
+function projectPending(renderer, snap, onlySet) {
+    if (!renderer || !snap) return false;
+    return projectPositions(renderer, snap.dw, snap.dh, snap, onlySet);
 }
 
 /* The entry itself. Returns true if it drew, false if the caller should fall
@@ -11150,7 +11178,8 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
         applyResidueOpacity(renderer);
         prm.renderer = renderer;
         drawResident(appCv, prm, aoOpts);
-        projectPositions(renderer, displayWidth, displayHeight);
+        if (!compose) renderer._pickPending = null;
+        renderer._appPickPending = captureAppProjection(renderer, displayWidth, displayHeight);
         // ...and onto the canvas the app owns, under whatever transform it is
         // holding, which is why this saves and restores it - or, presenting
         // directly, the layer is placed under that canvas and nothing is copied.
@@ -12695,8 +12724,10 @@ window.py2dmolCartoonGPU = {
     setDirectPresent, directPresent, screenFrame, holdDirect, syncDirect,
     invalidate, setMeshCacheConfig, meshCacheStats, releaseOwner, paramsFromRenderer,
     occStats: () => ({ occAllocs, appResizes, aoPasses, aoSkipsMotion, visStateUploads,
+        projectCalls, projectMarkCalls,
         occW, occH, occTexW, occTexH,
         appW: appCv ? appCv.width : 0, appH: appCv ? appCv.height : 0 }),
+    projectPositions, projectPending,
     available, initGL, hasGL, clearGL, setZoomExact,
     setResidueMap, setSize, setPaletteSource, setDefaultParams, setOrtho,
     setPixelRatio, setFocalLength, setPaper, recolour,
