@@ -12259,7 +12259,7 @@ function setDirectGroup(hostEl, viewers = [], opts = {}) {
             ghPx: 0,
             dprX: 1,
             dprY: 1,
-            scratchH: Math.max(0, opts.scratchMinH || 384),
+            scratchH: Math.max(0, opts.scratchMinH || 0),
             geomDirty: true,
             needsClear: true,
             mo: null,
@@ -12421,8 +12421,7 @@ function prepareRenderTarget(renderer, ctx, w, h, compose) {
         }
         if (slot && directGroup.gwPx > 0 && directGroup.ghPx > 0) {
             const reqW = Math.max(directGroup.gwPx, slot.rx + w, w);
-            const reqH = Math.max(directGroup.ghPx, slot.topPx + h)
-                + Math.max(directGroup.scratchH || 384, 384);
+            const reqH = Math.max(directGroup.ghPx, slot.topPx + h) + (directGroup.scratchH || 0);
             const grew = growCanvasBucket(appCv, reqW, reqH);
             activeVX = slot.rx;
             activeVY = Math.max(0, appCv.height - (slot.topPx + h));
