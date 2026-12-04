@@ -3082,9 +3082,24 @@ let zFbo = null, zTex = null, zRb = null;   // the view-depth prepass target
 // the whole point of it (see drawTube).
 let gFbo = null, cTex = null;
 let occTexW = 0, occTexH = 0;     // grow-only bucketed physical dimensions
-let occAllocs = 0, appResizes = 0;
+let occAllocs = 0, appResizes = 0, aoPasses = 0, aoSkipsMotion = 0;
 let activeVX = 0, activeVY = 0, activeW = 0, activeH = 0;
 let maxBackingCache = 0;
+
+function isMotionCoarse(renderer, ctx, compose) {
+    if (compose || !renderer) return false;
+    if (ctx && renderer.canvas && ctx !== renderer.ctx) return false;
+    const mode = renderer._motionQuality;
+    if (mode === 'full') return false;
+    if (mode === 'coarse') return true;
+    if (renderer.isDragging || renderer.isZooming || renderer.isOrientAnimating || renderer.isSpinning) return true;
+    if ((renderer.autoRotate && !renderer._uiPaused)
+        || Math.abs(renderer.spinVelocityX || 0) > 1e-4
+        || Math.abs(renderer.spinVelocityY || 0) > 1e-4) return true;
+    if (renderer._motionCoarseUntil && typeof performance !== 'undefined'
+        && performance.now() < renderer._motionCoarseUntil) return true;
+    return false;
+}
 
 function maxGLBackingDim() {
     if (maxBackingCache > 0) return maxBackingCache;
@@ -10993,10 +11008,20 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
         // a tube does; the self-bias is what stops a surface shading itself, so
         // for a slab it is about half the thickness rather than a tube radius -
         // with a floor, because the ribbon preset's thickness is 0.
-        const wantAO = renderer.cartoonAO === true
+        const rawWantAO = renderer.cartoonAO === true
             && renderer.shadowEnabled !== false
             // ...and never in a composed frame: see the tube's copy of this
             && !(compose && compose.z);
+        const coarseAO = rawWantAO && isMotionCoarse(renderer, ctx, compose);
+        const wantAO = rawWantAO && !coarseAO;
+        if (coarseAO) {
+            aoSkipsMotion++;
+            renderer._needsAOSettle = true;
+            if (typeof renderer._scheduleAOSettle === 'function') renderer._scheduleAOSettle();
+        } else if (wantAO) {
+            aoPasses++;
+            renderer._needsAOSettle = false;
+        }
         const aoOpts = wantAO ? {
             scale: drawScale(),
             strength: typeof renderer.shadowStrength === 'number' ? renderer.shadowStrength : 0.5,
@@ -11582,7 +11607,17 @@ function drawTube(cv, renderer, prm) {
     // carries view z. Then one full-screen pass turns that depth field into the
     // shadow/tint pair the 2D renderer computes on the CPU by testing every
     // segment against every segment in front of it.
-    const wantAO = renderer.shadowEnabled !== false && ensureOcc(activeW, activeH);
+    const rawWantAO = renderer.shadowEnabled !== false;
+    const coarseAO = rawWantAO && !!(prm && prm.motionCoarse);
+    const wantAO = rawWantAO && !coarseAO && ensureOcc(activeW, activeH);
+    if (coarseAO) {
+        aoSkipsMotion++;
+        renderer._needsAOSettle = true;
+        if (typeof renderer._scheduleAOSettle === 'function') renderer._scheduleAOSettle();
+    } else if (wantAO) {
+        aoPasses++;
+        renderer._needsAOSettle = false;
+    }
     // ...AND IN A COMPOSED FRAME IT DRAWS STRAIGHT INTO THE SHARED BUFFER.
     //
     // gFbo is an OPTIMISATION, not the occlusion: it lets the final pass test
@@ -11928,9 +11963,10 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
             sidechainMap: renderer.sidechainMap || null });
         ensureVisTexture(renderer.coords ? renderer.coords.length : 1);
         applyResidueOpacity(renderer);
+        const motionCoarse = isMotionCoarse(renderer, ctx, compose);
         if (!drawTube(appCv, renderer,
             { outlineWidthPx: S.outlineWidthPx || 0, hasOcclusion: !!S.renderShadows,
-                displayWidth })) return false;
+                displayWidth, motionCoarse })) return false;
         if (canPresent(renderer, ctx, compose)) presentApp(renderer, ctx);
         else if (!compose || compose.blit !== false) blitApp(ctx, activeVX, activeVY, activeW, activeH);
         return true;
@@ -12499,7 +12535,8 @@ window.py2dmolCartoonGPU = {
     // the GL canvas on the page under the app's, instead of copied into it
     setDirectPresent, directPresent, screenFrame, holdDirect, syncDirect,
     invalidate, setMeshCacheConfig, meshCacheStats, releaseOwner, paramsFromRenderer,
-    occStats: () => ({ occAllocs, appResizes, occW, occH, occTexW, occTexH,
+    occStats: () => ({ occAllocs, appResizes, aoPasses, aoSkipsMotion,
+        occW, occH, occTexW, occTexH,
         appW: appCv ? appCv.width : 0, appH: appCv ? appCv.height : 0 }),
     available, initGL, hasGL, clearGL, setZoomExact,
     setResidueMap, setSize, setPaletteSource, setDefaultParams, setOrtho,

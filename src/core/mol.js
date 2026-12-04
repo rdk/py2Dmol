@@ -1824,6 +1824,10 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             this.isZooming = false; // Track zoom state to skip shadow recalculation
             this.isOrientAnimating = false; // Track orient animation state to skip shadow recalculation
             this.lastShadowRotationMatrix = null; // Track rotation matrix for shadow caching
+            this._motionQuality = 'auto';
+            this._motionCoarseUntil = 0;
+            this._needsAOSettle = false;
+            this._aoSettleTimer = null;
 
             // Batch loading flag to suppress unnecessary renders during bulk data loading
             this._batchLoading = false;
@@ -2546,6 +2550,9 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 if (timeDelta > 100) { // If drag was too slow, or just a click
                     this.spinVelocityX = 0;
                     this.spinVelocityY = 0;
+                    if (this._needsAOSettle && typeof this._scheduleAOSettle === 'function') {
+                        this._scheduleAOSettle(20);
+                    }
                 }
                 // Else, the velocity from the last mousemove is used by the animate loop
             });
@@ -2574,6 +2581,9 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 clearTimeout(this.zoomTimeout);
                 this.zoomTimeout = setTimeout(() => {
                     this.isZooming = false;
+                    if (this._needsAOSettle && typeof this._scheduleAOSettle === 'function') {
+                        this._scheduleAOSettle(20);
+                    }
                 }, 100);
             }, { passive: false });
 
@@ -2657,6 +2667,9 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                     clearTimeout(this.zoomTimeout);
                     this.zoomTimeout = setTimeout(() => {
                         this.isZooming = false;
+                        if (this._needsAOSettle && typeof this._scheduleAOSettle === 'function') {
+                            this._scheduleAOSettle(20);
+                        }
                     }, 100);
                 }
             }, { passive: false });
@@ -2892,6 +2905,9 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 // Stop inertia if user clicks auto-rotate
                 this.spinVelocityX = 0;
                 this.spinVelocityY = 0;
+                if (!this.autoRotate && this._needsAOSettle) {
+                    this._scheduleAOSettle(20);
+                }
             });
 
             if (this.lineWidthSlider) {
@@ -14281,6 +14297,47 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             });
         }
 
+        setMotionQuality(mode) {
+            this._motionQuality = mode || 'auto';
+            if (mode === 'full' && this._needsAOSettle) {
+                this._needsAOSettle = false;
+                this.renderSoon('motion-quality-full');
+            }
+        }
+
+        noteMotion(durationMs = 140) {
+            const now = (typeof performance !== 'undefined') ? performance.now() : Date.now();
+            this._motionCoarseUntil = Math.max(this._motionCoarseUntil || 0, now + Math.max(16, durationMs));
+            this._scheduleAOSettle(durationMs + 20);
+        }
+
+        _isInMotion() {
+            if (this._motionQuality === 'coarse') return true;
+            if (this._motionQuality === 'full') return false;
+            if (this.isDragging || this.isZooming || this.isOrientAnimating || this.isSpinning) return true;
+            if ((this.autoRotate && !this._uiPaused)
+                || Math.abs(this.spinVelocityX || 0) > 1e-4
+                || Math.abs(this.spinVelocityY || 0) > 1e-4) return true;
+            if (this._motionCoarseUntil && typeof performance !== 'undefined'
+                && performance.now() < this._motionCoarseUntil) return true;
+            return false;
+        }
+
+        _scheduleAOSettle(delayMs = 140) {
+            if (typeof setTimeout !== 'function') return;
+            if (this._aoSettleTimer) clearTimeout(this._aoSettleTimer);
+            this._aoSettleTimer = setTimeout(() => {
+                this._aoSettleTimer = null;
+                if (!this._needsAOSettle) return;
+                if (this._isInMotion()) {
+                    this._scheduleAOSettle(80);
+                    return;
+                }
+                this._needsAOSettle = false;
+                this.renderSoon('ao-settle');
+            }, Math.max(16, delayMs));
+        }
+
         // Ensure the animation loop is running (without creating duplicates)
         ensureAnimationLoop() {
             if (this.animationFrameId !== null) return;
@@ -14391,6 +14448,10 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             // a signature compare that returns at once unless a structure, a
             // map or scatter data came or went (parts/slots.js).
             if (this._slots) this._slots.refresh();
+            if (!needsRender && this._needsAOSettle && !this._isInMotion()) {
+                this._needsAOSettle = false;
+                needsRender = true;
+            }
             if (needsRender || this._renderOwed) {
                 const cv = this.canvas;
                 const unseen = !!cv && (!cv.isConnected || cv.getClientRects().length === 0);
