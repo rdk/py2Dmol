@@ -1244,6 +1244,8 @@ function normalizeConfig(rawConfig = {}) {
             style: _styleName.style,
             detail: cfg.rendering?.detail ?? cfg.detail ?? DEFAULT_CONFIG.rendering.detail,
             gpuDirect: cfg.rendering?.gpuDirect ?? cfg.gpuDirect ?? DEFAULT_CONFIG.rendering.gpuDirect,
+            gpuDirectGroup: cfg.rendering?.gpuDirectGroup ?? cfg.gpuDirectGroup ?? null,
+            gpuDirectMode: cfg.rendering?.gpuDirectMode ?? cfg.gpuDirectMode ?? 'auto',
             shadow: cfg.rendering?.shadow ?? cfg.shadow ?? DEFAULT_CONFIG.rendering.shadow,
             shadow_strength: cfg.rendering?.shadow_strength ?? cfg.shadow_strength ?? DEFAULT_CONFIG.rendering.shadow_strength,
             outline: cfg.rendering?.outline ?? cfg.outline ?? DEFAULT_CONFIG.rendering.outline,
@@ -1938,8 +1940,24 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             };
 
             this.setupInteraction();
+            this._gpuDirectMode = (config && config.rendering && config.rendering.gpuDirectMode) || 'auto';
             this._constructed = true;
             py2dmolScheduler.register(this);
+            if (config && config.rendering && config.rendering.gpuDirectGroup) {
+                this.setDirectGroup(config.rendering.gpuDirectGroup, config.rendering);
+            }
+        }
+
+        setDirectGroup(hostEl, opts = {}) {
+            const G = (typeof window !== 'undefined') ? window.py2dmolCartoonGPU : null;
+            if (!G) return false;
+            if (hostEl && typeof G.joinDirectGroup === 'function') {
+                return G.joinDirectGroup(hostEl, this, opts);
+            }
+            if (!hostEl && typeof G.leaveDirectGroup === 'function') {
+                return G.leaveDirectGroup(this);
+            }
+            return false;
         }
 
         get autoRotate() { return !!this._autoRotate; }
@@ -1960,6 +1978,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             this.stopAnimation();
             if (this._aoSettleTimer) { clearTimeout(this._aoSettleTimer); this._aoSettleTimer = null; }
             if (this._unseenRO) { this._unseenRO.disconnect(); this._unseenRO = null; }
+            this.setDirectGroup(null);
             py2dmolScheduler.unregister(this);
         }
 
