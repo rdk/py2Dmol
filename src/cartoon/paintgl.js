@@ -12026,12 +12026,61 @@ let ownerHandoffTimes = []; // recent directOwner switches across competing view
 let directSuppressUntil = 0;
 let lastRenderOwner = null;
 
+let directMO = null;
+let directRO = null;
+let directSyncRaf = 0;
+let directObservedCv = null;
+
+function scheduleDirectSync() {
+    if (!directShown || !directOwner || directSyncRaf) return;
+    if (typeof requestAnimationFrame !== 'function') return;
+    directSyncRaf = requestAnimationFrame(() => {
+        directSyncRaf = 0;
+        if (directShown && directOwner) syncDirect(directOwner);
+    });
+}
+
+function detachDirectObservers() {
+    if (directSyncRaf && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(directSyncRaf);
+        directSyncRaf = 0;
+    }
+    if (directMO) { directMO.disconnect(); directMO = null; }
+    if (directRO) { directRO.disconnect(); directRO = null; }
+    directObservedCv = null;
+}
+
+function attachDirectObservers(cv) {
+    if (!cv || typeof document === 'undefined') return;
+    if (directObservedCv === cv && (directMO || directRO)) return;
+    detachDirectObservers();
+    directObservedCv = cv;
+    if (typeof MutationObserver === 'function') {
+        const root = document.body || document.documentElement;
+        if (root) {
+            directMO = new MutationObserver(() => scheduleDirectSync());
+            directMO.observe(root, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ['style', 'class', 'hidden'],
+            });
+        }
+    }
+    if (typeof ResizeObserver === 'function') {
+        directRO = new ResizeObserver(() => scheduleDirectSync());
+        directRO.observe(cv);
+        if (cv.parentNode) directRO.observe(cv.parentNode);
+    }
+}
+
 function setDirectPresent(on) {
     directWant = !!on;
     if (!directWant) releaseDirect();
     else { directSuppressUntil = 0; ownerHandoffTimes = []; }
 }
 function releaseDirect() {
+    detachDirectObservers();
     if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
     if (directOwner && directOwner.canvas && directOwner.__directPaper !== undefined) {
         directOwner.canvas.style.background = directOwner.__directPaper;
@@ -12094,6 +12143,7 @@ function presentApp(renderer, ctx) {
     if (cv.style.background !== 'transparent') cv.style.background = 'transparent';
     placeLayer(cv, !directShown);
     directShown = true;
+    attachDirectObservers(cv);
     if (appCv.parentNode !== cv.parentNode || cv.nextSibling !== appCv) cv.parentNode.insertBefore(appCv, cv.nextSibling);
     // the paper the 2D pass painted comes off, and the overlays go on over the layer
     ctx.save();
@@ -12158,6 +12208,7 @@ function holdDirect() {
     return () => { if (!released) { released = true; directHolds = Math.max(0, directHolds - 1); } };
 }
 function hideDirect() {
+    detachDirectObservers();
     if (directShown && appCv) { appCv.style.display = 'none'; directShown = false; }
 }
 // 🔴 ANOTHER VIEWER'S DRAW WOULD SHOW ON THE OWNER'S LAYER. The GL canvas is one

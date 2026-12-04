@@ -16,6 +16,90 @@ if (!window.py2dmol_viewers) {
     window.py2dmol_viewers = {};
 }
 
+// Single deck-wide dirty-viewer rAF scheduler (zero idle rAFs when settled).
+const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (() => {
+    const viewers = new Set();
+    const beforeHooks = new Set();
+    const afterHooks = new Set();
+    let rafId = 0;
+    let rafTicks = 0;
+    let flushedViewers = 0;
+
+    function isVisibleForTick(v) {
+        const cv = v && v.canvas;
+        return !cv || (cv.isConnected && (!cv.getClientRects || cv.getClientRects().length > 0));
+    }
+
+    function needsTick(v) {
+        if (!v || v._disposed) return false;
+        if (v._pendingSoon) return true;
+        if (v._renderOwed && isVisibleForTick(v)) return true;
+        if (!v.isRecording && !v.isDragging && v.autoRotate && !v._uiPaused && isVisibleForTick(v)) return true;
+        if (!v.isRecording && !v.isDragging && v._inertiaAllowed && v._inertiaAllowed()
+            && (Math.abs(v.spinVelocityX || 0) > 1e-4 || Math.abs(v.spinVelocityY || 0) > 1e-4)) {
+            return true;
+        }
+        if (v.isPlaying && v.currentFrame !== v.lastRenderedFrame) return true;
+        if (v._needsAOSettle && v._isInMotion && !v._isInMotion()) return true;
+        return false;
+    }
+
+    function schedule() {
+        if (rafId || typeof requestAnimationFrame !== 'function') return;
+        rafId = requestAnimationFrame(flush);
+    }
+
+    function flush(ts) {
+        rafId = 0;
+        rafTicks++;
+        for (const cb of beforeHooks) { try { cb(ts); } catch (_) {} }
+        for (const v of Array.from(viewers)) {
+            if (!v || v._disposed) { viewers.delete(v); continue; }
+            if (v._pendingSoon || needsTick(v)) {
+                flushedViewers++;
+                v.animate(ts);
+            }
+        }
+        for (const cb of afterHooks) { try { cb(ts); } catch (_) {} }
+        for (const v of viewers) {
+            if (needsTick(v)) { schedule(); break; }
+        }
+    }
+
+    return {
+        register(v) {
+            if (!v) return;
+            viewers.add(v);
+            if (needsTick(v)) schedule();
+        },
+        unregister(v) {
+            if (v) viewers.delete(v);
+        },
+        markDirty(v, reason) {
+            if (!v || v._disposed) return;
+            v._pendingSoon = true;
+            if (reason) v._soonReason = reason;
+            viewers.add(v);
+            schedule();
+        },
+        wake(v) {
+            if (v) viewers.add(v);
+            schedule();
+        },
+        addHook(phase, cb) {
+            if (typeof cb !== 'function') return () => {};
+            const set = phase === 'before' ? beforeHooks : afterHooks;
+            set.add(cb);
+            return () => set.delete(cb);
+        },
+        stats() {
+            let active = 0;
+            for (const v of viewers) if (needsTick(v)) active++;
+            return { running: !!rafId, rafTicks, flushedViewers, registered: viewers.size, active };
+        },
+    };
+})());
+
 // Registry for custom color modes (e.g., "binding", "conservation", etc.)
 if (!window.py2dmol_customColors) {
     window.py2dmol_customColors = {};
@@ -1711,7 +1795,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
 
             // Interaction state
             this.isDragging = false; // Used for selection preview
-            this.autoRotate = (typeof config.display?.rotate === 'boolean') ? config.display.rotate : false;
+            this._autoRotate = (typeof config.display?.rotate === 'boolean') ? config.display.rotate : false;
             this.autoplay = (typeof config.display?.autoplay === 'boolean') ? config.display.autoplay : false;
 
             // Inertia
@@ -1854,6 +1938,29 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             };
 
             this.setupInteraction();
+            this._constructed = true;
+            py2dmolScheduler.register(this);
+        }
+
+        get autoRotate() { return !!this._autoRotate; }
+        set autoRotate(v) {
+            const next = !!v;
+            if (this._autoRotate === next) return;
+            this._autoRotate = next;
+            if (!this._constructed) return;
+            if (next) py2dmolScheduler.wake(this);
+            else if (this._needsAOSettle && typeof this._scheduleAOSettle === 'function') {
+                this._scheduleAOSettle(20);
+            }
+        }
+
+        dispose() {
+            this._disposed = true;
+            this._pendingSoon = false;
+            this.stopAnimation();
+            if (this._aoSettleTimer) { clearTimeout(this._aoSettleTimer); this._aoSettleTimer = null; }
+            if (this._unseenRO) { this._unseenRO.disconnect(); this._unseenRO = null; }
+            py2dmolScheduler.unregister(this);
         }
 
         setClearColor(isTransparent) {
@@ -2572,10 +2679,8 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 // event, so nothing about the zoom feel changes - only the
                 // redundant renders between frames are dropped.
                 if (!this._zoomRaf) {
-                    this._zoomRaf = requestAnimationFrame(() => {
-                        this._zoomRaf = null;
-                        this.render();
-                    });
+                    this._zoomRaf = true;
+                    py2dmolScheduler.markDirty(this, 'wheel-zoom');
                 }
                 // Clear zoom flag after a short delay to allow render to complete
                 clearTimeout(this.zoomTimeout);
@@ -7240,10 +7345,11 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                             nextFrame = 0;
                         }
 
-                        // Update the frame index - render loop will pick it up
+                        // Update the frame index - shared scheduler will paint it
                         this.currentFrame = nextFrame;
                         this._loadFrameForPlayback(nextFrame);
                         this.updateUIControls(); // Update slider
+                        py2dmolScheduler.wake(this);
                     } else {
                         this.stopAnimation();
                     }
@@ -12914,14 +13020,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
          */
         renderSoon(reason = 'Unknown') {
             this._soonReason = reason;
-            if (this._soonFrame) return;
-            this._soonFrame = requestAnimationFrame(() => {
-                this._soonFrame = 0;
-                // ...and not into a viewer that has gone away between the
-                // event and the frame.
-                if (!this.canvas) return;
-                this.render(this._soonReason);
-            });
+            py2dmolScheduler.markDirty(this, reason);
         }
 
         /** Group mutating calls (colors, opacity, selections) into a single synchronous render(). */
@@ -12944,6 +13043,8 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 this._batchPendingReason = reason;
                 return;
             }
+            this._pendingSoon = false;
+            this._zoomRaf = null;
             // A STYLE BEING SET WITHOUT DRAWING. _switchToObject restores an
             // object's style before its frames are loaded, so anything drawn
             // here is built out of the PREVIOUS object's coordinates and thrown
@@ -14338,15 +14439,18 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             }, Math.max(16, delayMs));
         }
 
-        // Ensure the animation loop is running (without creating duplicates)
+        // Ensure the animation loop is running via the deck-wide dirty scheduler
         ensureAnimationLoop() {
-            if (this.animationFrameId !== null) return;
-            this.animationFrameId = requestAnimationFrame(() => this.animate());
+            py2dmolScheduler.register(this);
+            py2dmolScheduler.wake(this);
         }
 
-        // Main animation loop
+        // Main animation loop (invoked by py2dmolScheduler only when dirty or active)
         animate() {
-            let needsRender = false;
+            let needsRender = !!this._pendingSoon;
+            const renderReason = this._pendingSoon ? (this._soonReason || 'scheduled') : 'animate loop';
+            this._pendingSoon = false;
+            this._zoomRaf = null;
 
             // 1. Handle inertia/spin - disabled during recording, large molecules, or active drag
             if (!this.isRecording && !this.isDragging) {
@@ -14457,9 +14561,18 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 const unseen = !!cv && (!cv.isConnected || cv.getClientRects().length === 0);
                 if (unseen) {
                     this._renderOwed = true;
+                    if (!this._unseenRO && cv && typeof ResizeObserver === 'function') {
+                        this._unseenRO = new ResizeObserver(() => {
+                            if (this._renderOwed && this.canvas && this.canvas.isConnected && this.canvas.getClientRects().length > 0) {
+                                py2dmolScheduler.wake(this);
+                            }
+                        });
+                        this._unseenRO.observe(cv);
+                    }
                 } else {
                     this._renderOwed = false;
-                    this.render('animate loop');
+                    if (this._unseenRO) { this._unseenRO.disconnect(); this._unseenRO = null; }
+                    this.render(renderReason);
                     if (previousFrame !== currentFrame) {
                         this.lastRenderedFrame = currentFrame;
                     }
@@ -14471,9 +14584,6 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             // unless this viewer owns a layer that is showing.
             const G = window.py2dmolCartoonGPU;
             if (G && typeof G.syncDirect === 'function') G.syncDirect(this);
-
-            // 6. Loop - keep animation alive even when dragging so playback continues
-            this.animationFrameId = requestAnimationFrame(() => this.animate());
         }
 
         /**
