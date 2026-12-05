@@ -6683,96 +6683,56 @@ function installParts(parts, scale) {
 function buildHullCentroids(cen) {
     if (!cen || cen.length <= 384) return cen;
     const n = (cen.length / 3) | 0;
-    const ext = [];
-    const seen = new Set();
-    for (let a = -1; a <= 1; a++) {
-        for (let b = -1; b <= 1; b++) {
-            for (let c = -1; c <= 1; c++) {
-                if (!a && !b && !c) continue;
-                let bi = 0, bv = -Infinity;
-                for (let i = 0; i < n; i++) {
-                    const v = cen[i * 3] * a + cen[i * 3 + 1] * b + cen[i * 3 + 2] * c;
-                    if (v > bv) { bv = v; bi = i; }
-                }
-                if (!seen.has(bi)) { seen.add(bi); ext.push(bi); }
-            }
-        }
-    }
-    if (ext.length < 4) return cen;
-    const sub = (p, q) => [cen[p * 3] - cen[q * 3], cen[p * 3 + 1] - cen[q * 3 + 1], cen[p * 3 + 2] - cen[q * 3 + 2]];
-    const cross = (u, v) => [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-    const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
-    const p0 = ext[0];
-    let p1 = p0, maxD = -1;
-    for (const pi of ext) { const d = sub(pi, p0); const d2 = dot(d, d); if (d2 > maxD) { maxD = d2; p1 = pi; } }
-    if (maxD < 1e-6) return cen;
-    const e01 = sub(p1, p0);
-    let p2 = p0, maxC = -1;
-    for (const pi of ext) { const cr = cross(e01, sub(pi, p0)); const c2 = dot(cr, cr); if (c2 > maxC) { maxC = c2; p2 = pi; } }
-    if (maxC < 1e-6) return cen;
-    const fn = cross(e01, sub(p2, p0));
-    let p3 = p0, maxP = -1;
-    for (const pi of ext) { const pv = Math.abs(dot(fn, sub(pi, p0))); if (pv > maxP) { maxP = pv; p3 = pi; } }
-    if (maxP < 1e-6) return cen;
-    const gX = (cen[p0 * 3] + cen[p1 * 3] + cen[p2 * 3] + cen[p3 * 3]) * 0.25;
-    const gY = (cen[p0 * 3 + 1] + cen[p1 * 3 + 1] + cen[p2 * 3 + 1] + cen[p3 * 3 + 1]) * 0.25;
-    const gZ = (cen[p0 * 3 + 2] + cen[p1 * 3 + 2] + cen[p2 * 3 + 2] + cen[p3 * 3 + 2]) * 0.25;
-    const mkF = (i, j, k) => {
-        const ax = cen[i * 3], ay = cen[i * 3 + 1], az = cen[i * 3 + 2];
-        const ux = cen[j * 3] - ax, uy = cen[j * 3 + 1] - ay, uz = cen[j * 3 + 2] - az;
-        const vx = cen[k * 3] - ax, vy = cen[k * 3 + 1] - ay, vz = cen[k * 3 + 2] - az;
-        let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-        const l = Math.hypot(nx, ny, nz);
-        if (l < 1e-8) return null;
-        nx /= l; ny /= l; nz /= l;
-        if (nx * (gX - ax) + ny * (gY - ay) + nz * (gZ - az) > 0) {
-            nx = -nx; ny = -ny; nz = -nz;
-            const t = j; j = k; k = t;
-        }
-        return [i, j, k, nx, ny, nz, -(nx * ax + ny * ay + nz * az)];
-    };
-    let faces = [mkF(p0, p1, p2), mkF(p0, p1, p3), mkF(p0, p2, p3), mkF(p1, p2, p3)].filter(Boolean);
-    const used = new Set([p0, p1, p2, p3]);
-    for (const pi of ext) {
-        if (used.has(pi)) continue;
-        const qx = cen[pi * 3], qy = cen[pi * 3 + 1], qz = cen[pi * 3 + 2];
-        const vis = new Set();
-        for (let fi = 0; fi < faces.length; fi++) {
-            const f = faces[fi];
-            if (f[3] * qx + f[4] * qy + f[5] * qz + f[6] > 1e-5) vis.add(fi);
-        }
-        if (!vis.size) continue;
-        const edges = new Map();
-        const nextFaces = [];
-        for (let fi = 0; fi < faces.length; fi++) {
-            const f = faces[fi];
-            if (!vis.has(fi)) { nextFaces.push(f); continue; }
-            const ps = [[f[0], f[1]], [f[1], f[2]], [f[2], f[0]]];
-            for (const [u, v] of ps) {
-                const rev = v + '|' + u;
-                if (edges.has(rev)) edges.delete(rev);
-                else edges.set(u + '|' + v, [u, v]);
-            }
-        }
-        for (const [u, v] of edges.values()) {
-            const nf = mkF(u, v, pi);
-            if (nf) nextFaces.push(nf);
-        }
-        faces = nextFaces;
-    }
-    if (!faces.length) return cen;
-    const fc = faces.length;
-    const kept = [];
+    // Track min/max extreme vertex indices along 21 symmetric spherical axes (up to 42 hull points)
+    // in a single zero-allocation pass over cen.
+    const K = 1.618033988749895;
+    const minI = new Int32Array(21);
+    const maxI = new Int32Array(21);
+    const minV = new Float64Array(21);
+    const maxV = new Float64Array(21);
+    for (let d = 0; d < 21; d++) { minV[d] = Infinity; maxV[d] = -Infinity; }
     for (let i = 0; i < n; i++) {
-        const x = cen[i * 3], y = cen[i * 3 + 1], z = cen[i * 3 + 2];
-        let inside = true;
-        for (let fi = 0; fi < fc; fi++) {
-            const f = faces[fi];
-            if (f[3] * x + f[4] * y + f[5] * z + f[6] >= -1e-4) { inside = false; break; }
-        }
-        if (!inside) kept.push(x, y, z);
+        const b = i * 3;
+        const x = cen[b], y = cen[b + 1], z = cen[b + 2];
+        const kx = K * x, ky = K * y, kz = K * z;
+        // 3 axes + 6 face diagonals + 4 body diagonals + 6 golden icosahedral + 2 dodecahedral diagonals
+        const p0 = x, p1 = y, p2 = z;
+        const p3 = x + y, p4 = x - y, p5 = x + z, p6 = x - z, p7 = y + z, p8 = y - z;
+        const p9 = x + y + z, p10 = x + y - z, p11 = x - y + z, p12 = -x + y + z;
+        const p13 = y + kx, p14 = y - kx, p15 = z + ky, p16 = z - ky, p17 = x + kz, p18 = x - kz;
+        const p19 = kx + ky + z, p20 = x + ky + kz;
+        if (p0 < minV[0]) { minV[0] = p0; minI[0] = i; } if (p0 > maxV[0]) { maxV[0] = p0; maxI[0] = i; }
+        if (p1 < minV[1]) { minV[1] = p1; minI[1] = i; } if (p1 > maxV[1]) { maxV[1] = p1; maxI[1] = i; }
+        if (p2 < minV[2]) { minV[2] = p2; minI[2] = i; } if (p2 > maxV[2]) { maxV[2] = p2; maxI[2] = i; }
+        if (p3 < minV[3]) { minV[3] = p3; minI[3] = i; } if (p3 > maxV[3]) { maxV[3] = p3; maxI[3] = i; }
+        if (p4 < minV[4]) { minV[4] = p4; minI[4] = i; } if (p4 > maxV[4]) { maxV[4] = p4; maxI[4] = i; }
+        if (p5 < minV[5]) { minV[5] = p5; minI[5] = i; } if (p5 > maxV[5]) { maxV[5] = p5; maxI[5] = i; }
+        if (p6 < minV[6]) { minV[6] = p6; minI[6] = i; } if (p6 > maxV[6]) { maxV[6] = p6; maxI[6] = i; }
+        if (p7 < minV[7]) { minV[7] = p7; minI[7] = i; } if (p7 > maxV[7]) { maxV[7] = p7; maxI[7] = i; }
+        if (p8 < minV[8]) { minV[8] = p8; minI[8] = i; } if (p8 > maxV[8]) { maxV[8] = p8; maxI[8] = i; }
+        if (p9 < minV[9]) { minV[9] = p9; minI[9] = i; } if (p9 > maxV[9]) { maxV[9] = p9; maxI[9] = i; }
+        if (p10 < minV[10]) { minV[10] = p10; minI[10] = i; } if (p10 > maxV[10]) { maxV[10] = p10; maxI[10] = i; }
+        if (p11 < minV[11]) { minV[11] = p11; minI[11] = i; } if (p11 > maxV[11]) { maxV[11] = p11; maxI[11] = i; }
+        if (p12 < minV[12]) { minV[12] = p12; minI[12] = i; } if (p12 > maxV[12]) { maxV[12] = p12; maxI[12] = i; }
+        if (p13 < minV[13]) { minV[13] = p13; minI[13] = i; } if (p13 > maxV[13]) { maxV[13] = p13; maxI[13] = i; }
+        if (p14 < minV[14]) { minV[14] = p14; minI[14] = i; } if (p14 > maxV[14]) { maxV[14] = p14; maxI[14] = i; }
+        if (p15 < minV[15]) { minV[15] = p15; minI[15] = i; } if (p15 > maxV[15]) { maxV[15] = p15; maxI[15] = i; }
+        if (p16 < minV[16]) { minV[16] = p16; minI[16] = i; } if (p16 > maxV[16]) { maxV[16] = p16; maxI[16] = i; }
+        if (p17 < minV[17]) { minV[17] = p17; minI[17] = i; } if (p17 > maxV[17]) { maxV[17] = p17; maxI[17] = i; }
+        if (p18 < minV[18]) { minV[18] = p18; minI[18] = i; } if (p18 > maxV[18]) { maxV[18] = p18; maxI[18] = i; }
+        if (p19 < minV[19]) { minV[19] = p19; minI[19] = i; } if (p19 > maxV[19]) { maxV[19] = p19; maxI[19] = i; }
+        if (p20 < minV[20]) { minV[20] = p20; minI[20] = i; } if (p20 > maxV[20]) { maxV[20] = p20; maxI[20] = i; }
     }
-    return kept.length >= 12 ? new Float32Array(kept) : cen;
+    const seen = new Set();
+    for (let d = 0; d < 21; d++) { seen.add(minI[d]); seen.add(maxI[d]); }
+    if (seen.size < 4) return cen;
+    const out = new Float32Array(seen.size * 3);
+    let o = 0;
+    for (const idx of seen) {
+        const b = idx * 3;
+        out[o++] = cen[b]; out[o++] = cen[b + 1]; out[o++] = cen[b + 2];
+    }
+    return out;
 }
 
     if (paletteSource && !wgpuSkipGL) setPalette(paletteSource());
