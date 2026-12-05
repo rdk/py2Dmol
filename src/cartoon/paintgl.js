@@ -2738,6 +2738,9 @@ function isCachedHandle(field, handle) {
     for (const entry of meshCache.values()) {
         if (entry && entry[field] === handle) return true;
     }
+    for (const entry of tubeCache.values()) {
+        if (entry && entry[field] === handle) return true;
+    }
     return false;
 }
 
@@ -11355,7 +11358,15 @@ function tubeKeyOf(renderer, S) {
  */
 function captureTube(sig) {
     if (!tubeLive) return null;
-    return Object.assign({}, tubeLive, { sig });
+    return Object.assign({}, tubeLive, {
+        sig,
+        glVisTex: visTex || tubeLive.glVisTex || null,
+        glVisW: visW || tubeLive.glVisW || 0,
+        glVisH: visH || tubeLive.glVisH || 0,
+        glVisData: visData || tubeLive.glVisData || null,
+        glVisStamp: visStamp || tubeLive.glVisStamp || '',
+        glVisStateStamp: visStateStamp || tubeLive.glVisStateStamp || '',
+    });
 }
 
 function evictTubeCache(protectedSig) {
@@ -11367,11 +11378,16 @@ function evictTubeCache(protectedSig) {
     if (tubeCache.size <= maxN && totalBytes <= meshCacheMaxBytes) return;
     for (const [k, e] of tubeCache.entries()) {
         if (tubeCache.size <= maxN && totalBytes <= meshCacheMaxBytes) break;
-        if (k === protectedSig || k === tubeSig) continue;
+        if (k === protectedSig || k === tubeSig || (tubeLive && e === tubeLive)) continue;
         totalBytes -= (e && e.bytes) || 0;
         tubeCache.delete(k);
         if (spareTube === e) spareTube = null;
-        if (gl && e && e.glBuf && e.glBuf !== bufTube) gl.deleteBuffer(e.glBuf);
+        if (gl && e) {
+            if (e.glBuf && e.glBuf !== bufTube) gl.deleteBuffer(e.glBuf);
+            if (e.glVisTex && e.glVisTex !== visTex && !isCachedHandle('glVisTex', e.glVisTex)) {
+                gl.deleteTexture(e.glVisTex);
+            }
+        }
     }
 }
 
@@ -11390,6 +11406,14 @@ function activateTube(m) {
         gl.bufferData(gl.ARRAY_BUFFER, m.data, gl.STATIC_DRAW);
         m.glBuf = b;
         bufTube = b;
+    }
+    if (m.glVisTex) {
+        visTex = m.glVisTex;
+        visW = m.glVisW || 0;
+        visH = m.glVisH || 0;
+        visData = m.glVisData || null;
+        visStamp = m.glVisStamp || '';
+        visStateStamp = m.glVisStateStamp || '';
     }
     return m.count > 0;
 }
@@ -12135,10 +12159,21 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
         // reached the tube's shader and was then read out of a texture nobody
         // had sized. Set up here exactly as renderApp does it: the map, the
         // texture, and then what the renderer says is ghosted.
+        const wantN = renderer.coords ? renderer.coords.length : 1;
+        const wantW = Math.min(4096, Math.max(1, wantN));
+        const wantH = Math.ceil(wantN / wantW) || 1;
         setResidueMap({ nBase: renderer.coords ? renderer.coords.length : 0,
             sidechainMap: renderer.sidechainMap || null });
-        ensureVisTexture(renderer.coords ? renderer.coords.length : 1);
+        if (!visTex || visW !== wantW || visH !== wantH) ensureVisTexture(wantN);
         applyResidueOpacity(renderer);
+        if (tubeLive) {
+            tubeLive.glVisTex = visTex;
+            tubeLive.glVisW = visW;
+            tubeLive.glVisH = visH;
+            tubeLive.glVisData = visData;
+            tubeLive.glVisStamp = visStamp;
+            tubeLive.glVisStateStamp = visStateStamp;
+        }
         const motionCoarse = isMotionCoarse(renderer, ctx, compose);
         if (!drawTube(appCv, renderer,
             { outlineWidthPx: S.outlineWidthPx || 0, hasOcclusion: !!S.renderShadows,
@@ -12461,9 +12496,104 @@ function syncDirectGroupCss() {
     if (appCv.parentNode !== wrap) wrap.appendChild(appCv);
 }
 
+let overlayMode = false;
+let overlayGeom = '';
+let overlayScrollDirty = false;
+let overlayHookInstalled = false;
+const overlayDrawn = new Set();
+
+function countLiveGPUViewers() {
+    if (typeof window === 'undefined' || !window.py2dmol_viewers) return 0;
+    let n = 0;
+    for (const v of Object.values(window.py2dmol_viewers)) {
+        const r = v && v.renderer;
+        if (r && r.canvas && r.canvas.isConnected !== false) n++;
+    }
+    return n;
+}
+
+function wakeOverlayViewers() {
+    if (typeof window === 'undefined' || !window.py2dmol_viewers || !window.py2dmolScheduler) return;
+    for (const v of Object.values(window.py2dmol_viewers)) {
+        const r = v && v.renderer;
+        if (r && !r._disposed && r.canvas && r.canvas.isConnected !== false && !r.autoRotate) {
+            window.py2dmolScheduler.markDirty(r, 'overlay-scroll');
+        }
+    }
+}
+
+function clearOverlayFramebuffer() {
+    if (!gl || !appCv || !overlayMode) return;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+}
+
+function installOverlayHooks() {
+    if (overlayHookInstalled || typeof window === 'undefined') return;
+    overlayHookInstalled = true;
+    const onScrollOrResize = () => {
+        if (!overlayMode) return;
+        overlayScrollDirty = true;
+        wakeOverlayViewers();
+    };
+    if (typeof window.addEventListener === 'function') {
+        window.addEventListener('scroll', onScrollOrResize, { passive: true });
+        window.addEventListener('resize', onScrollOrResize, { passive: true });
+    }
+    if (window.py2dmolScheduler && typeof window.py2dmolScheduler.addHook === 'function') {
+        window.py2dmolScheduler.addHook('before', () => {
+            if (!overlayMode || !gl || !appCv) return;
+            overlayDrawn.clear();
+            if (overlayScrollDirty) {
+                overlayScrollDirty = false;
+                clearOverlayFramebuffer();
+            }
+        });
+    }
+}
+
+function canUseViewportOverlay(renderer, ctx, compose) {
+    if (!directWant || directHolds > 0 || compose || directGroup) return false;
+    if (!renderer || !renderer.canvas || ctx !== renderer.ctx) return false;
+    if (renderer.canvas.isConnected === false) return false;
+    if (renderer._gpuDirectMode === 'blit' || renderer._gpuDirectMode === 'scratch') return false;
+    if (typeof document === 'undefined' || !document.body || typeof window === 'undefined') return false;
+    if (overlayMode) return true;
+    return (!!directOwner && directOwner !== renderer) || countLiveGPUViewers() >= 2;
+}
+
+function releaseOverlay() {
+    if (!overlayMode && !(appCv && appCv.hasAttribute('data-py2dmol-viewport-overlay'))) return;
+    overlayMode = false;
+    overlayGeom = '';
+    overlayScrollDirty = false;
+    overlayDrawn.clear();
+    if (appCv) {
+        appCv.removeAttribute('data-py2dmol-viewport-overlay');
+        if (appCv.parentNode) appCv.parentNode.removeChild(appCv);
+    }
+    if (typeof window !== 'undefined' && window.py2dmol_viewers) {
+        for (const v of Object.values(window.py2dmol_viewers)) {
+            const r = v && v.renderer;
+            const cv = r && r.canvas;
+            if (cv && r.__overlayPaper !== undefined) {
+                cv.style.background = r.__overlayPaper;
+                cv.style.position = r.__overlayPos || '';
+                cv.style.zIndex = r.__overlayZ || '';
+                delete r.__overlayPaper;
+                delete r.__overlayPos;
+                delete r.__overlayZ;
+            }
+        }
+    }
+}
+
 function prepareRenderTarget(renderer, ctx, w, h, compose) {
     if (canUseDirectGroup(renderer, ctx, compose)) {
         if (directOwner) releaseDirect();
+        if (overlayMode) releaseOverlay();
         let slot = directGroup.slots.get(renderer);
         if (directGroup.geomDirty || !slot || slot.vw !== w || slot.vh !== h) {
             measureDirectGroup();
@@ -12491,6 +12621,46 @@ function prepareRenderTarget(renderer, ctx, w, h, compose) {
         activeH = h;
         return { mode: 'scratch', grew, needsClearGroup: grew };
     }
+    if (canUseViewportOverlay(renderer, ctx, compose)) {
+        if (directOwner) {
+            keepOwnerFrame(directOwner);
+            releaseDirect();
+            directSuppressUntil = 0;
+            ownerHandoffTimes = [];
+        }
+        installOverlayHooks();
+        overlayMode = true;
+        const cv = renderer.canvas;
+        const cr = cv.getBoundingClientRect();
+        if (cr.width > 0 && cr.height > 0) {
+            const vw0 = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 800);
+            const vh0 = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 600);
+            const dprX = w / cr.width;
+            const dprY = h / cr.height;
+            const ovW = Math.max(1, Math.round(vw0 * dprX));
+            const ovH = Math.max(1, Math.round(vh0 * dprY));
+            let resized = false;
+            if (appCv.width !== ovW || appCv.height !== ovH) {
+                appCv.width = ovW;
+                appCv.height = ovH;
+                appResizes++;
+                resized = true;
+            }
+            const cssKey = vw0 + 'x' + vh0;
+            if (overlayGeom !== cssKey || appCv.parentNode !== document.body) {
+                overlayGeom = cssKey;
+                appCv.removeAttribute('data-py2dmol-layer');
+                appCv.setAttribute('data-py2dmol-viewport-overlay', '');
+                appCv.style.cssText = 'position:fixed;left:0;top:0;width:' + vw0 + 'px;height:' + vh0 + 'px;pointer-events:none;z-index:2;';
+                if (appCv.parentNode !== document.body) document.body.appendChild(appCv);
+            }
+            activeVX = Math.round(cr.left * dprX);
+            activeVY = ovH - (Math.round(cr.top * dprY) + h);
+            activeW = w;
+            activeH = h;
+            return { mode: 'overlay', grew: resized, needsClearOverlay: resized || overlayScrollDirty };
+        }
+    }
     const willSingle = canPresent(renderer, ctx, compose);
     activeVX = 0; activeVY = 0; activeW = w; activeH = h;
     trackRenderOwner(renderer);
@@ -12507,7 +12677,15 @@ function prepareRenderTarget(renderer, ctx, w, h, compose) {
 }
 
 function syncDirectGroupSurface(renderer, info) {
-    if (!info || !directGroup || (info.mode !== 'group' && info.mode !== 'scratch')) return;
+    if (!info) return;
+    if (info.mode === 'overlay') {
+        if (info.needsClearOverlay && gl) {
+            overlayScrollDirty = false;
+            clearOverlayFramebuffer();
+        }
+        return;
+    }
+    if (!directGroup || (info.mode !== 'group' && info.mode !== 'scratch')) return;
     if (info.needsClearGroup && directGroup.gwPx > 0 && directGroup.ghPx > 0 && gl) {
         directGroup.needsClear = false;
         const cw = Math.min(appCv.width, directGroup.gwPx);
@@ -12540,10 +12718,32 @@ function presentDirectGroup(renderer, ctx) {
     ctx.restore();
 }
 
+function presentOverlay(renderer, ctx) {
+    const cv = renderer.canvas;
+    if (renderer.__overlayPaper === undefined) {
+        renderer.__overlayPaper = cv.style.background;
+        renderer.__overlayPos = cv.style.position;
+        renderer.__overlayZ = cv.style.zIndex;
+    }
+    if (cv.style.position !== 'relative' && cv.style.position !== 'absolute' && cv.style.position !== 'fixed') {
+        cv.style.position = 'relative';
+    }
+    if (cv.style.zIndex !== '3') cv.style.zIndex = '3';
+    if (cv.style.background !== 'transparent') cv.style.background = 'transparent';
+    overlayDrawn.add(renderer);
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+    ctx.restore();
+}
+
 function finishRenderTarget(renderer, ctx, compose, info) {
     const m = info ? info.mode : 'blit';
     if (m === 'group') {
         presentDirectGroup(renderer, ctx);
+        groupPresents++;
+    } else if (m === 'overlay') {
+        presentOverlay(renderer, ctx);
         groupPresents++;
     } else if (m === 'single' && canPresent(renderer, ctx, compose)) {
         presentApp(renderer, ctx);
@@ -12557,7 +12757,7 @@ function finishRenderTarget(renderer, ctx, compose, info) {
 
 function setDirectPresent(on) {
     directWant = !!on;
-    if (!directWant) { releaseDirect(); releaseDirectGroup(); }
+    if (!directWant) { releaseDirect(); releaseDirectGroup(); releaseOverlay(); }
     else { directSuppressUntil = 0; ownerHandoffTimes = []; }
 }
 function releaseDirect() {
@@ -12691,6 +12891,7 @@ function holdDirect() {
         directGroup.layerWrap.style.display = 'none';
         directGroupShown = false;
     }
+    if (overlayMode) releaseOverlay();
     let released = false;
     return () => {
         if (!released) {
@@ -12699,6 +12900,8 @@ function holdDirect() {
             if (directHolds === 0 && directGroup) {
                 directGroup.needsClear = true;
                 wakeGroupMembers(null);
+            } else if (directHolds === 0) {
+                wakeOverlayViewers();
             }
         }
     };
@@ -12808,6 +13011,7 @@ function clearGL() {
     occTexW = 0; occTexH = 0; activeVX = 0; activeVY = 0; activeW = 0; activeH = 0; maxBackingCache = 0;
     directGroupShown = false; directGroupDrew.clear();
     if (directGroup) { directGroup.geomDirty = true; directGroup.needsClear = true; }
+    overlayMode = false; overlayGeom = ''; overlayScrollDirty = false; overlayDrawn.clear();
 }
 function getShow() { return { ribbon: showRibbon, sticks: showSticks }; }
 function isCapturing() { return capturing; }
