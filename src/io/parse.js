@@ -307,10 +307,6 @@ function _readStrTok(s, a, b, isQuoted, col, idxRecord) {
         if (!isQuoted && (c0 === 46 || c0 === 63)) return '';
         return c0 < 128 ? _ASCII1[c0] : s.slice(a, b);
     }
-    if (col === idxRecord) {
-        if (len === 4 && c0 === 65 && s.charCodeAt(a + 1) === 84 && s.charCodeAt(a + 2) === 79 && s.charCodeAt(a + 3) === 77) return 'ATOM';
-        if (len === 6 && c0 === 72 && s.charCodeAt(a + 1) === 69 && s.charCodeAt(a + 2) === 84 && s.charCodeAt(a + 3) === 65 && s.charCodeAt(a + 4) === 84 && s.charCodeAt(a + 5) === 77) return 'HETATM';
-    }
     if (len === 2) {
         const c1 = s.charCodeAt(a + 1);
         if (c0 >= 32 && c0 < 128 && c1 >= 32 && c1 < 128) {
@@ -337,6 +333,9 @@ function _readStrTok(s, a, b, isQuoted, col, idxRecord) {
                 return st;
             }
         }
+    } else if (col === idxRecord) {
+        if (len === 4 && c0 === 65 && s.charCodeAt(a + 1) === 84 && s.charCodeAt(a + 2) === 79 && s.charCodeAt(a + 3) === 77) return 'ATOM';
+        if (len === 6 && c0 === 72 && s.charCodeAt(a + 1) === 69 && s.charCodeAt(a + 2) === 84 && s.charCodeAt(a + 3) === 65 && s.charCodeAt(a + 4) === 84 && s.charCodeAt(a + 5) === 77) return 'HETATM';
     }
     return s.slice(a, b);
 }
@@ -344,7 +343,7 @@ function _readStrTok(s, a, b, isQuoted, col, idxRecord) {
 // Phase-split _atom_site row parser: Phase 1 filters water/backbone N/C/O up to dropAfter; Phase 2 extracts remaining wanted columns directly without deferSlices bookkeeping.
 function _readCIFAtomFast(
     s, from, n, wantMask, out, numOut,
-    dropAfter, idxRecord, idxAtomName, idxResName, idxEntity, smallEntities, st, noTab
+    dropAfter, idxRecord, idxAtomName, idxResName, idxEntity, smallEntities, st
 ) {
     const maxCol = wantMask.length;
     const hasSmall = !!(smallEntities && smallEntities.size > 0);
@@ -1163,7 +1162,7 @@ function _setupCIFAtomState(text, wantRawLoops, wantBio) {
 
     return {
         text, textLen, loops, chemCompMap, structConn, chemCompBondMap, smallEntities,
-        hasBiounit, allowedChains, bioLoops, noTab: text.indexOf('\t') < 0,
+        hasBiounit, allowedChains, bioLoops,
         modelMap: new Map(), atomSiteLoop: false, modelID: 1, atomCount: 0,
         idxRecord: idxRecord >= 0 ? idxRecord : -1,
         idxAtomName: idxAtomName >= 0 ? idxAtomName : -1,
@@ -1192,7 +1191,7 @@ function _initCIFParserState(text) {
 
 function _stepCIFParser(st, limitPos) {
     const {
-        text, textLen, loops, chemCompMap, structConn, chemCompBondMap, smallEntities, noTab,
+        text, textLen, loops, chemCompMap, structConn, chemCompBondMap, smallEntities,
         modelMap, idxRecord, idxAtomName, idxResName, idxChain, idxResSeq, idxAuthSeq, lazyAuthIdx,
         idxX, idxY, idxZ, idxB, idxElement, idxModelID, idxEntity,
         minReqLen, dropAfter, wantMask, values, numValues,
@@ -1242,7 +1241,7 @@ function _stepCIFParser(st, limitPos) {
 
         const nCols = _readCIFAtomFast(
             text, lineStart, end, wantMask, values, numValues,
-            dropAfter, idxRecord, idxAtomName, idxResName, idxEntity, smallEntities, st, noTab
+            dropAfter, idxRecord, idxAtomName, idxResName, idxEntity, smallEntities, st
         );
         if (nCols === -1) continue;
         if (nCols < minReqLen) continue;
@@ -1334,7 +1333,7 @@ function parseCIF(text) {
 // Focused direct _atom_site walker kept compact for fast V8 Tier-up on both AFDB and mega-CIFs.
 function _stepCIFParserDirect(st, wantBio, modelResMap) {
     const {
-        text, textLen, chemCompMap, structConn, chemCompBondMap, smallEntities, noTab, allowedChains,
+        text, textLen, chemCompMap, structConn, chemCompBondMap, smallEntities, allowedChains,
         idxRecord, idxAtomName, idxResName, idxChain, idxResSeq, idxAuthSeq, lazyAuthIdx,
         idxX, idxY, idxZ, idxB, idxElement, idxModelID, idxEntity,
         minReqLen, dropAfter, wantMask, values, numValues,
@@ -1403,7 +1402,7 @@ function _stepCIFParserDirect(st, wantBio, modelResMap) {
 
         const nCols = _readCIFAtomFast(
             text, lineStart, end, wantMask, values, numValues,
-            dropAfter, idxRecord, idxAtomName, idxResName, idxEntity, smallEntities, st, noTab
+            dropAfter, idxRecord, idxAtomName, idxResName, idxEntity, smallEntities, st
         );
         if (nCols === -1 || nCols < minReqLen) continue;
 
