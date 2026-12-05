@@ -13575,37 +13575,43 @@ function prepareRenderTarget(renderer, ctx, w, h, compose) {
             appResizes++;
         }
     } else if (viewportOverlayShown) {
-        // Reserve a clipped offscreen scratch strip below voH so scratch/blit viewers never clobber visible grid pixels.
-        const nextSW = Math.max(w, voScratchW);
-        const nextSH = Math.max(h, voScratchH);
-        const needW = Math.max(voW, nextSW);
-        const needH = voH + nextSH;
-        const resized = (appCv.width !== needW || appCv.height !== needH
-            || nextSW !== voScratchW || nextSH !== voScratchH);
-        voScratchW = nextSW;
-        voScratchH = nextSH;
-        if (resized) {
-            if (appCv.width !== needW) appCv.width = needW;
-            if (appCv.height !== needH) appCv.height = needH;
-            appResizes++;
-            const dprX = voDprX || 1;
-            const dprY = voDprY || 1;
-            const cssW = needW / dprX;
-            const cssH = needH / dprY;
-            const cR = Math.max(0, cssW - voCssW);
-            const cB = Math.max(0, cssH - voCssH);
-            const appCss = 'position:fixed;left:0;top:0;width:' + cssW + 'px;height:' + cssH
-                + 'px;clip-path:inset(0 ' + cR + 'px ' + cB + 'px 0);pointer-events:none;z-index:1;display:block;';
-            if (voLastAppCss !== appCss) {
-                appCv.style.cssText = appCss;
-                voLastAppCss = appCss;
+        if (w <= 2048 && h <= 2048) {
+            // Reserve a clipped offscreen scratch strip below voH so scratch/blit viewers never clobber visible grid pixels.
+            const nextSW = Math.max(w, voScratchW);
+            const nextSH = Math.max(h, voScratchH);
+            const needW = Math.max(voW, nextSW);
+            const needH = voH + nextSH;
+            const resized = (appCv.width !== needW || appCv.height !== needH
+                || nextSW !== voScratchW || nextSH !== voScratchH);
+            voScratchW = nextSW;
+            voScratchH = nextSH;
+            if (resized) {
+                if (appCv.width !== needW) appCv.width = needW;
+                if (appCv.height !== needH) appCv.height = needH;
+                appResizes++;
+                const dprX = voDprX || 1;
+                const dprY = voDprY || 1;
+                const cssW = needW / dprX;
+                const cssH = needH / dprY;
+                const cR = Math.max(0, cssW - voCssW);
+                const cB = Math.max(0, cssH - voCssH);
+                const appCss = 'position:fixed;left:0;top:0;width:' + cssW + 'px;height:' + cssH
+                    + 'px;clip-path:inset(0 ' + cR + 'px ' + cB + 'px 0);pointer-events:none;z-index:1;display:block;';
+                if (voLastAppCss !== appCss) {
+                    appCv.style.cssText = appCss;
+                    voLastAppCss = appCss;
+                }
+                voDirty = true;
+                voGeomDirty = true;
+                voNeedsClear = true;
+                wakeViewportOverlayViewers(renderer);
             }
-            voDirty = true;
-            voGeomDirty = true;
-            voNeedsClear = true;
-            wakeViewportOverlayViewers(renderer);
+            return { mode: 'scratch', grew: resized, needsClearGroup: false };
         }
-        return { mode: 'scratch', grew: resized, needsClearGroup: false };
+        // Oversized offscreen exports (>2048px) use the transient blit buffer without retaining huge voScratch backing.
+        growCanvasBucket(appCv, Math.max(w, voW), Math.max(h, voH));
+        wakeViewportOverlayViewers(renderer);
+        return { mode: 'blit', grew: false, needsClearGroup: false };
     } else {
         growCanvasBucket(appCv, w, h);
     }

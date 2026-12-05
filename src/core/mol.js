@@ -12210,16 +12210,17 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 if (object && object.totalPositions > 0) {
                     const s = object.globalCenterSum;
                     const tp = object.totalPositions;
-                    let gc = object._cachedGC;
-                    if (!gc || object._cachedGCn !== tp || object._cachedGCx !== s.x
-                        || object._cachedGCy !== s.y || object._cachedGCz !== s.z) {
+                    let gc = (this._gcObj === object) ? this._gcVal : null;
+                    if (!gc || this._gcN !== tp || this._gcX !== s.x
+                        || this._gcY !== s.y || this._gcZ !== s.z) {
                         const inv = 1 / tp;
                         gc = new Vec3(s.x * inv, s.y * inv, s.z * inv);
-                        object._cachedGC = gc;
-                        object._cachedGCn = tp;
-                        object._cachedGCx = s.x;
-                        object._cachedGCy = s.y;
-                        object._cachedGCz = s.z;
+                        this._gcObj = object;
+                        this._gcVal = gc;
+                        this._gcN = tp;
+                        this._gcX = s.x;
+                        this._gcY = s.y;
+                        this._gcZ = s.z;
                     }
                     c = gc;
                 } else {
