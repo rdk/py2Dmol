@@ -5869,10 +5869,10 @@ function _rcEmitEdges(col, P0, wantOutline, richMode, nFaces, nRibs) {
         let always = 0;
         if (eIn[eb + 2] < 2) { always = 2; nBoundary++; }
         if (edgeFlipFirst && ei === 0) always = always === 2 ? 5 : 2;
-        else {
+        else if (hasN1) {
             const d2 = Math.abs(a0x * b0x + a0y * b0y + a0z * b0z);
-            const cDeg = (bits & _RC_EB_FULL) ? richDeg : creaseDeg;
             const cCos = (bits & _RC_EB_FULL) ? richCos : creaseCos;
+            const cDeg = (bits & _RC_EB_FULL) ? richDeg : creaseDeg;
             if (cDeg < 180 && d2 < cCos) { always = 2; nCrease++; }
         }
         const ew = ei * EDGE_WORDS;
