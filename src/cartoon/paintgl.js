@@ -4762,20 +4762,10 @@ const _gpuRibCap = {
             const t2 = new Uint8Array(cap); t2.set(this.stThin.subarray(0, base)); this.stThin = t2;
             this.stCap = cap;
         }
-        const stRot = this.stRot, stFr = this.stFr, stDots = this.stDots, stThin = this.stThin;
-        if (n <= 48) {
-            const b12 = base * 12, b9 = base * 9, b6 = base * 6;
-            const n12 = n * 12, n9 = n * 9, n6 = n * 6;
-            for (let k = 0; k < n12; k++) stRot[b12 + k] = rot[k];
-            for (let k = 0; k < n9; k++) stFr[b9 + k] = fr[k];
-            for (let k = 0; k < n6; k++) stDots[b6 + k] = dots[k];
-            for (let k = 0; k < n; k++) stThin[base + k] = thin[k];
-        } else {
-            stRot.set(rot.subarray(0, n * 12), base * 12);
-            stFr.set(fr.subarray(0, n * 9), base * 9);
-            stDots.set(dots.subarray(0, n * 6), base * 6);
-            stThin.set(thin.subarray(0, n), base);
-        }
+        this.stRot.set(rot.subarray(0, n * 12), base * 12);
+        this.stFr.set(fr.subarray(0, n * 9), base * 9);
+        this.stDots.set(dots.subarray(0, n * 6), base * 6);
+        this.stThin.set(thin.subarray(0, n), base);
         this.stCount = need;
         return base;
     },
@@ -5271,7 +5261,7 @@ function _rcPrepEdgeState(wantOutline, nFaces, nRibs, retainScratch) {
         if (gHead !== _bmGHead) _bmGHead = gHead;
         if (gTail !== _bmGTail) _bmGTail = gTail;
     }
-    const emCap = (gCap * 2 > 262144) ? _bmPow2(gCap * 3) : _bmPow2(gCap * 2);
+    const emCap = _bmPow2(gCap * 2);
     const emCap2 = emCap * 2;
     const emKV = _bmRcEmKV.length >= emCap2 ? _bmRcEmKV : new Int32Array(emCap2);
     if (retainScratch && emCap <= 262144) {

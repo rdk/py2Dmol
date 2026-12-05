@@ -2160,12 +2160,15 @@ function _ssFindHBonds(
         if (c >= 0) { items[fill[c]] = i; fill[c] += 1; }
     }
     const spanHb = (typeof window !== 'undefined') ? window.__hbSpan : null;
+    const nxy = nx * ny;
     for (let i = loP; i <= hiP; i++) {
-        if (cellOf[i] < 0 || !_ssHasBb(bb, i, 0) || !_ssHasBb(bb, i, 3)) continue;
-        const p = coords[i];
-        const bx = Math.min(nx - 1, (p.x - mnx) * inv | 0);
-        const by = Math.min(ny - 1, (p.y - mny) * inv | 0);
-        const bz = Math.min(nz - 1, (p.z - mnz) * inv | 0);
+        const c = cellOf[i];
+        if (c < 0 || !_ssHasBb(bb, i, 0) || !_ssHasBb(bb, i, 3)) continue;
+        const bz = (c / nxy) | 0;
+        const rem = c - bz * nxy;
+        const by = (rem / nx) | 0;
+        const bx = rem - by * nx;
+        const p = spanHb ? coords[i] : null;
         const o = i * 9;
         const ocx = bb[o], ocy = bb[o + 1], ocz = bb[o + 2];
         const oox = bb[o + 3], ooy = bb[o + 4], ooz = bb[o + 5];
@@ -2184,19 +2187,22 @@ function _ssFindHBonds(
                     const j = items[q];
                     const d = i - j;
                     if (d < 3 && d > -3) continue;
-                    if (groups && groups[i] !== groups[j]) continue;
                     if (!hasH[j]) continue;
+                    if (groups && groups[i] !== groups[j]) continue;
                     const jo = j * 9;
-                    const hq = j * 3;
                     const jnx = bb[jo + 6], jny = bb[jo + 7], jnz = bb[jo + 8];
                     const ox = oox - jnx, oy = ooy - jny, oz = ooz - jnz;
                     const dON2 = ox * ox + oy * oy + oz * oz;
                     if (dON2 > 30.25) continue;
                     const dON = Math.sqrt(dON2);
+                    const hq = j * 3;
                     const hjx = H[hq], hjy = H[hq + 1], hjz = H[hq + 2];
-                    const dCH = len3(ocx - hjx, ocy - hjy, ocz - hjz);
-                    const dOH = len3(oox - hjx, ooy - hjy, ooz - hjz);
-                    const dCN = len3(ocx - jnx, ocy - jny, ocz - jnz);
+                    const dx1 = ocx - hjx, dy1 = ocy - hjy, dz1 = ocz - hjz;
+                    const dCH = Math.sqrt(dx1 * dx1 + dy1 * dy1 + dz1 * dz1);
+                    const dx2 = oox - hjx, dy2 = ooy - hjy, dz2 = ooz - hjz;
+                    const dOH = Math.sqrt(dx2 * dx2 + dy2 * dy2 + dz2 * dz2);
+                    const dx3 = ocx - jnx, dy3 = ocy - jny, dz3 = ocz - jnz;
+                    const dCN = Math.sqrt(dx3 * dx3 + dy3 * dy3 + dz3 * dz3);
                     if (dON < 0.5 || dCH < 0.5 || dOH < 0.5 || dCN < 0.5) continue;
                     const e = HB_COUPLING * (1 / dON + 1 / dCH - 1 / dOH - 1 / dCN);
                     if (e < cutoff) {
@@ -2210,7 +2216,8 @@ function _ssFindHBonds(
                         _ssHbInHead[j] = eid;
                         if (spanHb) {
                             const pj = coords[j];
-                            const dd = len3(p.x - pj.x, p.y - pj.y, p.z - pj.z);
+                            const dpx = p.x - pj.x, dpy = p.y - pj.y, dpz = p.z - pj.z;
+                            const dd = Math.sqrt(dpx * dpx + dpy * dpy + dpz * dpz);
                             if (dd > spanHb.max) spanHb.max = dd;
                         }
                     }

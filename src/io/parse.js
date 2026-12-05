@@ -628,6 +628,37 @@ let _CIF_TOK_S = new Int32Array(64);
 let _CIF_TOK_E = new Int32Array(64);
 let _CIF_TOK_Q = new Uint8Array(64);
 
+function _scanLineNthTokIsOtherConn(s, from, n, targetIdx) {
+    let i = from;
+    let count = 0;
+    while (i < n) {
+        let c = s.charCodeAt(i);
+        while (i < n && (c === 32 || c === 9 || c === 13 || c === 10)) c = s.charCodeAt(++i);
+        if (i >= n) break;
+        let tokS, tokE, quoted = false;
+        if (c === 39 || c === 34) {
+            tokS = ++i;
+            while (i < n && s.charCodeAt(i) !== c) i++;
+            tokE = i;
+            if (i < n) i++;
+            quoted = true;
+        } else {
+            tokS = i;
+            while (i < n) {
+                const d = s.charCodeAt(i);
+                if (d === 32 || d === 9 || d === 13 || d === 10) break;
+                i++;
+            }
+            tokE = i;
+        }
+        if (count === targetIdx) {
+            return !quoted && _tokIsCovaleOrDisulf(s, tokS, tokE) === 0;
+        }
+        count++;
+    }
+    return false;
+}
+
 function _scanLineTokSpans(s, from, n) {
     let i = from;
     let count = 0;
@@ -920,6 +951,10 @@ function _scanCifMetaRange(text, startPos, endPos, prefixes, metaOut) {
                     || (lc0 === 100 && _startsWordCIS(text, r, le, 'data_'))) break;
 
             if (!(le > ls && text.charCodeAt(ls) === CC_SEMI)) {
+                if (cat === 1 && c_ct >= 0 && _scanLineNthTokIsOtherConn(text, r, le, c_ct)) {
+                    i = next;
+                    continue;
+                }
                 const tokN = _scanLineTokSpans(text, r, le);
                 if (tokN >= nCols) {
                     i = next;
