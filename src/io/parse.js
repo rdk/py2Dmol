@@ -360,45 +360,34 @@ function _readCIFAtomFast(
         while (i < n && s.charCodeAt(i) <= 32) i++;
         if (i >= n) break;
         const c = s.charCodeAt(i);
+        let tokS, tokE, nextI;
         if (c === 39 || c === 34) {
-            let j = ++i;
-            while (j < n && s.charCodeAt(j) !== c) j++;
-            if (col === idxAtomName) {
-                const al = j - i;
-                if (al === 1) {
-                    const ac = s.charCodeAt(i);
-                    if (ac === 78) dropMask = 1;
-                    else if (ac === 67 || ac === 79) dropMask = 2;
-                } else if (al === 3 && s.charCodeAt(i) === 79 && s.charCodeAt(i + 1) === 88 && s.charCodeAt(i + 2) === 84) {
-                    dropMask = 2;
-                }
-            } else if (col === idxResName && j - i === 3) {
-                resCode3 = (s.charCodeAt(i) << 16) | (s.charCodeAt(i + 1) << 8) | s.charCodeAt(i + 2);
-                if (resCode3 === _CODE_HOH) return -1;
-            }
-            _PRE_S[col] = i;
-            _PRE_E[col] = -j - 1;
-            i = j < n ? j + 1 : n;
+            tokS = ++i;
+            while (i < n && s.charCodeAt(i) !== c) i++;
+            tokE = -i - 1;
+            nextI = i < n ? i + 1 : n;
         } else {
-            let j = i;
-            while (j < n && s.charCodeAt(j) > 32) j++;
-            if (col === idxAtomName) {
-                const al = j - i;
-                if (al === 1) {
-                    const ac = s.charCodeAt(i);
-                    if (ac === 78) dropMask = 1;
-                    else if (ac === 67 || ac === 79) dropMask = 2;
-                } else if (al === 3 && s.charCodeAt(i) === 79 && s.charCodeAt(i + 1) === 88 && s.charCodeAt(i + 2) === 84) {
-                    dropMask = 2;
-                }
-            } else if (col === idxResName && j - i === 3) {
-                resCode3 = (s.charCodeAt(i) << 16) | (s.charCodeAt(i + 1) << 8) | s.charCodeAt(i + 2);
-                if (resCode3 === _CODE_HOH) return -1;
-            }
-            _PRE_S[col] = i;
-            _PRE_E[col] = j;
-            i = j;
+            tokS = i;
+            while (i < n && s.charCodeAt(i) > 32) i++;
+            tokE = i;
+            nextI = i;
         }
+        if (col === idxAtomName) {
+            const al = i - tokS;
+            if (al === 1) {
+                const ac = s.charCodeAt(tokS);
+                if (ac === 78) dropMask = 1;
+                else if (ac === 67 || ac === 79) dropMask = 2;
+            } else if (al === 3 && s.charCodeAt(tokS) === 79 && s.charCodeAt(tokS + 1) === 88 && s.charCodeAt(tokS + 2) === 84) {
+                dropMask = 2;
+            }
+        } else if (col === idxResName && i - tokS === 3) {
+            resCode3 = (s.charCodeAt(tokS) << 16) | (s.charCodeAt(tokS + 1) << 8) | s.charCodeAt(tokS + 2);
+            if (resCode3 === _CODE_HOH) return -1;
+        }
+        _PRE_S[col] = tokS;
+        _PRE_E[col] = tokE;
+        i = nextI;
         col++;
     }
 

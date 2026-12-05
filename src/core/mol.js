@@ -664,7 +664,7 @@ class Vec3 {
     mul(s) { return new Vec3(this.x * s, this.y * s, this.z * s); }
     dot(v) { return this.x * v.x + this.y * v.y + this.z * v.z; }
     length() { return Math.sqrt(this.dot(this)); }
-    distanceToSq(v) { const s = this.sub(v); return s.dot(s); }
+    distanceToSq(v) { const dx = this.x - v.x, dy = this.y - v.y, dz = this.z - v.z; return dx * dx + dy * dy + dz * dz; }
     normalize() {
         const len = this.length();
         return len > 0 ? this.mul(1 / len) : new Vec3(0, 0, 1);

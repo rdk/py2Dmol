@@ -5872,14 +5872,17 @@ function _rcEmitEdges(col, P0, wantOutline, richMode, nFaces, nRibs) {
         const ew = ei * EDGE_WORDS;
         ef32[ew] = eF[ef]; ef32[ew + 1] = eF[ef + 1]; ef32[ew + 2] = eF[ef + 2];
         ef32[ew + 3] = eF[ef + 3]; ef32[ew + 4] = eF[ef + 4]; ef32[ew + 5] = eF[ef + 5];
-        let qa0x = Math.round((a0x || 0) * 32767); if (qa0x > 32767) qa0x = 32767; else if (qa0x < -32767) qa0x = -32767;
-        let qa0y = Math.round((a0y || 0) * 32767); if (qa0y > 32767) qa0y = 32767; else if (qa0y < -32767) qa0y = -32767;
-        let qa0z = Math.round((a0z || 0) * 32767); if (qa0z > 32767) qa0z = 32767; else if (qa0z < -32767) qa0z = -32767;
+        let qa0x = 0, qa0y = 0, qa0z = 32767;
+        if (bits & _RC_EB_N0) {
+            qa0x = Math.round(a0x * 32767); if (qa0x > 32767) qa0x = 32767; else if (qa0x < -32767) qa0x = -32767;
+            qa0y = Math.round(a0y * 32767); if (qa0y > 32767) qa0y = 32767; else if (qa0y < -32767) qa0y = -32767;
+            qa0z = Math.round(a0z * 32767); if (qa0z > 32767) qa0z = 32767; else if (qa0z < -32767) qa0z = -32767;
+        }
         let qb0x, qb0y, qb0z;
         if (bits & _RC_EB_N1) {
-            qb0x = Math.round((b0x || 0) * 32767); if (qb0x > 32767) qb0x = 32767; else if (qb0x < -32767) qb0x = -32767;
-            qb0y = Math.round((b0y || 0) * 32767); if (qb0y > 32767) qb0y = 32767; else if (qb0y < -32767) qb0y = -32767;
-            qb0z = Math.round((b0z || 0) * 32767); if (qb0z > 32767) qb0z = 32767; else if (qb0z < -32767) qb0z = -32767;
+            qb0x = Math.round(b0x * 32767); if (qb0x > 32767) qb0x = 32767; else if (qb0x < -32767) qb0x = -32767;
+            qb0y = Math.round(b0y * 32767); if (qb0y > 32767) qb0y = 32767; else if (qb0y < -32767) qb0y = -32767;
+            qb0z = Math.round(b0z * 32767); if (qb0z > 32767) qb0z = 32767; else if (qb0z < -32767) qb0z = -32767;
         } else {
             qb0x = qa0x; qb0y = qa0y; qb0z = qa0z;
         }
@@ -8164,7 +8167,10 @@ function installParts(parts, scale) {
 
     let ed = null;
     let edSrc = null;
+    let glEdgeReady = !nEdge;
     if (nEdge) {
+        if (!bufInk || isCachedHandle('glEdgeBuf', bufInk)) bufInk = trackGL(gl.createBuffer());
+        glEdgeReady = isLiveGL(bufInk);
         let edgeParts = 0; let onlyEdgePart = null; let anyEdgeSrc = false;
         for (let gi = 0; gi < parts.length; gi++) {
             const p = parts[gi];
@@ -8181,11 +8187,21 @@ function installParts(parts, scale) {
                 if (p.edgeSrc) anyEdgeSrc = true;
             }
         }
+        const useSubEdge = edgeParts > 1 && !anyEdgeSrc && glEdgeReady && nEdge > 65536
+            && typeof gl.bufferSubData === 'function'
+            && !window.__gpuDiag && !window.__meshDigest && !window.__edgeCapture;
         if (edgeParts === 1 && !anyEdgeSrc) {
             ed = onlyEdgePart.edges;
+            gl.bindBuffer(gl.ARRAY_BUFFER, bufInk);
+            gl.bufferData(gl.ARRAY_BUFFER, ed, gl.STATIC_DRAW);
         } else {
-            ed = new Uint32Array(nEdge);
-            edSrc = anyEdgeSrc ? new Int32Array(nEdge / ED_FLOATS * ED_SRC).fill(-1) : null;
+            if (useSubEdge) {
+                gl.bindBuffer(gl.ARRAY_BUFFER, bufInk);
+                gl.bufferData(gl.ARRAY_BUFFER, nEdge * 4, gl.STATIC_DRAW);
+            } else {
+                ed = new Uint32Array(nEdge);
+                edSrc = anyEdgeSrc ? new Int32Array(nEdge / ED_FLOATS * ED_SRC).fill(-1) : null;
+            }
             let eo = 0;
             let so = 0;
             let faceBase = 0;
@@ -8196,7 +8212,9 @@ function installParts(parts, scale) {
                     for (let si = 0; si < sp.length; si += 1) {
                         const q = sp[si];
                         if (q.edges) {
-                            ed.set(q.edges, eo); eo += q.edges.length;
+                            if (useSubEdge) { if (q.edges.length) gl.bufferSubData(gl.ARRAY_BUFFER, eo * 4, q.edges); }
+                            else ed.set(q.edges, eo);
+                            eo += q.edges.length;
                             if (edSrc && q.edgeSrc) so = _appendPartEdgeSrc(q.edgeSrc, edSrc, so, faceBase);
                             else if (edSrc) so += (q.edges.length / ED_FLOATS) * ED_SRC;
                         }
@@ -8204,17 +8222,20 @@ function installParts(parts, scale) {
                     }
                 } else {
                     if (p.edges) {
-                        ed.set(p.edges, eo); eo += p.edges.length;
+                        if (useSubEdge) { if (p.edges.length) gl.bufferSubData(gl.ARRAY_BUFFER, eo * 4, p.edges); }
+                        else ed.set(p.edges, eo);
+                        eo += p.edges.length;
                         if (edSrc && p.edgeSrc) so = _appendPartEdgeSrc(p.edgeSrc, edSrc, so, faceBase);
                         else if (edSrc) so += (p.edges.length / ED_FLOATS) * ED_SRC;
                     }
                     faceBase += p.count;
                 }
             }
+            if (!useSubEdge) {
+                gl.bindBuffer(gl.ARRAY_BUFFER, bufInk);
+                gl.bufferData(gl.ARRAY_BUFFER, ed, gl.STATIC_DRAW);
+            }
         }
-        if (!bufInk || isCachedHandle('glEdgeBuf', bufInk)) bufInk = trackGL(gl.createBuffer());
-        gl.bindBuffer(gl.ARRAY_BUFFER, bufInk);
-        gl.bufferData(gl.ARRAY_BUFFER, ed, gl.STATIC_DRAW);
     }
     // ...kept, so the station path can rewrite the outline without rebuilding
     // the adjacency. Nothing else reads them.
@@ -8237,11 +8258,11 @@ function installParts(parts, scale) {
     // Release duplicate CPU float arrays once uploaded into resident GL VBOs;
     // keep `ed` only when `edSrc` is present for station-table edge updates.
     const fillByteLen = nFill * 4;
-    const meshBytes = fillByteLen + (ed ? ed.byteLength : 0);
+    const edgeByteLen = nEdge * 4;
+    const meshBytes = fillByteLen + edgeByteLen;
     const hold = keepArrays && meshBytes <= MESH_KEEP_MAX_BYTES;
-    const glEdgeReady = !ed || isLiveGL(bufInk);
     lastFillBytes = (hold || glFillReady) ? fillByteLen : 0;
-    lastEdgeBytes = (hold || (ed && glEdgeReady)) ? (ed ? ed.byteLength : 0) : 0;
+    lastEdgeBytes = (hold || (nEdge && glEdgeReady)) ? edgeByteLen : 0;
     lastFill = (hold && !glFillReady) ? fill : null;
     lastEdges = (hold && (!glEdgeReady || edSrc)) ? ed : null;
     edgeCount = edges;
