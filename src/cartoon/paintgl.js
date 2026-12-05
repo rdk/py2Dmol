@@ -3465,11 +3465,72 @@ const CAP_Z = -2.0;
 // calibration itself.
 const AO_GAIN = 1.0;
 
-function initGL(cv) {
-    gl = cv.getContext('webgl2', { antialias: true, preserveDrawingBuffer: true });
+let softwareGL = false;
+let softwareGLChecked = false;
+let swAaDropped = false;
+const activeFences = [];
+
+function pruneGpuFences() {
+    if (!gl || !activeFences.length) {
+        if (!gl) activeFences.length = 0;
+        return 0;
+    }
+    while (activeFences.length > 0) {
+        const f = activeFences[0];
+        let st = gl.SIGNALED;
+        try { st = gl.getSyncParameter(f, gl.SYNC_STATUS); } catch (_) { st = gl.SIGNALED; }
+        if (st === gl.SIGNALED) {
+            try { gl.deleteSync(f); } catch (_) {}
+            activeFences.shift();
+        } else {
+            break;
+        }
+    }
+    return activeFences.length;
+}
+
+function markGpuFrameEnd() {
+    if (!gl || activeFences.length >= 4) return;
+    try {
+        const f = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (f) activeFences.push(f);
+        if (softwareGL) gl.flush();
+    } catch (_) {}
+}
+
+function clearGpuFences() {
+    if (gl) {
+        for (let i = 0; i < activeFences.length; i++) {
+            try { gl.deleteSync(activeFences[i]); } catch (_) {}
+        }
+    }
+    activeFences.length = 0;
+}
+
+function detectSoftwareGL(g) {
+    if (softwareGLChecked || !g) return softwareGL;
+    softwareGLChecked = true;
+    try {
+        let rName = String(g.getParameter(g.RENDERER) || '');
+        const dbg = g.getExtension('WEBGL_debug_renderer_info');
+        if (dbg) {
+            const unmasked = g.getParameter(dbg.UNMASKED_RENDERER_WEBGL);
+            if (unmasked) rName = String(unmasked);
+        }
+        softwareGL = /SwiftShader|llvmpipe|softpipe|Software Rasterizer|Microsoft Basic Render/i.test(rName);
+    } catch (_) { softwareGL = false; }
+    return softwareGL;
+}
+
+function initGL(cv, opts) {
+    const wantAA = (opts && typeof opts.antialias === 'boolean')
+        ? opts.antialias : !(softwareGL && cv === appCv);
+    gl = cv.getContext('webgl2', { antialias: wantAA, preserveDrawingBuffer: true });
     // No page to report to from a shipping module: the caller gets false and
     // decides what to say about it.
     if (!gl) return false;
+    detectSoftwareGL(gl);
+    availCache = true;
     liveGLHandles.clear();
     bufVaoMap.clear();
     shadowUniforms(gl);
@@ -10214,6 +10275,36 @@ function bufferFits(w, h) {
     return gl.drawingBufferWidth >= w && gl.drawingBufferHeight >= h;
 }
 
+function createAppCanvas() {
+    const cv = document.createElement('canvas');
+    cv.addEventListener('webglcontextlost', (e) => {
+        e.preventDefault();
+        releaseViewportOverlay();
+        if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
+        directShown = false; directGeom = '';
+        appCv = null; setAppState(null); tubeSig = null; clearResident(); clearGL();
+    });
+    return cv;
+}
+
+function ensureAppCanvasAndGL() {
+    if (!appCv) appCv = createAppCanvas();
+    if (gl) return true;
+    if (!initGL(appCv)) return false;
+    if (softwareGL && !swAaDropped) {
+        swAaDropped = true;
+        try {
+            const ext = gl.getExtension('WEBGL_lose_context');
+            if (ext) ext.loseContext();
+        } catch (_) {}
+        if (appCv.parentNode) appCv.parentNode.removeChild(appCv);
+        clearGL();
+        appCv = createAppCanvas();
+        if (!initGL(appCv, { antialias: false })) return false;
+    }
+    return true;
+}
+
 function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) {
     if (!window.py2dmolCartoon || typeof document === 'undefined') return false;
     // ONE PAINTER OF A COMPOSED FRAME, when the caller says so: do not clear
@@ -10247,35 +10338,11 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
     // export composes and is exempt.
     if (ctx.canvas.__viewportProvisional && !compose) return false;
     try {
-        if (!appCv) {
-            appCv = document.createElement('canvas');
-            // A LOST CONTEXT IS NOT RECOVERABLE ON THE SAME CANVAS. getContext
-            // hands back the same dead object, so initGL "succeeds" and every
-            // call after it silently does nothing - the toggle stays on and
-            // the acceleration is gone. Drop the canvas instead and build a
-            // fresh one, which is what the failure path below does too.
-            appCv.addEventListener('webglcontextlost', (e) => {
-                e.preventDefault();
-                releaseViewportOverlay();
-                if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
-                directShown = false; directGeom = '';
-                appCv = null; setAppState(null); clearResident(); clearGL();
-            });
-        }
+        const hadGl = !!gl;
+        if (!ensureAppCanvasAndGL()) return false;
         const targetInfo = prepareRenderTarget(renderer, ctx, w, h, compose);
         if (!targetInfo) return false;
-        // A RESIZE DOES NOT DROP THE CONTEXT, but the first call must make one.
-        const hadGl = !!gl;
-        if (!gl && !initGL(appCv)) return false;
         syncDirectGroupSurface(renderer, targetInfo);
-        // 🔴 AND A RESIZE NO LONGER THROWS THE MESH AWAY. This was
-        // `if (fresh) appSig = null` with `fresh` covering a size change, which
-        // is what made every drag of a viewer's corner a full rebuild - on a
-        // single-frame structure, where there is no station path to absorb it,
-        // that is the whole cost of the resize. Nothing in the mesh is a
-        // function of the canvas: it is built in model space and drawn through
-        // a scale that carries the canvas it was captured on. Only a NEW
-        // context has lost its buffers.
         if (!hadGl) setAppState(null);
         // ...and the SPARE IS DROPPED, because it holds a mesh captured on the
         // old canvas and the slot is found by SIGNATURE. Come back to a
@@ -10295,17 +10362,11 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
         // `sig` below now appends `|wh${w}x${h}`, so distinct canvas sizes own separate
         // cache keys cleanly and we no longer clear `meshCache` when concurrent viewers differ in size.
 
-        if (!bufferFits(w, h)) return false;
+        if (!bufferFits(activeW, activeH)) return false;
         setRot(renderer.viewerState.rotation);
         setOrtho(renderer.viewerState && renderer.viewerState.ortho);
         setZoomExact((renderer.viewerState && renderer.viewerState.zoom) || 1);
-        // DEVICE PIXELS PER CSS PIXEL - and for an export that is 1, not k.
-        // The mesh is CAPTURED by running the 2D pass at the export's own size,
-        // so the k is already in the geometry; multiplying it in again here
-        // drew the structure three times too large in a 300 dpi frame while
-        // 96 dpi was pixel-correct. What _exportPxScale still has to do is done
-        // where it was always done: inside the capture.
-        setPixelRatio(displayWidth > 0 ? w / displayWidth : 1);
+        setPixelRatio(displayWidth > 0 ? activeW / displayWidth : 1);
         setClearAlpha(renderer.isTransparent ? 0 : 1);
         setFocalLength(renderer.viewerState && renderer.viewerState.focalLength);
         // the clip slab, in the same view space the geometry is drawn in
@@ -12066,25 +12127,14 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
     const h = ctx.canvas.height;
     if (!(w > 0 && h > 0)) return false;
     try {
-        if (!appCv) {
-            appCv = document.createElement('canvas');
-            appCv.addEventListener('webglcontextlost', (e) => {
-                e.preventDefault();
-                releaseViewportOverlay();
-                if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
-                directShown = false; directGeom = '';
-                appCv = null; setAppState(null); tubeSig = null;
-                clearResident(); clearGL();
-            });
-        }
+        const hadGl = !!gl;
+        if (!ensureAppCanvasAndGL()) return false;
         const targetInfo = prepareRenderTarget(renderer, ctx, w, h, compose);
         if (!targetInfo) return false;
-        const hadGl = !!gl;
-        if (!gl && !initGL(appCv)) return false;
         if (!hadGl) tubeSig = null;
         syncDirectGroupSurface(renderer, targetInfo);
 
-        if (!bufferFits(w, h)) return false;
+        if (!bufferFits(activeW, activeH)) return false;
         setRot(renderer.viewerState.rotation);
         setOrtho(renderer.viewerState && renderer.viewerState.ortho);
         setFocalLength(renderer.viewerState && renderer.viewerState.focalLength);
@@ -12739,14 +12789,19 @@ function measureViewportOverlay(ensureRenderer) {
             break;
         }
     }
-    const nextW = Math.max(1, Math.round(vwCss * dprX));
-    const nextH = Math.max(1, Math.round(vhCss * dprY));
+    const scaleMul = softwareGL ? Math.min(1, 1.0 / Math.max(1, dprX)) : 1;
+    const effDprX = dprX * scaleMul;
+    const effDprY = dprY * scaleMul;
+    const nextW = Math.max(1, Math.round(vwCss * effDprX));
+    const nextH = Math.max(1, Math.round(vhCss * effDprY));
 
     let moved = (nextW !== voW || nextH !== voH);
     const newlyVisible = [];
     for (let i = 0; i < measured.length; i++) {
         const { v, cv, cr, ancRects } = measured[i];
-        const w = cv.width, h = cv.height;
+        const cw = cv.width, ch = cv.height;
+        const w = Math.max(1, Math.round(cw * scaleMul));
+        const h = Math.max(1, Math.round(ch * scaleMul));
         const left = cr.left, top = cr.top;
         let cL = Math.max(0, cr.left);
         let cT = Math.max(0, cr.top);
@@ -12759,13 +12814,13 @@ function measureViewportOverlay(ensureRenderer) {
             if (ar.right < cR) cR = ar.right;
             if (ar.bottom < cB) cB = ar.bottom;
         }
-        const vx = Math.round(left * dprX);
-        const topPx = Math.round(top * dprY);
+        const vx = Math.round(left * effDprX);
+        const topPx = Math.round(top * effDprY);
         const vy = nextH - (topPx + h);
-        const scX0 = Math.max(0, Math.round(cL * dprX));
-        const scX1 = Math.min(nextW, Math.round(cR * dprX));
-        const scY0 = Math.max(0, nextH - Math.round(cB * dprY));
-        const scY1 = Math.min(nextH, nextH - Math.round(cT * dprY));
+        const scX0 = Math.max(0, Math.round(cL * effDprX));
+        const scX1 = Math.min(nextW, Math.round(cR * effDprX));
+        const scY0 = Math.max(0, nextH - Math.round(cB * effDprY));
+        const scY1 = Math.min(nextH, nextH - Math.round(cT * effDprY));
         const scW = Math.max(0, scX1 - scX0);
         const scH = Math.max(0, scY1 - scY0);
         const visible = (scW > 0 && scH > 0 && w <= nextW && h <= nextH && cr.width > 0 && cr.height > 0);
@@ -12778,10 +12833,10 @@ function measureViewportOverlay(ensureRenderer) {
         } else if (!prev && visible) {
             newlyVisible.push(v);
         }
-        voSlots.set(v, { vx, vy, vw: w, vh: h, scX: scX0, scY: scY0, scW, scH, visible });
+        voSlots.set(v, { vx, vy, vw: w, vh: h, canvasW: cw, canvasH: ch, scX: scX0, scY: scY0, scW, scH, visible });
     }
 
-    voW = nextW; voH = nextH; voCssW = vwCss; voCssH = vhCss; voDprX = dprX; voDprY = dprY;
+    voW = nextW; voH = nextH; voCssW = vwCss; voCssH = vhCss; voDprX = effDprX; voDprY = effDprY;
 
     // 2. Batched write phase: apply canvas backing resize and CSS cleanly.
     if (appCv.width !== voW || appCv.height !== voH) {
@@ -12835,8 +12890,8 @@ function prepareViewportOverlayTarget(renderer, ctx, w, h) {
     attachViewportOverlayListeners();
     voViewers.add(renderer);
     let slot = voSlots.get(renderer);
-    if (voDirty || !slot || slot.vw !== w || slot.vh !== h) {
-        if (!voTickMeasured || !slot || slot.vw !== w || slot.vh !== h) {
+    if (voDirty || !slot || slot.canvasW !== w || slot.canvasH !== h) {
+        if (!voTickMeasured || !slot || slot.canvasW !== w || slot.canvasH !== h) {
             measureViewportOverlay(renderer);
             slot = voSlots.get(renderer);
         }
@@ -12844,8 +12899,8 @@ function prepareViewportOverlayTarget(renderer, ctx, w, h) {
     if (!slot || slot.vw > voW || slot.vh > voH) return null;
     activeVX = slot.vx;
     activeVY = slot.vy;
-    activeW = w;
-    activeH = h;
+    activeW = slot.vw;
+    activeH = slot.vh;
     activeClip = true;
     activeScX = slot.scX;
     activeScY = slot.scY;
@@ -13286,6 +13341,7 @@ function hasGL() { return !!gl; }
 function clearGL() {
     liveGLHandles.clear();
     bufVaoMap.clear();
+    clearGpuFences();
     gl = null; spareMesh = null; meshCache.clear();
     spareTube = null; tubeCache.clear(); tubeLive = null; tubeSig = null; tubeOwner = null; tubeCount = 0;
     lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false; visStamp = ''; visStateStamp = '';
@@ -13577,6 +13633,9 @@ window.py2dmolCartoonGPU = {
     render: renderApp, renderTube: renderTubeApp, blit: blitApp,
     // the GL canvas on the page under the app's, instead of copied into it
     setDirectPresent, directPresent, screenFrame, holdDirect, syncDirect,
+    isConstrained: () => softwareGL,
+    gpuInFlight: pruneGpuFences,
+    markGpuFrameEnd,
     invalidate, setMeshCacheConfig, meshCacheStats, releaseOwner, paramsFromRenderer,
     occStats: () => ({ occAllocs, appResizes, aoPasses, aoSkipsMotion, visStateUploads,
         projectCalls, projectMarkCalls,
