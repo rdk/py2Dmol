@@ -2247,9 +2247,8 @@ function _ssAssignHelices(n, loP, hiP, phiH, helix) {
         const turn = ti === 0 ? 4 : (ti === 1 ? 3 : 5);
         const endI = hiP < n - 1 - turn ? hiP : n - 1 - turn;
         for (let i = startI; i <= endI; i++) {
-            if (_ssHbHead[i - 1] < 0 || _ssHbHead[i] < 0) continue;
+            if (phiH[i] === -1 || _ssHbHead[i - 1] < 0 || _ssHbHead[i] < 0) continue;
             if (!_ssBonded(i - 1, i - 1 + turn, n) || !_ssBonded(i, i + turn, n)) continue;
-            if (phiH[i] === -1) continue;
             if (turn !== 4) {
                 let clash = false;
                 const lim = i + turn < n ? i + turn : n;
@@ -2301,6 +2300,7 @@ function _ssFindBridgesAndExtend(coords, n, positionTypes, phiE, helix, strand, 
     const startB = loP > 1 ? loP : 1;
     const endB = hiP < n - 2 ? hiP : n - 2;
     for (let i = startB; i <= endB; i++) {
+        if (phiE[i] === -1) continue;
         if (positionTypes && positionTypes[i] !== 'P') continue;
         let candLen = 0;
         for (let d = -1; d <= 1; d++) {
@@ -2329,13 +2329,13 @@ function _ssFindBridgesAndExtend(coords, n, positionTypes, phiE, helix, strand, 
         }
         for (let c = 0; c < candLen; c++) {
             const j = candList[c];
+            if (phiE[j] === -1) continue;
             if (positionTypes && positionTypes[j] !== 'P') continue;
             const parallel = (_ssBonded(i - 1, j, n) && _ssBonded(j, i + 1, n))
                 || (_ssBonded(j - 1, i, n) && _ssBonded(i, j + 1, n));
             const anti = (_ssBonded(i, j, n) && _ssBonded(j, i, n))
                 || (_ssBonded(i - 1, j + 1, n) && _ssBonded(j - 1, i + 1, n));
             if (!parallel && !anti) continue;
-            if (phiE[i] === -1 || phiE[j] === -1) continue;
             strand[i] = 1; strand[j] = 1;
             const k = i * n + j;
             if (!seen.has(k)) { seen.add(k); ladders.push([i, j]); }
