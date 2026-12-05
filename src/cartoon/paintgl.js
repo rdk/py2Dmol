@@ -3299,10 +3299,19 @@ function growCanvasBucket(cv, minW, minH) {
     return false;
 }
 
-function setActiveViewport(x, y, w, h) {
+let activeClip = false, activeScX = 0, activeScY = 0, activeScW = 0, activeScH = 0;
+function setActiveViewport(x, y, w, h, toScreen) {
     gl.viewport(x, y, w, h);
     gl.enable(gl.SCISSOR_TEST);
-    gl.scissor(x, y, w, h);
+    if (toScreen && activeClip) {
+        const x0 = Math.max(x, activeScX);
+        const y0 = Math.max(y, activeScY);
+        const x1 = Math.min(x + w, activeScX + activeScW);
+        const y1 = Math.min(y + h, activeScY + activeScH);
+        gl.scissor(x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0));
+    } else {
+        gl.scissor(x, y, w, h);
+    }
 }
 let aoFbo = null, aoTex = null;             // its shadow/tint answer
 let aoFbo2 = null, aoTex2 = null;           // ...resolved
@@ -8747,7 +8756,7 @@ function drawResident(cv, prm, prmAO) {
         window.__drawStale = residentStations ? !!residentStations.stale : null;
     }
     gl.useProgram(P);
-    setActiveViewport(activeVX, activeVY, activeW, activeH);
+    setActiveViewport(activeVX, activeVY, activeW, activeH, true);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LESS);
     if (!composeKeepFrame) {
@@ -8871,7 +8880,7 @@ function drawResident(cv, prm, prmAO) {
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, palTex);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        setActiveViewport(activeVX, activeVY, activeW, activeH);
+        setActiveViewport(activeVX, activeVY, activeW, activeH, true);
         gl.uniform2f(uLoc(P, 'uViewportOrg'), activeVX, activeVY);
         gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
         gl.useProgram(P);
@@ -10026,6 +10035,7 @@ function releaseOwner(renderer) {
     }
     if (lastRenderOwner === renderer) lastRenderOwner = null;
     if (directOwner === renderer) releaseDirect();
+    leaveViewportOverlay(renderer);
     leaveDirectGroup(renderer);
 }
 
@@ -10246,6 +10256,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
             // fresh one, which is what the failure path below does too.
             appCv.addEventListener('webglcontextlost', (e) => {
                 e.preventDefault();
+                releaseViewportOverlay();
                 if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
                 directShown = false; directGeom = '';
                 appCv = null; setAppState(null); clearResident(); clearGL();
@@ -11200,7 +11211,9 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
         // stamp, costs one comparison when nothing has moved.
         applyResidueOpacity(renderer);
         prm.renderer = renderer;
-        drawResident(appCv, prm, aoOpts);
+        if (!(targetInfo.mode === 'viewport-overlay' && !targetInfo.visible)) {
+            drawResident(appCv, prm, aoOpts);
+        }
         if (!compose) renderer._pickPending = null;
         renderer._appPickPending = captureAppProjection(renderer, displayWidth, displayHeight);
         // ...and onto the canvas the app owns, under whatever transform it is
@@ -11795,7 +11808,7 @@ function drawTube(cv, renderer, prm) {
         || renderer.displayWidth || activeW;
     const ratio = dw > 0 ? activeW / dw : 1;
     gl.useProgram(progTube);
-    setActiveViewport(activeVX, activeVY, activeW, activeH);
+    setActiveViewport(activeVX, activeVY, activeW, activeH, true);
     gl.uniform2f(uLoc(progTube, 'uViewportOrg'), activeVX, activeVY);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LESS);
@@ -11893,7 +11906,7 @@ function drawTube(cv, renderer, prm) {
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, aoTex2);
         gl.uniform1i(uLoc(progTube, 'uAOTex'), 1);
-        setActiveViewport(destX, destY, activeW, activeH);
+        setActiveViewport(destX, destY, activeW, activeH, !useG);
         gl.uniform2f(uLoc(progTube, 'uViewportOrg'), destX, destY);
         gl.uniform2f(uLoc(progTube, 'uAOTexel'), 1 / occTexW, 1 / occTexH);
         gl.uniform2f(uLoc(progTube, 'uAOUVMax'),
@@ -11925,7 +11938,7 @@ function drawTube(cv, renderer, prm) {
     if (wantAO && useG) {
         const tmC = tmStart('5-copy');
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        setActiveViewport(activeVX, activeVY, activeW, activeH);
+        setActiveViewport(activeVX, activeVY, activeW, activeH, true);
         gl.disable(gl.DEPTH_TEST);
         gl.useProgram(progCopy);
         gl.activeTexture(gl.TEXTURE0);
@@ -12057,6 +12070,7 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
             appCv = document.createElement('canvas');
             appCv.addEventListener('webglcontextlost', (e) => {
                 e.preventDefault();
+                releaseViewportOverlay();
                 if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
                 directShown = false; directGeom = '';
                 appCv = null; setAppState(null); tubeSig = null;
@@ -12133,10 +12147,12 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
             sidechainMap: renderer.sidechainMap || null });
         ensureVisTexture(renderer.coords ? renderer.coords.length : 1);
         applyResidueOpacity(renderer);
-        const motionCoarse = isMotionCoarse(renderer, ctx, compose);
-        if (!drawTube(appCv, renderer,
-            { outlineWidthPx: S.outlineWidthPx || 0, hasOcclusion: !!S.renderShadows,
-                displayWidth, motionCoarse })) return false;
+        if (!(targetInfo.mode === 'viewport-overlay' && !targetInfo.visible)) {
+            const motionCoarse = isMotionCoarse(renderer, ctx, compose);
+            if (!drawTube(appCv, renderer,
+                { outlineWidthPx: S.outlineWidthPx || 0, hasOcclusion: !!S.renderShadows,
+                    displayWidth, motionCoarse })) return false;
+        }
         finishRenderTarget(renderer, ctx, compose, targetInfo);
         return true;
     } catch (err) {
@@ -12194,6 +12210,31 @@ let directDrew = false;     // this screen frame was presented (reset at 'begin'
 let ownerHandoffTimes = []; // recent directOwner switches across competing viewers
 let directSuppressUntil = 0;
 let lastRenderOwner = null;
+
+// Viewport-Fixed Single WebGL2 Overlay state: when >= DIRECT_HANDOFF_LIMIT viewers
+// compete within DIRECT_HANDOFF_WINDOW_MS (or multi-viewer spin runs without directGroup),
+// render all visible slots directly into one fixed-to-viewport appCv via gl.viewport/scissor.
+let viewportOverlayOn = false;
+let viewportOverlayUntil = 0;
+let viewportOverlayShown = false;
+let viewportOverlayPresents = 0;
+let voSkippedOffscreen = 0;
+const voKnownViewers = new Set();
+const voViewers = new Set();
+const voSlots = new Map();
+const voDrew = new Set();
+let voDirty = true;
+let voNeedsClear = true;
+let voTickMeasured = false;
+let voW = 0, voH = 0, voCssW = 0, voCssH = 0, voDprX = 1, voDprY = 1;
+let voLastSX = 0, voLastSY = 0, voLastIW = 0, voLastIH = 0;
+let voLastAppCss = '';
+let voListenersAttached = false;
+let voHooksAttached = false;
+let voRO = null;
+let voMO = null;
+let voScrollCb = null;
+let voResizeCb = null;
 
 let directMO = null;
 let directRO = null;
@@ -12455,9 +12496,374 @@ function syncDirectGroupCss() {
     if (appCv.parentNode !== wrap) wrap.appendChild(appCv);
 }
 
+function clipAncestorsOf(cv) {
+    if (cv.__voClipAncestors) return cv.__voClipAncestors;
+    const out = [];
+    let el = cv.parentElement;
+    while (el && el !== document.body && el !== document.documentElement) {
+        const st = getComputedStyle(el);
+        const ox = st.overflowX, oy = st.overflowY;
+        if ((ox && ox !== 'visible') || (oy && oy !== 'visible')) out.push(el);
+        el = el.parentElement;
+    }
+    cv.__voClipAncestors = out;
+    return out;
+}
+
+function wakeViewportOverlayViewers(exceptRenderer) {
+    if (typeof window === 'undefined' || !window.py2dmolScheduler) return;
+    const sched = window.py2dmolScheduler;
+    for (const m of voViewers) {
+        if (!m || m === exceptRenderer || !m.canvas || !m.canvas.isConnected) continue;
+        const s = voSlots.get(m);
+        if (s && s.visible) sched.markDirty(m, 'vo-refresh');
+    }
+}
+
+function onViewportOverlayInvalidate() {
+    if (!viewportOverlayOn) return;
+    voDirty = true;
+    voNeedsClear = true;
+    if (typeof window !== 'undefined' && window.py2dmolScheduler) {
+        const sched = window.py2dmolScheduler;
+        for (const m of voViewers) {
+            if (m && m.canvas && m.canvas.isConnected) sched.markDirty(m, 'vo-scroll');
+        }
+    }
+}
+
+function endViewportOverlayFrame() {
+    activeClip = false;
+    voTickMeasured = false;
+    if (gl) gl.disable(gl.SCISSOR_TEST);
+}
+
+function beginViewportOverlayFrame() {
+    if (!viewportOverlayOn || !directWant || directHolds > 0 || directGroup) return;
+    if (typeof window !== 'undefined') {
+        const sx = window.scrollX || window.pageXOffset || 0;
+        const sy = window.scrollY || window.pageYOffset || 0;
+        const iw = window.innerWidth || 0;
+        const ih = window.innerHeight || 0;
+        if (sx !== voLastSX || sy !== voLastSY || iw !== voLastIW || ih !== voLastIH) {
+            voDirty = true;
+            voNeedsClear = true;
+            voLastSX = sx; voLastSY = sy; voLastIW = iw; voLastIH = ih;
+        }
+    }
+    voDrew.clear();
+    voTickMeasured = false;
+    if (voDirty) measureViewportOverlay(null);
+}
+
+function attachViewportOverlayListeners() {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    if (!voHooksAttached && window.py2dmolScheduler && typeof window.py2dmolScheduler.addHook === 'function') {
+        window.py2dmolScheduler.addHook('before', beginViewportOverlayFrame);
+        window.py2dmolScheduler.addHook('after', endViewportOverlayFrame);
+        voHooksAttached = true;
+    }
+    if (voListenersAttached) return;
+    voListenersAttached = true;
+    voScrollCb = () => onViewportOverlayInvalidate();
+    voResizeCb = () => onViewportOverlayInvalidate();
+    window.addEventListener('scroll', voScrollCb, { passive: true, capture: true });
+    window.addEventListener('resize', voResizeCb, { passive: true });
+    if (typeof ResizeObserver === 'function' && !voRO) {
+        voRO = new ResizeObserver(() => onViewportOverlayInvalidate());
+        if (document.documentElement) voRO.observe(document.documentElement);
+    }
+    if (typeof MutationObserver === 'function' && !voMO && document.body) {
+        voMO = new MutationObserver((muts) => {
+            if (!viewportOverlayOn) return;
+            for (const m of muts) {
+                const t = m.target;
+                if (t === appCv || (t && t.__py2dmolVoCanvas)) continue;
+                if (t && t.nodeType === 1) {
+                    for (const v of voViewers) {
+                        if (v && v.canvas) v.canvas.__voClipAncestors = null;
+                    }
+                }
+                voDirty = true;
+                voNeedsClear = true;
+                break;
+            }
+        });
+        voMO.observe(document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['style', 'class', 'hidden'],
+        });
+    }
+}
+
+function detachViewportOverlayListeners() {
+    if (typeof window !== 'undefined') {
+        if (voScrollCb) window.removeEventListener('scroll', voScrollCb, true);
+        if (voResizeCb) window.removeEventListener('resize', voResizeCb);
+    }
+    voScrollCb = null;
+    voResizeCb = null;
+    voListenersAttached = false;
+    if (voRO) { voRO.disconnect(); voRO = null; }
+    if (voMO) { voMO.disconnect(); voMO = null; }
+}
+
+function restoreVoViewerCss(v) {
+    if (!v || !v.canvas) return;
+    const cv = v.canvas;
+    if (v.__voStyled) {
+        if (v.__voPaper !== undefined) cv.style.background = v.__voPaper;
+        if (v.__voPos !== undefined) cv.style.position = v.__voPos;
+        if (v.__voZ !== undefined) cv.style.zIndex = v.__voZ;
+    }
+    delete v.__voStyled;
+    delete v.__voPaper;
+    delete v.__voPos;
+    delete v.__voZ;
+    delete v.__voStaticPos;
+    delete v.__voClearedOnce;
+    delete cv.__py2dmolVoCanvas;
+    delete cv.__voClipAncestors;
+}
+
+function leaveViewportOverlay(renderer) {
+    voKnownViewers.delete(renderer);
+    voViewers.delete(renderer);
+    voSlots.delete(renderer);
+    voDrew.delete(renderer);
+    restoreVoViewerCss(renderer);
+    if (viewportOverlayShown) voNeedsClear = true;
+}
+
+function releaseViewportOverlay() {
+    detachViewportOverlayListeners();
+    activeClip = false;
+    if (gl) gl.disable(gl.SCISSOR_TEST);
+    if (appCv) {
+        appCv.removeAttribute('data-py2dmol-viewport-overlay');
+        if (viewportOverlayShown && appCv.parentNode) appCv.parentNode.removeChild(appCv);
+    }
+    for (const v of voViewers) restoreVoViewerCss(v);
+    voViewers.clear();
+    voSlots.clear();
+    voDrew.clear();
+    viewportOverlayOn = false;
+    viewportOverlayUntil = 0;
+    viewportOverlayShown = false;
+    voDirty = true;
+    voNeedsClear = true;
+    voTickMeasured = false;
+    voLastAppCss = '';
+    voW = 0; voH = 0; voCssW = 0; voCssH = 0;
+}
+
+function countConnectedVoKnown() {
+    let n = 0;
+    for (const m of voKnownViewers) {
+        if (m && !m._disposed && m.canvas && m.canvas.isConnected) n++;
+        else voKnownViewers.delete(m);
+    }
+    return n;
+}
+
+function activateViewportOverlay(now, triggerRenderer) {
+    viewportOverlayOn = true;
+    viewportOverlayUntil = now + DIRECT_SUPPRESS_MS;
+    voDirty = true;
+    voNeedsClear = true;
+    releaseDirect();
+    for (const m of voKnownViewers) {
+        if (m && m.canvas && m.canvas.isConnected && !m._disposed) voViewers.add(m);
+        else voKnownViewers.delete(m);
+    }
+    if (triggerRenderer && triggerRenderer.canvas && triggerRenderer.canvas.isConnected) {
+        voViewers.add(triggerRenderer);
+    }
+    attachViewportOverlayListeners();
+    wakeViewportOverlayViewers(triggerRenderer);
+}
+
+function canUseViewportOverlay(renderer, ctx, compose) {
+    if (!directWant || directHolds > 0 || compose) return false;
+    if (!viewportOverlayOn) return false;
+    if (!renderer || !renderer.canvas || ctx !== renderer.ctx) return false;
+    if (renderer.canvas.isConnected === false || renderer._disposed) return false;
+    if (renderer._gpuDirectMode === 'blit' || renderer._gpuDirectMode === 'scratch') return false;
+    if (directGroup && directGroup.viewers.has(renderer)) return false;
+    return true;
+}
+
+function measureViewportOverlay(ensureRenderer) {
+    if (typeof document === 'undefined' || typeof window === 'undefined' || !appCv) return false;
+    if (ensureRenderer) voViewers.add(ensureRenderer);
+    const vwCss = Math.max(1, (document.documentElement && document.documentElement.clientWidth) || window.innerWidth || 1);
+    const vhCss = Math.max(1, (document.documentElement && document.documentElement.clientHeight) || window.innerHeight || 1);
+    const dpr = window.devicePixelRatio || 1;
+    voLastSX = window.scrollX || window.pageXOffset || 0;
+    voLastSY = window.scrollY || window.pageYOffset || 0;
+    voLastIW = window.innerWidth || vwCss;
+    voLastIH = window.innerHeight || vhCss;
+
+    // 1. Batched read phase: measure all active canvases before any style writes.
+    const measured = [];
+    for (const v of Array.from(voViewers)) {
+        const cv = v && v.canvas;
+        if (!v || v._disposed || !cv || !cv.isConnected || !(cv.width > 0 && cv.height > 0)) {
+            voViewers.delete(v);
+            voSlots.delete(v);
+            continue;
+        }
+        const cr = cv.getBoundingClientRect();
+        const ancs = clipAncestorsOf(cv);
+        const ancRects = [];
+        for (let i = 0; i < ancs.length; i++) ancRects.push(ancs[i].getBoundingClientRect());
+        let needsPosRead = false;
+        if (!v.__voStyled) {
+            v.__voPaper = cv.style.background;
+            v.__voPos = cv.style.position;
+            v.__voZ = cv.style.zIndex;
+            needsPosRead = (getComputedStyle(cv).position === 'static');
+            v.__voStaticPos = needsPosRead;
+        }
+        measured.push({ v, cv, cr, ancRects });
+    }
+
+    let dprX = dpr, dprY = dpr;
+    for (let i = 0; i < measured.length; i++) {
+        const { cv, cr } = measured[i];
+        if (cr.width > 0 && cr.height > 0) {
+            dprX = cv.width / cr.width;
+            dprY = cv.height / cr.height;
+            break;
+        }
+    }
+    const nextW = Math.max(1, Math.round(vwCss * dprX));
+    const nextH = Math.max(1, Math.round(vhCss * dprY));
+
+    let moved = (nextW !== voW || nextH !== voH);
+    const newlyVisible = [];
+    for (let i = 0; i < measured.length; i++) {
+        const { v, cv, cr, ancRects } = measured[i];
+        const w = cv.width, h = cv.height;
+        const left = cr.left, top = cr.top;
+        let cL = Math.max(0, cr.left);
+        let cT = Math.max(0, cr.top);
+        let cR = Math.min(vwCss, cr.right);
+        let cB = Math.min(vhCss, cr.bottom);
+        for (let k = 0; k < ancRects.length; k++) {
+            const ar = ancRects[k];
+            if (ar.left > cL) cL = ar.left;
+            if (ar.top > cT) cT = ar.top;
+            if (ar.right < cR) cR = ar.right;
+            if (ar.bottom < cB) cB = ar.bottom;
+        }
+        const vx = Math.round(left * dprX);
+        const topPx = Math.round(top * dprY);
+        const vy = nextH - (topPx + h);
+        const scX0 = Math.max(0, Math.round(cL * dprX));
+        const scX1 = Math.min(nextW, Math.round(cR * dprX));
+        const scY0 = Math.max(0, nextH - Math.round(cB * dprY));
+        const scY1 = Math.min(nextH, nextH - Math.round(cT * dprY));
+        const scW = Math.max(0, scX1 - scX0);
+        const scH = Math.max(0, scY1 - scY0);
+        const visible = (scW > 0 && scH > 0 && w <= nextW && h <= nextH && cr.width > 0 && cr.height > 0);
+        const prev = voSlots.get(v);
+        if (prev && (prev.vx !== vx || prev.vy !== vy || prev.vw !== w || prev.vh !== h
+            || prev.scX !== scX0 || prev.scY !== scY0 || prev.scW !== scW || prev.scH !== scH
+            || prev.visible !== visible)) {
+            if (visible || prev.visible) moved = true;
+            if (!prev.visible && visible) newlyVisible.push(v);
+        } else if (!prev && visible) {
+            newlyVisible.push(v);
+        }
+        voSlots.set(v, { vx, vy, vw: w, vh: h, scX: scX0, scY: scY0, scW, scH, visible });
+    }
+
+    voW = nextW; voH = nextH; voCssW = vwCss; voCssH = vhCss; voDprX = dprX; voDprY = dprY;
+
+    // 2. Batched write phase: apply canvas backing resize and CSS cleanly.
+    if (appCv.width !== voW || appCv.height !== voH) {
+        appCv.width = voW;
+        appCv.height = voH;
+        appResizes++;
+        moved = true;
+    }
+    if (appCv.hasAttribute('data-py2dmol-layer')) appCv.removeAttribute('data-py2dmol-layer');
+    if (!appCv.hasAttribute('data-py2dmol-viewport-overlay')) {
+        appCv.setAttribute('data-py2dmol-viewport-overlay', '');
+    }
+    const appCss = 'position:fixed;left:0;top:0;width:' + voCssW + 'px;height:'
+        + voCssH + 'px;pointer-events:none;z-index:1;display:block;';
+    if (voLastAppCss !== appCss) {
+        appCv.style.cssText = appCss;
+        voLastAppCss = appCss;
+    }
+    if (document.body && appCv.parentNode !== document.body) {
+        document.body.appendChild(appCv);
+        moved = true;
+    }
+    viewportOverlayShown = true;
+
+    for (let i = 0; i < measured.length; i++) {
+        const { v, cv } = measured[i];
+        if (!v.__voStyled) {
+            if (v.__voStaticPos) cv.style.position = 'relative';
+            if (cv.style.background !== 'transparent') cv.style.background = 'transparent';
+            if (cv.style.zIndex !== '2') cv.style.zIndex = '2';
+            cv.__py2dmolVoCanvas = true;
+            v.__voStyled = true;
+            if (voRO) voRO.observe(cv);
+        }
+    }
+
+    if (moved) voNeedsClear = true;
+    voDirty = false;
+    voTickMeasured = true;
+    if (moved && typeof window !== 'undefined' && window.py2dmolScheduler) {
+        wakeViewportOverlayViewers(ensureRenderer);
+    } else if (newlyVisible.length && typeof window !== 'undefined' && window.py2dmolScheduler) {
+        for (const v of newlyVisible) {
+            if (v !== ensureRenderer) window.py2dmolScheduler.markDirty(v, 'vo-enter');
+        }
+    }
+    return true;
+}
+
+function prepareViewportOverlayTarget(renderer, ctx, w, h) {
+    attachViewportOverlayListeners();
+    voViewers.add(renderer);
+    let slot = voSlots.get(renderer);
+    if (voDirty || !slot || slot.vw !== w || slot.vh !== h) {
+        if (!voTickMeasured || !slot || slot.vw !== w || slot.vh !== h) {
+            measureViewportOverlay(renderer);
+            slot = voSlots.get(renderer);
+        }
+    }
+    if (!slot || slot.vw > voW || slot.vh > voH) return null;
+    activeVX = slot.vx;
+    activeVY = slot.vy;
+    activeW = w;
+    activeH = h;
+    activeClip = true;
+    activeScX = slot.scX;
+    activeScY = slot.scY;
+    activeScW = slot.scW;
+    activeScH = slot.scH;
+    return {
+        mode: 'viewport-overlay',
+        visible: slot.visible,
+        needsClearVO: voNeedsClear,
+        grew: false,
+        needsClearGroup: false,
+    };
+}
+
 function prepareRenderTarget(renderer, ctx, w, h, compose) {
     if (canUseDirectGroup(renderer, ctx, compose)) {
         if (directOwner) releaseDirect();
+        if (viewportOverlayOn) releaseViewportOverlay();
         let slot = directGroup.slots.get(renderer);
         if (directGroup.geomDirty || !slot || slot.vw !== w || slot.vh !== h) {
             measureDirectGroup();
@@ -12471,6 +12877,7 @@ function prepareRenderTarget(renderer, ctx, w, h, compose) {
             activeVY = Math.max(0, appCv.height - (slot.topPx + h));
             activeW = w;
             activeH = h;
+            activeClip = false;
             return { mode: 'group', grew, needsClearGroup: grew || directGroup.needsClear };
         }
     }
@@ -12483,17 +12890,35 @@ function prepareRenderTarget(renderer, ctx, w, h, compose) {
         activeVY = 0;
         activeW = w;
         activeH = h;
+        activeClip = false;
         return { mode: 'scratch', grew, needsClearGroup: grew };
     }
+    trackRenderOwner(renderer);
+    if (!compose && renderer && renderer.canvas && ctx === renderer.ctx
+        && renderer._gpuDirectMode !== 'blit' && renderer._gpuDirectMode !== 'scratch') {
+        const wasKnown = voKnownViewers.has(renderer);
+        voKnownViewers.add(renderer);
+        if (!viewportOverlayOn && !wasKnown && countConnectedVoKnown() >= DIRECT_HANDOFF_LIMIT) {
+            keepOwnerFrame(renderer);
+            if (!viewportOverlayOn) activateViewportOverlay(performance.now(), renderer);
+        }
+    }
+    if (!viewportOverlayOn) keepOwnerFrame(renderer);   // before the canvas is resized or drawn: it may be another viewer's layer
+    if (canUseViewportOverlay(renderer, ctx, compose)) {
+        const voTarget = prepareViewportOverlayTarget(renderer, ctx, w, h);
+        if (voTarget) return voTarget;
+    }
+    activeClip = false;
     const willSingle = canPresent(renderer, ctx, compose);
     activeVX = 0; activeVY = 0; activeW = w; activeH = h;
-    trackRenderOwner(renderer);
-    keepOwnerFrame(renderer);   // before the canvas is resized or drawn: it may be another viewer's layer
     if (willSingle) {
         if (appCv.width !== w || appCv.height !== h) {
             appCv.width = w; appCv.height = h;
             appResizes++;
         }
+    } else if (viewportOverlayShown) {
+        // An offscreen/blit/scratch frame reuses appCv temporarily without resizing down below voW/voH.
+        growCanvasBucket(appCv, Math.max(w, voW), Math.max(h, voH));
     } else {
         growCanvasBucket(appCv, w, h);
     }
@@ -12501,7 +12926,19 @@ function prepareRenderTarget(renderer, ctx, w, h, compose) {
 }
 
 function syncDirectGroupSurface(renderer, info) {
-    if (!info || !directGroup || (info.mode !== 'group' && info.mode !== 'scratch')) return;
+    if (!info) return;
+    if (info.mode === 'viewport-overlay') {
+        if ((info.needsClearVO || voNeedsClear) && gl && appCv) {
+            voNeedsClear = false;
+            gl.disable(gl.SCISSOR_TEST);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.viewport(0, 0, appCv.width, appCv.height);
+            gl.clearColor(0, 0, 0, 0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+        }
+        return;
+    }
+    if (!directGroup || (info.mode !== 'group' && info.mode !== 'scratch')) return;
     if (info.needsClearGroup && directGroup.gwPx > 0 && directGroup.ghPx > 0 && gl) {
         directGroup.needsClear = false;
         const cw = Math.min(appCv.width, directGroup.gwPx);
@@ -12516,6 +12953,27 @@ function syncDirectGroupSurface(renderer, info) {
     if (info.mode === 'group' || (info.mode === 'scratch' && info.grew)) {
         syncDirectGroupCss();
     }
+}
+
+function presentViewportOverlay(renderer, ctx, info) {
+    const clearIfDirty = () => {
+        if (!renderer.__voClearedOnce || renderer._overlay2dDirty) {
+            ctx.save();
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+            ctx.restore();
+            renderer.__voClearedOnce = true;
+            renderer._overlay2dDirty = false;
+        }
+    };
+    if (!info || !info.visible) {
+        voSkippedOffscreen++;
+        clearIfDirty();
+        return;
+    }
+    voDrew.add(renderer);
+    viewportOverlayPresents++;
+    clearIfDirty();
 }
 
 function presentDirectGroup(renderer, ctx) {
@@ -12535,8 +12993,12 @@ function presentDirectGroup(renderer, ctx) {
 }
 
 function finishRenderTarget(renderer, ctx, compose, info) {
+    activeClip = false;
+    if (gl) gl.disable(gl.SCISSOR_TEST);
     const m = info ? info.mode : 'blit';
-    if (m === 'group') {
+    if (m === 'viewport-overlay') {
+        presentViewportOverlay(renderer, ctx, info);
+    } else if (m === 'group') {
         presentDirectGroup(renderer, ctx);
         groupPresents++;
     } else if (m === 'single' && canPresent(renderer, ctx, compose)) {
@@ -12544,6 +13006,8 @@ function finishRenderTarget(renderer, ctx, compose, info) {
         singlePresents++;
     } else if (!compose || compose.blit !== false) {
         blitApp(ctx, activeVX, activeVY, activeW, activeH);
+        if (renderer && renderer.ctx === ctx) renderer._overlay2dDirty = true;
+        if (viewportOverlayShown) { voNeedsClear = true; voDirty = true; }
         if (m === 'scratch') scratchBlits++;
         else plainBlits++;
     }
@@ -12551,7 +13015,7 @@ function finishRenderTarget(renderer, ctx, compose, info) {
 
 function setDirectPresent(on) {
     directWant = !!on;
-    if (!directWant) { releaseDirect(); releaseDirectGroup(); }
+    if (!directWant) { releaseDirect(); releaseDirectGroup(); releaseViewportOverlay(); }
     else { directSuppressUntil = 0; ownerHandoffTimes = []; }
 }
 function releaseDirect() {
@@ -12565,27 +13029,29 @@ function releaseDirect() {
     }
     directOwner = null; directShown = false; directGeom = ''; directRadius = '';
 }
-function noteDirectHandoff() {
+function noteDirectHandoff(triggerRenderer) {
     const now = performance.now();
     ownerHandoffTimes = ownerHandoffTimes.filter((t) => (now - t) < DIRECT_HANDOFF_WINDOW_MS);
     ownerHandoffTimes.push(now);
-    // Multiple alternating viewers trigger DOM layout/layerize thrash if they keep
-    // reparenting appCv every frame; fall back to canvas blitting while contention lasts.
+    // Multiple alternating viewers trigger DOM layout/layerize thrash in single-layer mode;
+    // promote seamlessly to the viewport-fixed shared WebGL2 overlay instead of falling back to blits.
     if (ownerHandoffTimes.length >= DIRECT_HANDOFF_LIMIT) {
-        directSuppressUntil = now + DIRECT_SUPPRESS_MS;
-        releaseDirect();
+        activateViewportOverlay(now, triggerRenderer);
         return true;
     }
     return false;
 }
 function trackRenderOwner(renderer) {
     const now = performance.now();
-    if (directSuppressUntil > 0 && lastRenderOwner && lastRenderOwner !== renderer && now < directSuppressUntil) {
+    if (viewportOverlayOn && lastRenderOwner && lastRenderOwner !== renderer && now < viewportOverlayUntil) {
+        viewportOverlayUntil = now + DIRECT_SUPPRESS_MS;
+    } else if (directSuppressUntil > 0 && lastRenderOwner && lastRenderOwner !== renderer && now < directSuppressUntil) {
         directSuppressUntil = now + DIRECT_SUPPRESS_MS;
     }
     lastRenderOwner = renderer;
 }
 function canPresent(renderer, ctx, compose) {
+    if (viewportOverlayOn) return false;
     if (directSuppressUntil > 0 && performance.now() < directSuppressUntil) return false;
     if (renderer && (renderer._gpuDirectMode === 'blit' || renderer._gpuDirectMode === 'scratch')) return false;
     // an owner whose canvas has left the page (show() built a new viewer in
@@ -12597,6 +13063,7 @@ function canPresent(renderer, ctx, compose) {
 }
 function presentApp(renderer, ctx) {
     if (directGroup) releaseDirectGroup();
+    if (viewportOverlayOn) releaseViewportOverlay();
     const cv = renderer.canvas;
     if (directOwner !== renderer) {
         directOwner = renderer;
@@ -12627,6 +13094,7 @@ function presentApp(renderer, ctx) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
     ctx.restore();
+    if (renderer) renderer._overlay2dDirty = false;
     directDrew = true;
 }
 // WHERE THE LAYER GOES: over the canvas's CONTENT box (inside its border, which
@@ -12685,6 +13153,12 @@ function holdDirect() {
         directGroup.layerWrap.style.display = 'none';
         directGroupShown = false;
     }
+    if (viewportOverlayShown && appCv) {
+        appCv.style.display = 'none';
+        voLastAppCss = '';
+        viewportOverlayShown = false;
+        voNeedsClear = true;
+    }
     let released = false;
     return () => {
         if (!released) {
@@ -12693,6 +13167,11 @@ function holdDirect() {
             if (directHolds === 0 && directGroup) {
                 directGroup.needsClear = true;
                 wakeGroupMembers(null);
+            }
+            if (directHolds === 0 && viewportOverlayOn) {
+                voDirty = true;
+                voNeedsClear = true;
+                wakeViewportOverlayViewers(null);
             }
         }
     };
@@ -12711,18 +13190,16 @@ function keepOwnerFrame(renderer) {
         ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
         ctx.drawImage(appCv, 0, 0, ctx.canvas.width, ctx.canvas.height);
         ctx.restore();
+        directOwner._overlay2dDirty = true;
     }
     hideDirect();
-    noteDirectHandoff();
+    noteDirectHandoff(renderer);
 }
-// AROUND EVERY SCREEN FRAME: 'begin' before the renderer draws, 'end' after.
-// A frame that ended without presenting was drawn by the 2D pass - the GPU
-// declined it, or is switched off, or the style is not one it draws - and the
-// layer under it must not show.
 function screenFrame(renderer, phase) {
     if (phase === 'begin') {
         directDrew = false;
         directGroupDrew.delete(renderer);
+        voDrew.delete(renderer);
         return;
     }
     if (directOwner === renderer && !directDrew) hideDirect();
@@ -12735,11 +13212,23 @@ function screenFrame(renderer, phase) {
             gl.clear(gl.COLOR_BUFFER_BIT);
         }
     }
+    if (viewportOverlayOn && voViewers.has(renderer) && !voDrew.has(renderer)) {
+        const slot = voSlots.get(renderer);
+        if (slot && slot.visible && gl && appCv) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.enable(gl.SCISSOR_TEST);
+            gl.scissor(slot.scX, slot.scY, slot.scW, slot.scH);
+            gl.clearColor(0, 0, 0, 0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.disable(gl.SCISSOR_TEST);
+        }
+        restoreVoViewerCss(renderer);
+    }
 }
-// after the frame: the layer's place and state, for a probe
 function directPresent() {
-    return { on: directWant, shown: directShown || directGroupShown, owner: !!(directOwner || directGroup),
-        groupShown: directGroupShown,
+    return { on: directWant, shown: directShown || directGroupShown || viewportOverlayShown,
+        owner: !!(directOwner || directGroup || viewportOverlayOn),
+        groupShown: directGroupShown, viewportOverlayShown,
         inPage: !!(appCv && appCv.parentNode), holds: directHolds };
 }
 
@@ -12802,8 +13291,11 @@ function clearGL() {
     lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false; visStamp = ''; visStateStamp = '';
     ownerHandoffTimes = []; directSuppressUntil = 0; lastRenderOwner = null; directRadius = '';
     occTexW = 0; occTexH = 0; activeVX = 0; activeVY = 0; activeW = 0; activeH = 0; maxBackingCache = 0;
+    activeClip = false;
     directGroupShown = false; directGroupDrew.clear();
     if (directGroup) { directGroup.geomDirty = true; directGroup.needsClear = true; }
+    releaseViewportOverlay();
+    voKnownViewers.clear();
 }
 function getShow() { return { ribbon: showRibbon, sticks: showSticks }; }
 function isCapturing() { return capturing; }
@@ -13088,10 +13580,10 @@ window.py2dmolCartoonGPU = {
     invalidate, setMeshCacheConfig, meshCacheStats, releaseOwner, paramsFromRenderer,
     occStats: () => ({ occAllocs, appResizes, aoPasses, aoSkipsMotion, visStateUploads,
         projectCalls, projectMarkCalls,
-        groupPresents, scratchBlits, singlePresents, plainBlits,
+        groupPresents, viewportOverlayPresents, voSkippedOffscreen, scratchBlits, singlePresents, plainBlits,
         occW, occH, occTexW, occTexH,
         appW: appCv ? appCv.width : 0, appH: appCv ? appCv.height : 0,
-        groupShown: directGroupShown }),
+        groupShown: directGroupShown, viewportOverlayShown }),
     setDirectGroup, joinDirectGroup, leaveDirectGroup, releaseDirectGroup,
     projectPositions, projectPending,
     available, initGL, hasGL, clearGL, setZoomExact,

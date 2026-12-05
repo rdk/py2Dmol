@@ -10663,6 +10663,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 this.render('overlay repaint');
                 return;
             }
+            if (ctx === this.ctx) this._overlay2dDirty = true;
             ctx.save();
             ctx.setTransform(1, 0, 0, 1, 0, 0);
             ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
@@ -10742,6 +10743,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
         _paintHoverReadout(ctx, pxScale = 1) {
             const text = this.hoverInfo && this.hoverInfo.text;
             if (!text) return;
+            if (ctx === this.ctx) this._overlay2dDirty = true;
             const H = this.displayHeight || (this.canvas ? this.canvas.height : 0);
             // NO setTransform HERE. The app has already scaled this context by
             // the device ratio, and everything else on this canvas - the halo,
@@ -10780,6 +10782,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             const sel = set || this._selectionPreview
                 || (this.selectionInk ? this.selectionInk() : this.residueSelection);
             if (!sel || !sel.size) return;
+            if (ctx === this.ctx) this._overlay2dDirty = true;
             // WHAT WILL BE MARKED, WORKED OUT BEFORE ANYTHING IS PROJECTED.
             // It used to be computed after, which was fine while the projection
             // was all-or-nothing; _projectMarks needs to be told what to
@@ -13745,6 +13748,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
          */
         _drawFrame(ctx, displayWidth, displayHeight, overlays = true) {
             const clearBg = () => {
+                if (ctx === this.ctx) this._overlay2dDirty = true;
                 ctx.save();
                 ctx.setTransform(1, 0, 0, 1, 0, 0);
                 const cw = (ctx.canvas && ctx.canvas.width) || displayWidth;
@@ -13776,6 +13780,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             const drawStyle = (groups.size === 1)
                 ? groups.keys().next().value : this.style;
             const deferRot = this._gpuWillTake(ctx, drawStyle);
+            if (ctx === this.ctx && deferRot) this._overlay2dDirty = false;
             let bgCleared = !deferRot || !!this.isTransparent;
             const ensureBgCleared = () => { if (!bgCleared) { bgCleared = true; clearBg(); } };
             if (bgCleared) clearBg();
