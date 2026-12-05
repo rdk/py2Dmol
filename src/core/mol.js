@@ -31,6 +31,24 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
     let bgQuota = 0;
     const boxMap = typeof WeakMap === 'function' ? new WeakMap() : null;
     let boxRO = null;
+    let vpIO = null;
+    function ensureViewportObserver() {
+        if (vpIO || typeof IntersectionObserver !== 'function') return vpIO;
+        vpIO = new IntersectionObserver((entries) => {
+            let woke = false;
+            for (let i = 0; i < entries.length; i++) {
+                const e = entries[i];
+                const v = boxMap ? boxMap.get(e.target) : null;
+                if (!v) continue;
+                const vis = !!e.isIntersecting;
+                const prev = v._inViewport;
+                v._inViewport = vis;
+                if (vis && prev === false && needsTick(v)) woke = true;
+            }
+            if (woke) schedule();
+        }, { rootMargin: '80px 0px' });
+        return vpIO;
+    }
     function ensureBoxObserver() {
         if (boxRO || typeof ResizeObserver !== 'function') return boxRO;
         boxRO = new ResizeObserver((entries) => {
@@ -69,14 +87,21 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
             }
             v._boxValid = true;
         }
+        const io = ensureViewportObserver();
+        if (io && !v._vpObserved && boxMap) {
+            boxMap.set(cv, v);
+            try { io.observe(cv); v._vpObserved = true; } catch (_) {}
+        }
         return ok;
     }
 
     function needsTick(v) {
         if (!v || v._disposed) return false;
         if (v._pendingSoon) return true;
+        if (!v._hasRenderedFirstFrame) return true;
         if (v._renderOwed && isVisibleForTick(v)) return true;
-        if (!v.isRecording && !v.isDragging && v.autoRotate && !v._uiPaused && isVisibleForTick(v)) return true;
+        if (!v.isRecording && !v.isDragging && v.autoRotate && !v._uiPaused
+            && v._inViewport !== false && isVisibleForTick(v)) return true;
         if (!v.isRecording && !v.isDragging && v._inertiaAllowed && v._inertiaAllowed()
             && (Math.abs(v.spinVelocityX || 0) > 1e-4 || Math.abs(v.spinVelocityY || 0) > 1e-4)) {
             return true;
@@ -99,6 +124,8 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
         rafId = requestAnimationFrame(flush);
     }
 
+    const _urgentList = [];
+    const _bgSpinList = [];
     function flush(ts) {
         rafId = 0;
         rafTicks++;
@@ -109,13 +136,17 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
         }
         prevRafTs = nowMs;
 
+        for (const cb of beforeHooks) { try { cb(ts); } catch (_) {} }
+
         const G = (typeof window !== 'undefined') ? window.py2dmolCartoonGPU : null;
         const softGL = !!(G && typeof G.isConstrained === 'function' && G.isConstrained());
         const inFlight = (G && typeof G.gpuInFlight === 'function') ? G.gpuInFlight() : 0;
 
-        const urgent = [];
-        const bgSpin = [];
-        for (const v of Array.from(viewers)) {
+        _urgentList.length = 0;
+        _bgSpinList.length = 0;
+        const urgent = _urgentList;
+        const bgSpin = _bgSpinList;
+        for (const v of viewers) {
             if (!v || v._disposed) { viewers.delete(v); continue; }
             if (!needsTick(v)) continue;
             if (isUrgentViewer(v)) urgent.push(v);
@@ -141,7 +172,6 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
             bgQuota = 0;
         }
 
-        for (const cb of beforeHooks) { try { cb(ts); } catch (_) {} }
         let gpuWorkIssued = 0;
         for (let i = 0; i < urgent.length; i++) {
             const v = urgent[i];
@@ -194,14 +224,19 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
                     try { boxRO.unobserve(v.canvas); } catch (_) {}
                     v._boxObserved = false;
                 }
+                if (vpIO && v._vpObserved && v.canvas) {
+                    try { vpIO.unobserve(v.canvas); } catch (_) {}
+                    v._vpObserved = false;
+                }
                 v._boxValid = false;
+                v._inViewport = true;
             }
         },
         markDirty(v, reason) {
             if (!v || v._disposed) return;
             v._pendingSoon = true;
             if (reason) v._soonReason = reason;
-            if (reason !== 'vo-scroll' && reason !== 'vo-refresh') v._boxValid = false;
+            if (reason !== 'vo-scroll' && reason !== 'vo-refresh' && reason !== 'vo-enter') v._boxValid = false;
             viewers.add(v);
             schedule();
         },
@@ -10747,7 +10782,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             this._previewLive = false;
             if (this._exportPxScale) return;
             const c = this.canvas;
-            if (!c || !c.width || !c.height) return;
+            if (!c || !c.width || !c.height || c.__py2dmolVoCanvas) return;
             if (!ctx || ctx.canvas !== c) return;              // an export target
             if (this.isDragging || this.isZooming || this.isOrientAnimating || this.isSpinning) return;
             if (!this._wantPreviewSnapshot && ((this.autoRotate && !this._uiPaused)
@@ -14660,8 +14695,16 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                     ? (nowMs - this._lastAutoRotateMs) : 0;
                 const mult = (dtSpin > 22 && dtSpin < 500) ? Math.min(16, dtSpin / 16.6667) : 1;
                 this._lastAutoRotateMs = nowMs;
-                const rot = rotationMatrixY(0.005 * mult); // Constant rotation speed
-                this.viewerState.rotation = multiplyMatrices(rot, this.viewerState.rotation);
+                const ang = 0.005 * mult; // Constant rotation speed
+                const c = Math.cos(ang), s = Math.sin(ang);
+                const M = this.viewerState.rotation;
+                const m00 = M[0][0], m01 = M[0][1], m02 = M[0][2];
+                const m20 = M[2][0], m21 = M[2][1], m22 = M[2][2];
+                this.viewerState.rotation = [
+                    [c * m00 + s * m20, c * m01 + s * m21, c * m02 + s * m22],
+                    [M[1][0], M[1][1], M[1][2]],
+                    [c * m20 - s * m00, c * m21 - s * m01, c * m22 - s * m02],
+                ];
                 needsRender = true;
             } else {
                 this._lastAutoRotateMs = 0;

@@ -4500,19 +4500,36 @@ let viewShift = [0, 0, 0];
 let currentModelCenter = [0, 0, 0];
 let currentCapCentre = [0, 0, 0];
 
-function modelCenterOf(renderer) {
+const _modelCenterScratch = [0, 0, 0];
+function modelCenterInto(renderer, out) {
     const o = (renderer && renderer.objectsData && renderer.objectsData[renderer.currentObjectName]);
-    if (o && o.center && o.center.length >= 3) return [o.center[0], o.center[1], o.center[2]];
+    if (o && o.center && o.center.length >= 3) {
+        out[0] = o.center[0]; out[1] = o.center[1]; out[2] = o.center[2];
+        return out;
+    }
     if (renderer && renderer._computeViewCentre) {
         const c = renderer._computeViewCentre(o);
-        if (c) return [c.x, c.y, c.z];
+        if (c) { out[0] = c.x; out[1] = c.y; out[2] = c.z; return out; }
     }
-    return [0, 0, 0];
+    out[0] = 0; out[1] = 0; out[2] = 0;
+    return out;
+}
+function modelCenterOf(renderer) {
+    const a = [0, 0, 0];
+    return modelCenterInto(renderer, a);
 }
 
+const _viewShiftScratch = [0, 0, 0];
 function setViewTransform(mul, shift) {
     viewScaleMul = (typeof mul === 'number' && isFinite(mul) && mul > 0) ? mul : 1;
-    viewShift = shift || [0, 0, 0];
+    if (shift) {
+        _viewShiftScratch[0] = shift[0];
+        _viewShiftScratch[1] = shift[1];
+        _viewShiftScratch[2] = shift[2];
+    } else {
+        _viewShiftScratch[0] = 0; _viewShiftScratch[1] = 0; _viewShiftScratch[2] = 0;
+    }
+    viewShift = _viewShiftScratch;
 }
 // device pixels per Angstrom, the one number both draw passes scale by
 // ...and NOT a separate zoom term any more: `viewScaleMul` is a ratio of
@@ -9667,73 +9684,44 @@ function ref() {
     return (window.py2dmolCartoon && window.py2dmolCartoon.SHADING) || {};
 }
 
-function paramsFromRenderer(r) {
+function fillParamsInto(r, out) {
     const rich = r.cartoonRichardson === true;
     const num = (v, d) => (typeof v === 'number' && isFinite(v) ? v : d);
     const fade = Math.max(0, Math.min(1, num(Number(r.cartoonFade), 0)));
     const outlineW = num(r.relativeOutlineWidth, 0);
     const inkOn = outlineW > 0 && r.outlineMode !== 'none';
-    // the 2D pass's own clamp: real thinning as the drawing shrinks, but growth
-    // stops at 1.5x or a drawn line becomes a band
     const zoomW = Math.max(0.35, Math.min(1.5,
         (r.viewerState && r.viewerState.zoom) || 1));
-    return {
-        rich,
-        // WELDED IS THE MEASURED DEFAULT and the only frame mode that ships:
-        // `station` and the two forced modes exist so the lab can show what
-        // they cost. They measured identically once _frameProbe landed.
-        frame: 'welded',
-        ink: inkOn,
-        creaseDeg: 180,             // no crease rule: the silhouette, and nothing else
-        // the interpolated sheet cull, which measured better. The comment in
-        // the shader promises window.__flatCull restores the per-face test;
-        // it was never wired, so the escape hatch did nothing.
-        flatCull: (typeof window !== 'undefined' && window.__flatCull === true),
-        exact: false,               // a lab control: feed the renderer's own dots back in
-        cel: r.cartoonSmooth === true ? 0.0 : 1.0,
-        shadeAmt: num(r.cartoonShade, 1),
-        hiGain: num(r.cartoonHighlight, 1),
-        innerShade: 0.22,
-        tintK0: num(ref().RICH_TINT_K0, 0.15),
-        tintK1: num(ref().RICH_TINT_K1, 0.6),
-        knee: rich ? num(ref().RICH_HI_KNEE, 0.25) : num(ref().HI_KNEE, 0.55),
-        stickKnee: num(ref().HI_KNEE, 0.55),
-        depthFloor: 1 - fade,
-        ortho: r.viewerState && r.viewerState.ortho !== undefined
-            ? r.viewerState.ortho : 1,
-        pencil: r.cartoonPencil !== undefined ? r.cartoonPencil : (rich ? 1 : 0),
-        // THE OUTLINE'S WEIGHT IS THE APP'S, in the app's units, and it is a
-        // DISPLAY width - the device ratio is applied at the draw with
-        // everything else.
-        //
-        // THE 2D PASS'S OWN WEIGHT, read from it rather than restated.
-        // cartoon/geom.js computes
-        //   inkW = max(INK_W_MIN * pxScale, outlineW * pxScale * zoomW * INK_W_MUL)
-        // and this is the same expression - the device ratio is the only part
-        // applied later (uWidth = inkWidth * pixelRatio at the draw).
-        //
-        // These were 0.8 and 0.2 against the reference's 0.55 and 0.35, so every
-        // GPU outline came out 1.45x heavier at the same Outline setting.
-        //
-        // The zoom term stays: the 2D pass thins its outline as the drawing
-        // shrinks and without it the GPU line would stay put while the 2D one
-        // moved. It is the ribbon's own THICKNESS fade that was removed, and
-        // that one lived entirely in the 2D geometry, so this path inherits its
-        // removal through the capture.
-        // ...and TIMES THE EXPORT SCALE, which is the other half of the 2D
-        // expression: pxScale multiplies both of its terms. On screen it is 1
-        // and this is the display width as before; in a 300 dpi export the
-        // mesh is captured at the export's size but the ink is not - it is a
-        // number of PIXELS, and left at the display value it came out four
-        // times too thin, which is most of an outline missing.
-        inkWidth: Math.max(num(ref().INK_W_MIN, 0.35),
-            outlineW * zoomW * num(ref().INK_W_MUL, 0.55))
-            * (r._exportPxScale || 1),
-        handoff: num(r.cartoonHandoff, HANDOFF_TOL),
-        inkBias: 0.002,
-        biasMax: 0.004,
-        outlineTint: num(r.cartoonOutlineTint, 0),
-    };
+    out.rich = rich;
+    out.frame = 'welded';
+    out.ink = inkOn;
+    out.creaseDeg = 180;
+    out.flatCull = (typeof window !== 'undefined' && window.__flatCull === true);
+    out.exact = false;
+    out.cel = r.cartoonSmooth === true ? 0.0 : 1.0;
+    out.shadeAmt = num(r.cartoonShade, 1);
+    out.hiGain = num(r.cartoonHighlight, 1);
+    out.innerShade = 0.22;
+    out.tintK0 = num(ref().RICH_TINT_K0, 0.15);
+    out.tintK1 = num(ref().RICH_TINT_K1, 0.6);
+    out.knee = rich ? num(ref().RICH_HI_KNEE, 0.25) : num(ref().HI_KNEE, 0.55);
+    out.stickKnee = num(ref().HI_KNEE, 0.55);
+    out.depthFloor = 1 - fade;
+    out.ortho = r.viewerState && r.viewerState.ortho !== undefined
+        ? r.viewerState.ortho : 1;
+    out.pencil = r.cartoonPencil !== undefined ? r.cartoonPencil : (rich ? 1 : 0);
+    out.inkWidth = Math.max(num(ref().INK_W_MIN, 0.35),
+        outlineW * zoomW * num(ref().INK_W_MUL, 0.55))
+        * (r._exportPxScale || 1);
+    out.handoff = num(r.cartoonHandoff, HANDOFF_TOL);
+    out.inkBias = 0.002;
+    out.biasMax = 0.004;
+    out.outlineTint = num(r.cartoonOutlineTint, 0);
+    return out;
+}
+
+function paramsFromRenderer(r) {
+    return fillParamsInto(r, {});
 }
 
 // CONTACTS ARE GEOMETRY, and an EDIT to one is invisible in a count. Their
@@ -10611,26 +10599,43 @@ function invalidate() {
 // THE TWO NUMBERS THAT FRAME THE VIEW, read the way the 2D renderer reads
 // them (core/mol.js: the scale block, and _computeViewCentre). Orient writes
 // both; a pan writes the centre. The fallbacks are the renderer's own.
-function viewSpanOf(renderer) {
-    // the extent of what is DRAWN - see drawnStats: with several objects
-    // merged, the current object's is a fraction of the picture
+function viewSpanOf(renderer, canFast) {
+    if (canFast && !renderer.shownObjects && !(renderer.overlayState && renderer.overlayState.enabled)
+        && renderer._gpuFastSpan) {
+        const fs = renderer._gpuFastSpan;
+        const o = renderer.objectsData && renderer.objectsData[renderer.currentObjectName];
+        const vs = renderer.viewerState;
+        const c = vs && vs.center;
+        if (fs.o === o && fs.vsCenter === c && fs.maxExtent === (o && o.maxExtent)
+            && fs.zoom === (vs && vs.zoom) && fs.ortho === (vs && vs.ortho)
+            && fs.extent === (vs && vs.extent) && fs.extAsp === (vs && vs.extentAspect)
+            && (!c || (fs.cx === c.x && fs.cy === c.y && fs.cz === c.z))) {
+            return fs.res;
+        }
+    }
     const o = (renderer.drawnStats && renderer.drawnStats())
         || (renderer.objectsData && renderer.objectsData[renderer.currentObjectName]);
     let c = renderer.viewerState.center;
     if (!c && renderer._computeViewCentre) c = renderer._computeViewCentre(o);
-    // ...AND THE SHAPE. The base scale is not a function of the extent alone
-    // any more - see spanFit below - so a view span that reported only the
-    // extent could not say whether two of them wanted the same scale.
-    // THE HALF-SPAN IS THE VIEW SPAN, and the renderer owns the one answer -
-    // see _viewHalfSpan. It already carries the zoom, which is why the
-    // multiplier below no longer divides that out separately.
     const half = renderer._viewHalfSpan
         ? renderer._viewHalfSpan(o)
         : { x: extent, y: extent };
-    // ...and no `extent`: nothing reads it since the multiplier became a
-    // ratio of half-spans, and a view span that reports two sizes is a view span
-    // that can report them differently.
-    return { centre: c ? [c.x, c.y, c.z] : [0, 0, 0], half };
+    const res = { centre: c ? [c.x, c.y, c.z] : [0, 0, 0], half };
+    if (canFast && !renderer.shownObjects && !(renderer.overlayState && renderer.overlayState.enabled)) {
+        const rawO = renderer.objectsData && renderer.objectsData[renderer.currentObjectName];
+        const vs = renderer.viewerState;
+        const vc = vs && vs.center;
+        renderer._gpuFastSpan = {
+            o: rawO,
+            vsCenter: vc,
+            cx: vc ? vc.x : 0, cy: vc ? vc.y : 0, cz: vc ? vc.z : 0,
+            maxExtent: rawO && rawO.maxExtent,
+            zoom: vs && vs.zoom, ortho: vs && vs.ortho,
+            extent: vs && vs.extent, extAsp: vs && vs.extentAspect,
+            res,
+        };
+    }
+    return res;
 }
 
 /**
@@ -10814,6 +10819,146 @@ function checkDeferredSoftwareGL(renderer, ctx, w, h, compose) {
     return null;
 }
 
+function makePalSourceFn(renderer) {
+    if (renderer._gpuPalFn) return renderer._gpuPalFn;
+    const fn = () => {
+        const C = window.py2dmolCartoon;
+        const live = (C && C.resolveSegmentColors)
+            ? C.resolveSegmentColors(renderer, appColors) : null;
+        return live || appColors;
+    };
+    renderer._gpuPalFn = fn;
+    return fn;
+}
+
+function hasActivePlugin(r) {
+    if (typeof window === 'undefined') return false;
+    const P = window.py2dmolPlugins;
+    if (!P) return false;
+    if (P.list) return P.list.length > 0;
+    return !!(P.key && P.key(r));
+}
+
+function fastMatchGpuSnap(r, w, h, colors) {
+    const s = r._gpuFastSnap;
+    if (!s || stationDraw) return null;
+    if (hasActivePlugin(r)) return null;
+    if (r.shownObjects != null || (r.overlayState && r.overlayState.enabled)
+        || (r.multiState && r.multiState.enabled)) return null;
+    if (s.w !== w || s.h !== h || s.objName !== r.currentObjectName) return null;
+    const objs = r.objectsData;
+    const o = objs && objs[r.currentObjectName];
+    if (s.o !== o || s.frame !== r.currentFrame) return null;
+    if (o && (o.color || o.sse || o.pairs || (o.contacts && o.contacts.length > 0))) return null;
+    const fi = r.currentFrame >= 0 ? r.currentFrame : 0;
+    const fr = o && o.frames && o.frames[fi];
+    if (s.frObj !== fr || (fr && fr.color)) return null;
+    const co = r.coords;
+    const coLen = co ? co.length : 0;
+    if (s.coords !== co || s.coordsLen !== coLen) return null;
+    if (coLen > 0) {
+        const p0 = co[0];
+        const pm = co[coLen >> 1];
+        const pe = co[coLen - 1];
+        if (s.p0 !== p0 || s.pm !== pm || s.pe !== pe) return null;
+        if (p0 && (p0.x !== s.p0x || p0.y !== s.p0y || p0.z !== s.p0z)) return null;
+        if (pm && (pm.x !== s.pmx || pm.y !== s.pmy || pm.z !== s.pmz)) return null;
+        if (pe && (pe.x !== s.pex || pe.y !== s.pey || pe.z !== s.pez)) return null;
+    }
+    const segLen = r.segmentIndices ? r.segmentIndices.length : -1;
+    if (s.segLen !== segLen) return null;
+    const vp = r.visiblePositions;
+    if (s.visPos !== vp || s.visPosSize !== (vp ? vp.size : -1)) return null;
+    const scSize = r.sidechainMap ? r.sidechainMap.size : 0;
+    if (s.scMap !== r.sidechainMap || s.scSize !== scSize) return null;
+    const shownSc = r.shownSidechainSet ? r.shownSidechainSet() : null;
+    if (s.shownSc !== shownSc || s.shownScSize !== (shownSc ? shownSc.size : -1)) return null;
+    const bb = r.backboneHiddenSet ? r.backboneHiddenSet() : (o && o.hiddenBackbone);
+    if (s.bb !== bb || s.bbSize !== (bb ? bb.size : -1)) return null;
+    const vs = r.viewerState;
+    if (s.zoom !== (vs && vs.zoom) || s.ortho !== (vs && vs.ortho)
+        || s.vsExtent !== (vs && vs.extent) || s.extAsp !== (vs && vs.extentAspect)
+        || s.maxExtent !== (o && o.maxExtent)) return null;
+    if (s.lineWidth !== r.lineWidth || s.thick !== r.cartoonThickness
+        || s.flat !== r.cartoonSheetFlat || s.detail !== r.cartoonDetail
+        || s.arrows !== r.cartoonArrows || s.rich !== r.cartoonRichardson
+        || s.cstyle !== r.cartoonStyle || s.row !== r.relativeOutlineWidth
+        || s.omode !== r.outlineMode || s.naSmooth !== r.naSmooth
+        || s.plates !== r.cartoonBasePlates || s.showSticks !== r.showSticks
+        || s.contactWidth !== r.contactWidth || s.exportPx !== r._exportPxScale) return null;
+    const wantInk = (r.relativeOutlineWidth || 0) > 0 && r.outlineMode !== 'none';
+    const hasResEd = !!(residentEdges && residentEdges.ed && residentEdges.ed.length);
+    if (s.wantInk !== wantInk || (!wantInk && s.sigHasEdge !== hasResEd)) return null;
+    if (s.oBases !== (o && o.bases) || s.oBasesSize !== (o && o.bases ? o.bases.size : -1)) return null;
+    if (s.oElems !== (o && o.elements) || s.oElemsSize !== (o && o.elements ? o.elements.size : -1)) return null;
+    if (s.colors !== colors || s.halvesLen !== (colors && colors.halves ? colors.halves.length : 0)) return null;
+    if (s.colorMode !== r.colorMode || s.ssPalette !== r.ssPalette) return null;
+    const effMode = r._getEffectiveColorMode ? r._getEffectiveColorMode() : (r.colorMode || '');
+    if (s.effMode !== effMode) return null;
+    return s;
+}
+
+function recordGpuSnap(r, w, h, colors, sigBody, sig, palSig, colourKey, modelCenter) {
+    if (stationDraw) return;
+    if (hasActivePlugin(r)) return;
+    if (r.shownObjects != null || (r.overlayState && r.overlayState.enabled)
+        || (r.multiState && r.multiState.enabled)) return;
+    const o = r.objectsData && r.objectsData[r.currentObjectName];
+    if (o && (o.color || o.sse || o.pairs || (o.contacts && o.contacts.length > 0))) return;
+    const fi = r.currentFrame >= 0 ? r.currentFrame : 0;
+    const fr = o && o.frames && o.frames[fi];
+    if (fr && fr.color) return;
+    const co = r.coords;
+    const coLen = co ? co.length : 0;
+    const p0 = coLen > 0 ? co[0] : null;
+    const pm = coLen > 0 ? co[coLen >> 1] : null;
+    const pe = coLen > 0 ? co[coLen - 1] : null;
+    const vp = r.visiblePositions;
+    const shownSc = r.shownSidechainSet ? r.shownSidechainSet() : null;
+    const bb = r.backboneHiddenSet ? r.backboneHiddenSet() : (o && o.hiddenBackbone);
+    const vs = r.viewerState;
+    const wantInk = (r.relativeOutlineWidth || 0) > 0 && r.outlineMode !== 'none';
+    const hasResEd = !!(residentEdges && residentEdges.ed && residentEdges.ed.length);
+    const mc = [modelCenter[0], modelCenter[1], modelCenter[2]];
+    let resMapObj = r._gpuResMap;
+    if (!resMapObj) resMapObj = (r._gpuResMap = { nBase: coLen, sidechainMap: r.sidechainMap || null });
+    else { resMapObj.nBase = coLen; resMapObj.sidechainMap = r.sidechainMap || null; }
+    r._gpuFastSnap = {
+        w, h,
+        objName: r.currentObjectName, o,
+        frame: r.currentFrame, frObj: fr,
+        coords: co, coordsLen: coLen,
+        p0, pm, pe,
+        p0x: p0 ? p0.x : 0, p0y: p0 ? p0.y : 0, p0z: p0 ? p0.z : 0,
+        pmx: pm ? pm.x : 0, pmy: pm ? pm.y : 0, pmz: pm ? pm.z : 0,
+        pex: pe ? pe.x : 0, pey: pe ? pe.y : 0, pez: pe ? pe.z : 0,
+        segLen: r.segmentIndices ? r.segmentIndices.length : -1,
+        visPos: vp, visPosSize: vp ? vp.size : -1,
+        scMap: r.sidechainMap, scSize: r.sidechainMap ? r.sidechainMap.size : 0,
+        shownSc, shownScSize: shownSc ? shownSc.size : -1,
+        bb, bbSize: bb ? bb.size : -1,
+        zoom: vs && vs.zoom, ortho: vs && vs.ortho,
+        vsExtent: vs && vs.extent, extAsp: vs && vs.extentAspect,
+        maxExtent: o && o.maxExtent,
+        lineWidth: r.lineWidth, thick: r.cartoonThickness,
+        flat: r.cartoonSheetFlat, detail: r.cartoonDetail,
+        arrows: r.cartoonArrows, rich: r.cartoonRichardson,
+        cstyle: r.cartoonStyle, row: r.relativeOutlineWidth,
+        omode: r.outlineMode, naSmooth: r.naSmooth,
+        plates: r.cartoonBasePlates, showSticks: r.showSticks,
+        contactWidth: r.contactWidth, exportPx: r._exportPxScale,
+        wantInk, sigHasEdge: wantInk || hasResEd,
+        oBases: o && o.bases, oBasesSize: o && o.bases ? o.bases.size : -1,
+        oElems: o && o.elements, oElemsSize: o && o.elements ? o.elements.size : -1,
+        colors, halvesLen: colors && colors.halves ? colors.halves.length : 0,
+        colorMode: r.colorMode, ssPalette: r.ssPalette,
+        effMode: r._getEffectiveColorMode ? r._getEffectiveColorMode() : (r.colorMode || ''),
+        sigBody, sig, palSig, colourKey,
+        modelCenter: mc, resMap: resMapObj,
+        palSourceFn: makePalSourceFn(r),
+    };
+}
+
 function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) {
     if (!window.py2dmolCartoon || typeof document === 'undefined') return false;
     // ONE PAINTER OF A COMPOSED FRAME, when the caller says so: do not clear
@@ -10889,14 +11034,16 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
         // dark mode is the renderer's background, exactly as the 2D pass reads it
         const dark = renderer.backgroundColor === '#000000';
         setPaper(dark ? [0, 0, 0] : [255, 255, 255], dark ? 255 : 0);
-        const prm = paramsFromRenderer(renderer);
+        const prm = fillParamsInto(renderer, renderer._gpuPrm || (renderer._gpuPrm = {}));
+        const prmGetter = renderer._gpuPrmFn || (renderer._gpuPrmFn = () => prm);
 
         // 🔴 THE CANVAS IS THE LAST TERM AND IT IS SEPARABLE, so a frame that
         // differs ONLY by the size of the box can be told apart from one that
         // differs by anything else. Everything else in the key describes the
         // mesh; the size describes the camera.
-        const sigBody = signatureOf(renderer, 0, 0, colors);
-        const sig = sigBody + '|wh' + w + 'x' + h;
+        const fastSnap = fastMatchGpuSnap(renderer, w, h, colors);
+        const sigBody = fastSnap ? fastSnap.sigBody : signatureOf(renderer, 0, 0, colors);
+        const sig = fastSnap ? fastSnap.sig : (sigBody + '|wh' + w + 'x' + h);
         // ...and if that is all that moved, the mesh already in hand IS this
         // frame's mesh. Adopt the key and fall through to the draw - no
         // rebuild, no station update, nothing to go stale, because nothing
@@ -11009,46 +11156,22 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
             }
             appTopoSig = topoSig;
             appColors = colors;
-            appColourKey = colourKeyOf(colors);
-            // 🔴 THE PALETTE IS WHAT THE RIBBON RESOLVED, WHERE IT RESOLVED
-            // ONE. geom publishes renderer._cartoonPalette in ss mode and under
-            // per-residue overrides - the colours it actually drew, indexed the
-            // way the texture is - and null everywhere else, where colors is
-            // already right. Read through a function so a later repaint picks
-            // up whatever the last build resolved rather than a copy taken now.
-            setPaletteSource(() => {
-                // 🔴 RESOLVED ON DEMAND, so a repaint does not need a build.
-                // geom publishes _cartoonPalette while it draws, which is why
-                // entering ss mode used to rebuild: the colours only existed
-                // after a mesh had been made. resolveSegmentColors answers the
-                // same question from the assignment, the palette and each
-                // segment's two residues - no geometry - so a colour change
-                // into or out of ss is a texture upload like every other one.
-                // It returns null for anything but plain ss, and null while an
-                // override is in play, which is the case that must rebuild.
-                const C = window.py2dmolCartoon;
-                const live = (C && C.resolveSegmentColors)
-                    ? C.resolveSegmentColors(renderer, appColors) : null;
-                // NOT renderer._cartoonPalette as a fallback: it is written
-                // by the draw pass and survives a mode change that did not
-                // rebuild, so falling back to it repainted ss colours onto a
-                // chain frame - 7.84% of the picture, worst channel 152. The
-                // resolver answers for every case that needs one, and appColors
-                // is the answer when it returns null.
-                return live || appColors;
-            });
-            setDefaultParams(() => paramsFromRenderer(renderer));
-            setResidueMap({ nBase: renderer.coords.length,
-                sidechainMap: renderer.sidechainMap || null });
+            appColourKey = fastSnap ? fastSnap.colourKey : colourKeyOf(colors);
+            setPaletteSource(fastSnap ? fastSnap.palSourceFn : makePalSourceFn(renderer));
+            setDefaultParams(prmGetter);
+            let rm = fastSnap ? fastSnap.resMap : renderer._gpuResMap;
+            if (!rm) rm = (renderer._gpuResMap = { nBase: renderer.coords.length, sidechainMap: renderer.sidechainMap || null });
+            else if (!fastSnap) { rm.nBase = renderer.coords.length; rm.sidechainMap = renderer.sidechainMap || null; }
+            setResidueMap(rm);
             setSize(displayWidth, displayHeight);
-            const wantPalSig = palSigOf(renderer, colors);
+            const wantPalSig = fastSnap ? fastSnap.palSig : palSigOf(renderer, colors);
             if (!palTex || appPalSig !== wantPalSig) {
                 recolour();
                 appPalSig = wantPalSig;
             }
         }
-        currentModelCenter = modelCenterOf(renderer);
-        currentCapCentre = viewSpanOf(renderer).centre;
+        currentModelCenter = fastSnap ? fastSnap.modelCenter : modelCenterInto(renderer, _modelCenterScratch);
+        currentCapCentre = viewSpanOf(renderer, !stationDraw).centre;
         let stationFast = false;
         stationDecline = null;
         // ...and the cover count with it: it describes THIS frame's table and
@@ -11402,39 +11525,13 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
             // The app numbers side-chain positions above the backbone and keeps
             // the mapping on the renderer, which is the same shape the harness
             // builds for itself.
-            setResidueMap({ nBase: renderer.coords.length,
-                sidechainMap: renderer.sidechainMap || null });
-            // DISPLAY pixels, not device: that is the space the 2D renderer
-            // projected into and so the space the unprojection has to undo.
+            let rm = renderer._gpuResMap;
+            if (!rm) rm = (renderer._gpuResMap = { nBase: renderer.coords.length, sidechainMap: renderer.sidechainMap || null });
+            else { rm.nBase = renderer.coords.length; rm.sidechainMap = renderer.sidechainMap || null; }
+            setResidueMap(rm);
             setSize(displayWidth, displayHeight);
-            // 🔴 THE PALETTE IS WHAT THE RIBBON RESOLVED, WHERE IT RESOLVED
-            // ONE. geom publishes renderer._cartoonPalette in ss mode and under
-            // per-residue overrides - the colours it actually drew, indexed the
-            // way the texture is - and null everywhere else, where colors is
-            // already right. Read through a function so a later repaint picks
-            // up whatever the last build resolved rather than a copy taken now.
-            setPaletteSource(() => {
-                // 🔴 RESOLVED ON DEMAND, so a repaint does not need a build.
-                // geom publishes _cartoonPalette while it draws, which is why
-                // entering ss mode used to rebuild: the colours only existed
-                // after a mesh had been made. resolveSegmentColors answers the
-                // same question from the assignment, the palette and each
-                // segment's two residues - no geometry - so a colour change
-                // into or out of ss is a texture upload like every other one.
-                // It returns null for anything but plain ss, and null while an
-                // override is in play, which is the case that must rebuild.
-                const C = window.py2dmolCartoon;
-                const live = (C && C.resolveSegmentColors)
-                    ? C.resolveSegmentColors(renderer, appColors) : null;
-                // NOT renderer._cartoonPalette as a fallback: it is written
-                // by the draw pass and survives a mode change that did not
-                // rebuild, so falling back to it repainted ss colours onto a
-                // chain frame - 7.84% of the picture, worst channel 152. The
-                // resolver answers for every case that needs one, and appColors
-                // is the answer when it returns null.
-                return live || appColors;
-            });
-            setDefaultParams(() => paramsFromRenderer(renderer));
+            setPaletteSource(makePalSourceFn(renderer));
+            setDefaultParams(prmGetter);
             appColors = colors;
             appColourKey = colourKeyOf(colors);
             // THE SCENE'S RADIUS, which is what sets the focal length and so the
@@ -11546,23 +11643,9 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
             // the mesh's scale already carries the zoom it was captured at, so
             // the draw multiplies by the RATIO rather than by the zoom itself
             if (resident) {
-                // ...and the view span, for the same reason: the draw applies
-                // the RATIO between this and the live one, so both have to be
-                // remembered from the moment the mesh was made.
                 const capFr = viewSpanOf(renderer);
-                resident.capCentre = currentModelCenter;
-                resident.capHalf = capFr.half;
-                // ...and the CANVAS the capture was taken on. The draw's ratio
-                // is spanFit(live half) over spanFit(captured half), and both
-                // were being evaluated at the LIVE canvas - so the canvas size
-                // cancelled out of a ratio it belongs in, and a mesh built in
-                // one box and drawn in another came out at the wrong scale.
-                // Measured on 1UBQ at 706x706 rebuilt and 500x500 reused:
-                // 20.09% of the frame, a same-build floor of 0.0000%, and the
-                // two pictures the same structure at two sizes. The canvas
-                // stayed in the topological key for that reason - resizing
-                // rebuilt everything - and this is what that key was standing
-                // in for.
+                resident.capCentre = [currentModelCenter[0], currentModelCenter[1], currentModelCenter[2]];
+                resident.capHalf = { x: capFr.half.x, y: capFr.half.y };
                 resident.capW = displayWidth;
                 resident.capH = displayHeight;
             }
@@ -11668,15 +11751,8 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
         } else {
             // A COLOUR CHANGE IS AN UPLOAD, not a rebuild - three texels per
             // segment against a mesh that never moves.
-            const key = colourKeyOf(colors);
-            const wantPalSig = palSigOf(renderer, colors);
-            // 🔴 CONTENT, AND NOT ALSO IDENTITY. `|| colors !== appColors` stood
-            // here and made the digest pointless: a fresh array with identical
-            // colours still took the branch, and under an incomplete palette
-            // that is a rebuild of the whole mesh for a picture that does not
-            // change. The array is still tracked below, so a later in-place
-            // mutation is not missed - what is dropped is treating a new
-            // OBJECT as a new COLOUR.
+            const key = fastSnap ? fastSnap.colourKey : colourKeyOf(colors);
+            const wantPalSig = fastSnap ? fastSnap.palSig : palSigOf(renderer, colors);
             if (key !== appColourKey || wantPalSig !== appPalSig) {
                 appColors = colors;
                 appColourKey = key;
@@ -11684,54 +11760,29 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
                     recolour();
                     appPalSig = wantPalSig;
                 } else {
-                    // baked colours: the only way to change them is to ask the
-                    // renderer for the prims again
                     setAppState(null);
                     appPalSig = '';
                     return renderApp(renderer, ctx, displayWidth, displayHeight, colors);
                 }
             } else if (colors !== appColors) {
-                // Same colours, new array. Nothing to draw and nothing to
-                // rebuild - but hold the array the palette source hands out,
-                // or every later frame compares against one that is no longer
-                // the renderer's.
                 appColors = colors;
             }
         }
         if (!resident) return false;
-        // THE VIEW SPAN THIS FRAME, against the view span the mesh carries. On the
-        // frame that just rebuilt these are equal, so the multiplier is 1 and
-        // the shift is zero; on every frame after an Orient they are not.
-        const fr = viewSpanOf(renderer);
+        if (!fastSnap) {
+            recordGpuSnap(renderer, w, h, colors, sigBody, sig, appPalSig, appColourKey, currentModelCenter);
+        }
+        const fr = viewSpanOf(renderer, !stationDraw);
         const capC = resident.capCentre || currentModelCenter;
-        // 🔴 THE SHAPE AS WELL AS THE SIZE. This was `capExtent / liveExtent`
-        // alone, on the reasoning that the base scale is padding*size over
-        // 2*extent so the extents divide out exactly - true while the fit was
-        // isotropic, and false the moment `_viewportScale` started reading
-        // extentAspect. Orient writes a new aspect at the END of its flight,
-        // so a viewer that had a cached mesh went on drawing at the shape it
-        // was captured under: measured on 1TIM in a 560x300 box, orienting to
-        // a selection wanted 8.280 px/A and drew at 6.593, and only a rebuild
-        // put it right. Reported as the zoom not animating and needing a
-        // resize of the box to catch up.
-        // ONE RATIO. The scale a view span asks for is spanFit of its half-span,
-        // so what the mesh must be redrawn by is the live one over the captured
-        // one - size, shape and zoom together, because the half-span is all
-        // three. This was `capExtent / liveExtent` alone (which missed the
-        // shape, and drew a reused mesh at 0.796 of the wanted scale after an
-        // Orient) and then that times an aspect term (which still missed the
-        // zoom).
-        // ...and `__ignoreCapCanvas` puts the fault back, for the one probe
-        // that has to see it fail: with the captured canvas ignored the
-        // denominator is evaluated at the live size again and a reused mesh
-        // draws at the wrong scale. A gate whose control cannot be triggered is
-        // a gate that passes on an empty comparison.
         const capCanvas = (typeof window !== 'undefined' && window.__ignoreCapCanvas)
             ? [displayWidth, displayHeight]
             : [resident.capW || displayWidth, resident.capH || displayHeight];
+        _viewShiftScratch[0] = capC[0] - fr.centre[0];
+        _viewShiftScratch[1] = capC[1] - fr.centre[1];
+        _viewShiftScratch[2] = capC[2] - fr.centre[2];
         setViewTransform(spanFit(displayWidth, displayHeight, fr.half)
             / spanFit(capCanvas[0], capCanvas[1], resident.capHalf || fr.half),
-            [capC[0] - fr.centre[0], capC[1] - fr.centre[1], capC[2] - fr.centre[2]]);
+            _viewShiftScratch);
         // ...and tell the renderer what the picture is actually drawn at. A pan
         // converts its drag from pixels to Angstrom with this, and on a GPU
         // frame the 2D block that normally sets it never runs - so without this
@@ -11784,11 +11835,12 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
         // stamp, costs one comparison when nothing has moved.
         applyResidueOpacity(renderer);
         prm.renderer = renderer;
-        if (!(targetInfo.mode === 'viewport-overlay' && !targetInfo.visible)) {
+        const voVisible = !(targetInfo.mode === 'viewport-overlay' && !targetInfo.visible);
+        if (voVisible) {
             drawResident(appCv, prm, aoOpts);
         }
         if (!compose) renderer._pickPending = null;
-        renderer._appPickPending = captureAppProjection(renderer, displayWidth, displayHeight);
+        renderer._appPickPending = voVisible ? captureAppProjection(renderer, displayWidth, displayHeight) : null;
         // ...and onto the canvas the app owns, under whatever transform it is
         // holding, which is why this saves and restores it - or, presenting
         // directly, the layer is placed under that canvas and nothing is copied.
@@ -13106,9 +13158,16 @@ function onViewportOverlayInvalidate(isGeom) {
     voNeedsClear = true;
     if (typeof window !== 'undefined' && window.py2dmolScheduler) {
         const sched = window.py2dmolScheduler;
+        let wokeAny = false;
         for (const m of voViewers) {
-            if (m && m.canvas && m.canvas.isConnected) sched.markDirty(m, 'vo-scroll');
+            if (!m || !m.canvas || !m.canvas.isConnected) continue;
+            const s = voSlots.get(m);
+            if (!s || s.visible) {
+                sched.markDirty(m, 'vo-scroll');
+                wokeAny = true;
+            }
         }
+        if (!wokeAny) sched.wake();
     }
 }
 
