@@ -3609,6 +3609,7 @@ function initGL(cv, opts) {
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,
         new Uint8Array([0, 1, 2, 0, 2, 3]), gl.STATIC_DRAW);
 
+    if (cv === appCv) ensureCartoonProgs(true);
     if (stationDraw) ensureStationProg();
     return true;
 }
@@ -10297,10 +10298,10 @@ function bufferFits(w, h) {
     return gl.drawingBufferWidth >= w && gl.drawingBufferHeight >= h;
 }
 
-function createAppCanvas(w, h, compose) {
+function createAppCanvas(w, h, compose, forceVO) {
     const cv = document.createElement('canvas');
     if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-        let useVO = viewportOverlayOn;
+        let useVO = !!(viewportOverlayOn || forceVO);
         if (!useVO && !compose && directWant && directHolds <= 0 && !directGroup
             && window.py2dmol_viewers) {
             let gpuCount = 0;
@@ -10312,7 +10313,7 @@ function createAppCanvas(w, h, compose) {
             }
         }
         if (useVO) {
-            const de = document.documentElement;
+            const de = (!forceVO && document.documentElement) ? document.documentElement : null;
             const vwCss = Math.max(1, (de && de.clientWidth) || window.innerWidth || 1);
             const vhCss = Math.max(1, (de && de.clientHeight) || window.innerHeight || 1);
             const dpr = window.devicePixelRatio || 1;
@@ -10332,6 +10333,12 @@ function createAppCanvas(w, h, compose) {
         appCv = null; setAppState(null); tubeSig = null; clearResident(); clearGL();
     });
     return cv;
+}
+
+function prewarmVO() {
+    if (gl || !available() || !directWant || directHolds > 0 || directGroup) return false;
+    if (!appCv) appCv = createAppCanvas(0, 0, null, true);
+    return initGL(appCv);
 }
 
 function ensureAppCanvasAndGL(w, h, compose) {
@@ -14033,7 +14040,7 @@ window.py2dmolCartoonGPU = {
         groupShown: directGroupShown, viewportOverlayShown }),
     setDirectGroup, joinDirectGroup, leaveDirectGroup, releaseDirectGroup,
     projectPositions, projectPending,
-    available, initGL, hasGL, clearGL, setZoomExact,
+    available, prewarmVO, initGL, hasGL, clearGL, setZoomExact,
     setResidueMap, setSize, setPaletteSource, setDefaultParams, setOrtho,
     setPixelRatio, setFocalLength, setPaper, recolour,
     facesOf, makeResident, drawResident, drawInk, nullCtx,

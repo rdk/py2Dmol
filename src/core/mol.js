@@ -215,6 +215,11 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
         register(v) {
             if (!v) return;
             viewers.add(v);
+            if (viewers.size >= 2 && v._gpuDirectMode !== 'blit' && v._gpuDirectMode !== 'scratch'
+                && !(v.renderer && v.renderer.useGPU === false)) {
+                const G = (typeof window !== 'undefined') ? window.py2dmolCartoonGPU : null;
+                if (G && typeof G.prewarmVO === 'function') G.prewarmVO();
+            }
             if (needsTick(v)) schedule();
         },
         unregister(v) {
@@ -2104,10 +2109,10 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             this.setupInteraction();
             this._gpuDirectMode = (config && config.rendering && config.rendering.gpuDirectMode) || 'auto';
             this._constructed = true;
-            py2dmolScheduler.register(this);
             if (config && config.rendering && config.rendering.gpuDirectGroup) {
                 this.setDirectGroup(config.rendering.gpuDirectGroup, config.rendering);
             }
+            py2dmolScheduler.register(this);
         }
 
         setDirectGroup(hostEl, opts = {}) {
