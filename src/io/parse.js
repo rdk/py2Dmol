@@ -453,7 +453,6 @@ function* parseCIFSteps(text) {
     }
 
     const modelMap = new Map();
-    const lines = text.split('\n');
 
     let atomSiteLoop = false;
     const headers = [];
@@ -462,18 +461,22 @@ function* parseCIFSteps(text) {
     let modelID = 1;
     let atomCount = 0;
 
-    // Find headers
-    for (const line of lines) {
-        if (line.startsWith('_atom_site.')) {
-            const header = line.trim();
+    // Find headers without splitting the full CIF text into line strings.
+    for (let hpos = 0, hlen = text.length; hpos < hlen; ) {
+        let heol = text.indexOf('\n', hpos);
+        if (heol < 0) heol = hlen;
+        const hend = (heol > hpos && text.charCodeAt(heol - 1) === 13) ? heol - 1 : heol;
+        if (text.startsWith('_atom_site.', hpos)) {
+            const header = text.slice(hpos, hend).trim();
             headerMap[header] = headers.length;
             headers.push(header);
             if (header.includes('model_no') || header.includes('pdbx_PDB_model_num')) {
                 modelIDKey = header;
             }
-        } else if (headers.length > 0 && (line.startsWith('loop_') || line.startsWith('#'))) {
+        } else if (headers.length > 0 && (text.charCodeAt(hpos) === 35 || text.startsWith('loop_', hpos))) {
             break;
         }
+        hpos = heol + 1;
     }
 
     // Pre-compute header indices once to avoid repeated map lookups

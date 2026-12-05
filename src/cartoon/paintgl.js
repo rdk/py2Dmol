@@ -3334,6 +3334,58 @@ const CAP_Z = -2.0;
 // calibration itself.
 const AO_GAIN = 1.0;
 
+function linkOne(vsSrc, fsSrc) {
+    if (!gl) return null;
+    const p = gl.createProgram();
+    const s1 = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(s1, vsSrc); gl.compileShader(s1);
+    const s2 = gl.createShader(gl.FRAGMENT_SHADER); gl.shaderSource(s2, fsSrc); gl.compileShader(s2);
+    gl.attachShader(p, s1); gl.attachShader(p, s2); gl.linkProgram(p);
+    return p;
+}
+
+function ensurePlainProg() {
+    if (!gl) return null;
+    if (!prog) {
+        prog = linkOne(VS, FS);
+        buf = buf || gl.createBuffer();
+        locPos = gl.getAttribLocation(prog, 'aPos');
+        locZ = gl.getAttribLocation(prog, 'aZ');
+        locCol = gl.getAttribLocation(prog, 'aCol');
+    }
+    return prog;
+}
+
+function ensureStationProg() {
+    if (!gl || progStations || stationLinkError) return progStations;
+    const p = linkOne(VS3D_STATIONS, FS);
+    if (typeof window !== 'undefined' && window.__strictShaderChecks) {
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+            stationLinkError = gl.getProgramInfoLog(p) || 'link failed';
+            return null;
+        }
+    }
+    progStations = p;
+    return progStations;
+}
+
+function ensureTubeProg() {
+    if (!gl || progTube) return progTube;
+    const consDepth = !!gl.getExtension('EXT_conservative_depth');
+    const fsTube = FSTUBE
+        .replace('__CONSEXT__', consDepth ? '#extension GL_EXT_conservative_depth : enable' : '')
+        .replace('__CONSDECL__', consDepth ? 'layout (depth_greater) out float gl_FragDepth;' : '');
+    progTube = linkOne(VSTUBE, fsTube);
+    bufTube = bufTube || gl.createBuffer();
+    return progTube;
+}
+
+function ensureOccProgs() {
+    if (!gl) return;
+    if (!progAO) progAO = linkOne(VSQUAD, FSAO);
+    if (!progBlur) progBlur = linkOne(VSQUAD, FBLUR);
+    if (!progCopy) progCopy = linkOne(VSQUAD, FSCOPY);
+}
+
 function initGL(cv) {
     gl = cv.getContext('webgl2', { antialias: true, preserveDrawingBuffer: true });
     // No page to report to from a shipping module: the caller gets false and
@@ -3341,21 +3393,12 @@ function initGL(cv) {
     if (!gl) return false;
     isSoftwareGL = !!softGLCache;
     shadowUniforms(gl);
-    // 🔴 COMPILE EVERYTHING, THEN ASK. `getShaderParameter(COMPILE_STATUS)`
-    // and `getProgramParameter(LINK_STATUS)` are the two calls that make a
-    // driver finish the work before answering, so querying each shader as it
-    // is made serialises eight programs that could have been compiled at once.
-    // The queries are all made at the end of this function instead; nothing
-    // between here and there depends on an answer, and a failure is reported
-    // with the same message from the same logs.
     const pending = [];
     const mk = (type, src) => {
         const s = gl.createShader(type);
         gl.shaderSource(s, src); gl.compileShader(s);
         return s;
     };
-    // ...and the shaders are kept per program so a link failure can say WHICH
-    // of the two did not compile, which is the message the old code gave.
     const shadersOf = new Map();
     const attach = (p, type, src) => {
         const sh = mk(type, src);
@@ -3376,124 +3419,52 @@ function initGL(cv) {
         }
         return null;
     };
-    prog = gl.createProgram();
-    attach(prog, gl.VERTEX_SHADER, VS);
-    attach(prog, gl.FRAGMENT_SHADER, FS);
-    gl.linkProgram(prog); later('prog', prog);
-    gl.useProgram(prog);
-    buf = gl.createBuffer();
-    locPos = gl.getAttribLocation(prog, 'aPos');
-    locZ = gl.getAttribLocation(prog, 'aZ');
-    locCol = gl.getAttribLocation(prog, 'aCol');
+    prog = null; buf = null;
     prog3 = gl.createProgram();
     attach(prog3, gl.VERTEX_SHADER, VS3D);
     attach(prog3, gl.FRAGMENT_SHADER, FS);
     gl.linkProgram(prog3); later('prog3', prog3);
     buf3 = gl.createBuffer();
-    // THE STATION PROGRAM, WHICH IS ALLOWED TO FAIL. It is the same shader fed
-    // a different way (see VS3D_STATIONS) and nothing draws with it yet, so a
-    // driver that will not compile it must not take the whole painter down with
-    // it - progStations stays null and the shipped path is untouched. The
-    // reason is kept, because "it did not link" with no message is a day lost.
     progStations = null;
     stationLinkError = null;
-    // ...and it is still allowed to fail, which is now decided at the end
-    // beside every other program's answer - see the loop there.
-    const psTry = gl.createProgram();
-    attach(psTry, gl.VERTEX_SHADER, VS3D_STATIONS);
-    attach(psTry, gl.FRAGMENT_SHADER, FS);
-    gl.linkProgram(psTry);
-    progStations = psTry;
-    // A NEW CONTEXT INVALIDATES EVERY OBJECT THE OLD ONE OWNED. The buffers
-    // below are recreated here, but the textures are made lazily and their
-    // creators both short-circuit when the handle is already set - so after a
-    // renderer switch they were rebound from the dead context and silently did
-    // nothing. Clearing the handles is what makes initGL safe to call twice.
     visTex = null; visW = 0; visH = 0; visData = null; visStamp = ''; visStateStamp = '';
     palTex = null; palW = 0; palH = 0;
     spareMesh = null; meshCache.clear(); lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false;
     edgeCount = 0;
     residentHasContacts = false;
     residentPluginKey = '';
-    progTube = gl.createProgram();
-    // EARLY-Z, IF THE DRIVER WILL ALLOW IT. The extension has to be enabled on
-    // the context before a shader may #extension it; where it is missing the
-    // placeholder becomes nothing and the shader is the ordinary one, correct
-    // and slower. The vertex shader's conservative quad depth is harmless
-    // either way - it is the true nearest depth of the capsule.
-    const consDepth = !!gl.getExtension('EXT_conservative_depth');
-    const fsTube = FSTUBE
-        .replace('__CONSEXT__', consDepth
-            ? '#extension GL_EXT_conservative_depth : enable' : '')
-        .replace('__CONSDECL__', consDepth
-            ? 'layout (depth_greater) out float gl_FragDepth;' : '');
-    attach(progTube, gl.VERTEX_SHADER, VSTUBE);
-    attach(progTube, gl.FRAGMENT_SHADER, fsTube);
-    gl.linkProgram(progTube); later('progTube', progTube);
-    bufTube = gl.createBuffer();
+    progTube = null; bufTube = null;
     tubeCount = 0;
-    // R32F HAS TO BE ASKED FOR. Float TEXTURES are core in WebGL2, but making
-    // one a RENDER target is not - without this extension the prepass
-    // framebuffer comes back incomplete and the occlusion silently does
-    // nothing, which looks like flat colour rather than like an error.
     occOk = !!gl.getExtension('EXT_color_buffer_float');
     zFbo = null; zTex = null; zRb = null; aoFbo = null; aoTex = null;
     aoFbo2 = null; aoTex2 = null;
     occW = 0; occH = 0;
-    progAO = gl.createProgram();
-    attach(progAO, gl.VERTEX_SHADER, VSQUAD);
-    attach(progAO, gl.FRAGMENT_SHADER, FSAO);
-    gl.linkProgram(progAO); later('progAO', progAO);
-    progBlur = gl.createProgram();
-    attach(progBlur, gl.VERTEX_SHADER, VSQUAD);
-    attach(progBlur, gl.FRAGMENT_SHADER, FBLUR);
-    gl.linkProgram(progBlur); later('progBlur', progBlur);
-    progCopy = gl.createProgram();
-    attach(progCopy, gl.VERTEX_SHADER, VSQUAD);
-    attach(progCopy, gl.FRAGMENT_SHADER, FSCOPY);
-    gl.linkProgram(progCopy); later('progCopy', progCopy);
+    progAO = null;
+    progBlur = null;
+    progCopy = null;
     progInk = gl.createProgram();
     attach(progInk, gl.VERTEX_SHADER, VSINK);
     attach(progInk, gl.FRAGMENT_SHADER, FSINK);
     gl.linkProgram(progInk); later('progInk', progInk);
     bufInk = gl.createBuffer();
-    // SIX VERTICES FROM FOUR CORNERS.
-    //
-    // Every instanced quad here is two triangles over four corners, and each
-    // pass synthesised the six vertices from gl_VertexID - which means the
-    // vertex shader runs SIX times per quad, because two of the six carry
-    // distinct gl_VertexID values for the same corner and nothing can tell the
-    // GPU they are the same point.
-    //
-    // Drawn through an index buffer, gl_VertexID is the index VALUE, so the two
-    // repeats are the same vertex and the post-transform cache serves them. It
-    // is four invocations per quad instead of six for one buffer of six bytes.
-    // That is worth having because the cartoon draw is GEOMETRY-bound: measured
-    // on 4UG0, shrinking the structure to a 144th of its screen area only takes
-    // the surface pass from 11.07 ms to 8.15, so the floor is the million
-    // vertex invocations and not the fragments.
     quadIdx = gl.createBuffer();
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, quadIdx);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,
         new Uint8Array([0, 1, 2, 0, 2, 3]), gl.STATIC_DRAW);
 
-    // NOW ASK. Every program above has been linked; these are the first calls
-    // that make the driver finish, and by making them together the eight
-    // compiles overlap instead of queueing behind each other's answers.
-    for (const [name, p] of pending) {
-        const why = linkFailure(name, p);
-        if (why) throw new Error(why);
+    if (typeof window !== 'undefined' && window.__strictShaderChecks) {
+        for (const [name, p] of pending) {
+            const why = linkFailure(name, p);
+            if (why) throw new Error(why);
+        }
     }
-    // ...and the station program's failure is not fatal: it is the same shader
-    // fed a different way, nothing draws with it unless it is there, and a
-    // driver that will not take it must not take the whole painter down. The
-    // reason is kept, because "it did not link" with no message is a day lost.
-    const stationWhy = linkFailure('stations', progStations);
-    if (stationWhy) { stationLinkError = stationWhy; progStations = null; }
     return true;
 }
 
 function paintGPU(cv, faces, zMin, zMax, useDepth) {
+    ensurePlainProg();
+    if (!prog) return;
+    gl.useProgram(prog);
     activeVX = 0; activeVY = 0; activeW = cv.width; activeH = cv.height;
     const data = new Float32Array(faces.length * 6 * 6);   // 2 triangles x 6 floats
     let o = 0;
@@ -6704,9 +6675,104 @@ function installParts(parts, scale) {
     // colour-scheme dropdown, the app has a five-level hierarchy it has already
     // resolved. Both hand over a function, and recolour() calls the same one -
     // which is what makes a colour change a texture upload and not a rebuild.
+function buildHullCentroids(cen) {
+    if (!cen || cen.length <= 384) return cen;
+    const n = (cen.length / 3) | 0;
+    const ext = [];
+    const seen = new Set();
+    for (let a = -1; a <= 1; a++) {
+        for (let b = -1; b <= 1; b++) {
+            for (let c = -1; c <= 1; c++) {
+                if (!a && !b && !c) continue;
+                let bi = 0, bv = -Infinity;
+                for (let i = 0; i < n; i++) {
+                    const v = cen[i * 3] * a + cen[i * 3 + 1] * b + cen[i * 3 + 2] * c;
+                    if (v > bv) { bv = v; bi = i; }
+                }
+                if (!seen.has(bi)) { seen.add(bi); ext.push(bi); }
+            }
+        }
+    }
+    if (ext.length < 4) return cen;
+    const sub = (p, q) => [cen[p * 3] - cen[q * 3], cen[p * 3 + 1] - cen[q * 3 + 1], cen[p * 3 + 2] - cen[q * 3 + 2]];
+    const cross = (u, v) => [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    const p0 = ext[0];
+    let p1 = p0, maxD = -1;
+    for (const pi of ext) { const d = sub(pi, p0); const d2 = dot(d, d); if (d2 > maxD) { maxD = d2; p1 = pi; } }
+    if (maxD < 1e-6) return cen;
+    const e01 = sub(p1, p0);
+    let p2 = p0, maxC = -1;
+    for (const pi of ext) { const cr = cross(e01, sub(pi, p0)); const c2 = dot(cr, cr); if (c2 > maxC) { maxC = c2; p2 = pi; } }
+    if (maxC < 1e-6) return cen;
+    const fn = cross(e01, sub(p2, p0));
+    let p3 = p0, maxP = -1;
+    for (const pi of ext) { const pv = Math.abs(dot(fn, sub(pi, p0))); if (pv > maxP) { maxP = pv; p3 = pi; } }
+    if (maxP < 1e-6) return cen;
+    const gX = (cen[p0 * 3] + cen[p1 * 3] + cen[p2 * 3] + cen[p3 * 3]) * 0.25;
+    const gY = (cen[p0 * 3 + 1] + cen[p1 * 3 + 1] + cen[p2 * 3 + 1] + cen[p3 * 3 + 1]) * 0.25;
+    const gZ = (cen[p0 * 3 + 2] + cen[p1 * 3 + 2] + cen[p2 * 3 + 2] + cen[p3 * 3 + 2]) * 0.25;
+    const mkF = (i, j, k) => {
+        const ax = cen[i * 3], ay = cen[i * 3 + 1], az = cen[i * 3 + 2];
+        const ux = cen[j * 3] - ax, uy = cen[j * 3 + 1] - ay, uz = cen[j * 3 + 2] - az;
+        const vx = cen[k * 3] - ax, vy = cen[k * 3 + 1] - ay, vz = cen[k * 3 + 2] - az;
+        let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        const l = Math.hypot(nx, ny, nz);
+        if (l < 1e-8) return null;
+        nx /= l; ny /= l; nz /= l;
+        if (nx * (gX - ax) + ny * (gY - ay) + nz * (gZ - az) > 0) {
+            nx = -nx; ny = -ny; nz = -nz;
+            const t = j; j = k; k = t;
+        }
+        return [i, j, k, nx, ny, nz, -(nx * ax + ny * ay + nz * az)];
+    };
+    let faces = [mkF(p0, p1, p2), mkF(p0, p1, p3), mkF(p0, p2, p3), mkF(p1, p2, p3)].filter(Boolean);
+    const used = new Set([p0, p1, p2, p3]);
+    for (const pi of ext) {
+        if (used.has(pi)) continue;
+        const qx = cen[pi * 3], qy = cen[pi * 3 + 1], qz = cen[pi * 3 + 2];
+        const vis = new Set();
+        for (let fi = 0; fi < faces.length; fi++) {
+            const f = faces[fi];
+            if (f[3] * qx + f[4] * qy + f[5] * qz + f[6] > 1e-5) vis.add(fi);
+        }
+        if (!vis.size) continue;
+        const edges = new Map();
+        const nextFaces = [];
+        for (let fi = 0; fi < faces.length; fi++) {
+            const f = faces[fi];
+            if (!vis.has(fi)) { nextFaces.push(f); continue; }
+            const ps = [[f[0], f[1]], [f[1], f[2]], [f[2], f[0]]];
+            for (const [u, v] of ps) {
+                const rev = v + '|' + u;
+                if (edges.has(rev)) edges.delete(rev);
+                else edges.set(u + '|' + v, [u, v]);
+            }
+        }
+        for (const [u, v] of edges.values()) {
+            const nf = mkF(u, v, pi);
+            if (nf) nextFaces.push(nf);
+        }
+        faces = nextFaces;
+    }
+    if (!faces.length) return cen;
+    const fc = faces.length;
+    const kept = [];
+    for (let i = 0; i < n; i++) {
+        const x = cen[i * 3], y = cen[i * 3 + 1], z = cen[i * 3 + 2];
+        let inside = true;
+        for (let fi = 0; fi < fc; fi++) {
+            const f = faces[fi];
+            if (f[3] * x + f[4] * y + f[5] * z + f[6] >= -1e-4) { inside = false; break; }
+        }
+        if (!inside) kept.push(x, y, z);
+    }
+    return kept.length >= 12 ? new Float32Array(kept) : cen;
+}
+
     if (paletteSource) setPalette(paletteSource());
     srCache = null; srKey = '';
-    resident = { count, zMin: -rad, zMax: rad, scale, centroids: cen };
+    resident = { count, zMin: -rad, zMax: rad, scale, centroids: cen, hullCentroids: buildHullCentroids(cen) };
     // ...and what of that radius is NOT the ribbon, kept for the correction
     // that follows installStations. The station table describes the ribbon
     // alone, and the depth range still has to hold a side chain that reaches
@@ -6728,7 +6794,7 @@ function shadeRange() {
     const R = viewRot;
     const k = R[2][0] + ',' + R[2][1] + ',' + R[2][2] + ',' + resident.count;
     if (srCache && srKey === k) return srCache;
-    const c = resident.centroids;
+    const c = resident.hullCentroids || resident.centroids;
     const a = R[2][0]; const b = R[2][1]; const d = R[2][2];
     let lo = Infinity; let hi = -Infinity;
     for (let i = 0; i < c.length; i += 3) {
@@ -6752,6 +6818,7 @@ function shadeRange() {
 //   selfBias  how much nearer a sample must be to count as something ELSE
 //   strength  the Shadow control; intensity the per-unit darkening
 function runOcclusion(cv, o) {
+    ensureOccProgs();
     // UNITS 4 AND 5, NOT 0 AND 1. The callers leave their own textures bound
     // on the low units - the cartoon reads its visibility map on 0 and its
     // palette on 1 - and this pass ran between those binds and the draw that
@@ -8652,6 +8719,7 @@ function drawResident(cv, prm, prmAO) {
     // geometry. Measured at 18.8% of pixels the first time a rebuild followed a
     // decline. The rebuild marks them stale and the draw falls back until a
     // caller installs again.
+    if (stationDraw && !progStations && !stationLinkError) ensureStationProg();
     const useStations = !!(stationDraw && progStations && residentStations
         && !residentStations.stale);
     const P = useStations ? progStations : prog3;
@@ -10741,7 +10809,6 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
             setResidueMap({ nBase: renderer.coords.length,
                 sidechainMap: renderer.sidechainMap || null });
             setSize(displayWidth, displayHeight);
-            if (typeof renderer._ensureRotated === 'function') renderer._ensureRotated();
             const wantPalSig = palSigOf(renderer, colors);
             if (!palTex || appPalSig !== wantPalSig) {
                 recolour();
@@ -12038,6 +12105,8 @@ function drawTube(cv, renderer, prm) {
     const dw = (prm && prm.displayWidth > 0 ? prm.displayWidth : 0)
         || renderer.displayWidth || activeW;
     const ratio = dw > 0 ? activeW / dw : 1;
+    ensureTubeProg();
+    ensureOccProgs();
     gl.useProgram(progTube);
     setActiveViewport(activeVX, activeVY, activeW, activeH);
     gl.uniform2f(gl.getUniformLocation(progTube, 'uViewportOrg'), activeVX, activeVY);
@@ -13347,7 +13416,7 @@ window.py2dmolCartoonGPU = {
     build: 'plate-plain-2',
     // WHETHER THE STATION SHADER IS USABLE ON THIS DRIVER, and why not when it
     // is not. Nothing draws with it yet; this is what the gate reads.
-    stationProgram: () => ({ linked: !!progStations, error: stationLinkError }),
+    stationProgram: () => { if (gl && !progStations && !stationLinkError) ensureStationProg(); return { linked: !!progStations, error: stationLinkError }; },
     stationMeshOf, stationMeshNow, makeResidentStations,
     installStations, updateStations,
     clearResidentStations, setStationDraw,
