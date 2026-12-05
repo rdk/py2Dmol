@@ -4743,25 +4743,29 @@ const _gpuRibCap = {
     faceCount: 0,
     capCount: 0,
     stepQuadCount: 0,
-    reset() {
+    reset(est) {
         this.stCount = 0;
         this.pieceCount = 0;
         this.faceCount = 0;
         this.capCount = 0;
         this.stepQuadCount = 0;
+        if (est > this.stCap) this.reserve(est);
+    },
+    reserve(need) {
+        if (need <= this.stCap) return;
+        let cap = this.stCap;
+        while (cap < need) cap *= 2;
+        const base = this.stCount;
+        const r2 = new Float64Array(cap * 12); if (base) r2.set(this.stRot.subarray(0, base * 12)); this.stRot = r2;
+        const f2 = new Float64Array(cap * 9); if (base) f2.set(this.stFr.subarray(0, base * 9)); this.stFr = f2;
+        const d2 = new Float64Array(cap * 6); if (base) d2.set(this.stDots.subarray(0, base * 6)); this.stDots = d2;
+        const t2 = new Uint8Array(cap); if (base) t2.set(this.stThin.subarray(0, base)); this.stThin = t2;
+        this.stCap = cap;
     },
     pushStations(rot, fr, dots, thin, n) {
         const base = this.stCount;
         const need = base + n;
-        if (need > this.stCap) {
-            let cap = this.stCap;
-            while (cap < need) cap *= 2;
-            const r2 = new Float64Array(cap * 12); r2.set(this.stRot.subarray(0, base * 12)); this.stRot = r2;
-            const f2 = new Float64Array(cap * 9); f2.set(this.stFr.subarray(0, base * 9)); this.stFr = f2;
-            const d2 = new Float64Array(cap * 6); d2.set(this.stDots.subarray(0, base * 6)); this.stDots = d2;
-            const t2 = new Uint8Array(cap); t2.set(this.stThin.subarray(0, base)); this.stThin = t2;
-            this.stCap = cap;
-        }
+        if (need > this.stCap) this.reserve(need);
         this.stRot.set(rot.subarray(0, n * 12), base * 12);
         this.stFr.set(fr.subarray(0, n * 9), base * 9);
         this.stDots.set(dots.subarray(0, n * 6), base * 6);
@@ -5854,12 +5858,14 @@ function _rcEmitEdges(col, P0, wantOutline, richMode, nFaces, nRibs) {
         const eb = e * _RC_E_I, ef = e * _RC_E_F, bits = eIn[eb + 4];
         if (!eIn[eb] || (bits & _RC_EB_NOINK) || (bits & _RC_EB_SEAM)) { nGhostOnly++; continue; }
         if (eIn[eb + 1] > 2) { nNonManifold++; continue; }
-        const a0x = (bits & _RC_EB_N0) ? eF[ef + 6] : 0;
-        const a0y = (bits & _RC_EB_N0) ? eF[ef + 7] : 0;
-        const a0z = (bits & _RC_EB_N0) ? eF[ef + 8] : 1;
-        const b0x = (bits & _RC_EB_N1) ? eF[ef + 9] : a0x;
-        const b0y = (bits & _RC_EB_N1) ? eF[ef + 10] : a0y;
-        const b0z = (bits & _RC_EB_N1) ? eF[ef + 11] : a0z;
+        const hasN0 = bits & _RC_EB_N0;
+        const hasN1 = bits & _RC_EB_N1;
+        const a0x = hasN0 ? eF[ef + 6] : 0;
+        const a0y = hasN0 ? eF[ef + 7] : 0;
+        const a0z = hasN0 ? eF[ef + 8] : 1;
+        const b0x = hasN1 ? eF[ef + 9] : a0x;
+        const b0y = hasN1 ? eF[ef + 10] : a0y;
+        const b0z = hasN1 ? eF[ef + 11] : a0z;
         let always = 0;
         if (eIn[eb + 2] < 2) { always = 2; nBoundary++; }
         if (edgeFlipFirst && ei === 0) always = always === 2 ? 5 : 2;
@@ -5873,13 +5879,13 @@ function _rcEmitEdges(col, P0, wantOutline, richMode, nFaces, nRibs) {
         ef32[ew] = eF[ef]; ef32[ew + 1] = eF[ef + 1]; ef32[ew + 2] = eF[ef + 2];
         ef32[ew + 3] = eF[ef + 3]; ef32[ew + 4] = eF[ef + 4]; ef32[ew + 5] = eF[ef + 5];
         let qa0x = 0, qa0y = 0, qa0z = 32767;
-        if (bits & _RC_EB_N0) {
+        if (hasN0) {
             qa0x = Math.round(a0x * 32767); if (qa0x > 32767) qa0x = 32767; else if (qa0x < -32767) qa0x = -32767;
             qa0y = Math.round(a0y * 32767); if (qa0y > 32767) qa0y = 32767; else if (qa0y < -32767) qa0y = -32767;
             qa0z = Math.round(a0z * 32767); if (qa0z > 32767) qa0z = 32767; else if (qa0z < -32767) qa0z = -32767;
         }
         let qb0x, qb0y, qb0z;
-        if (bits & _RC_EB_N1) {
+        if (hasN1) {
             qb0x = Math.round(b0x * 32767); if (qb0x > 32767) qb0x = 32767; else if (qb0x < -32767) qb0x = -32767;
             qb0y = Math.round(b0y * 32767); if (qb0y > 32767) qb0y = 32767; else if (qb0y < -32767) qb0y = -32767;
             qb0z = Math.round(b0z * 32767); if (qb0z > 32767) qb0z = 32767; else if (qb0z < -32767) qb0z = -32767;
@@ -5903,7 +5909,6 @@ function _rcEmitEdges(col, P0, wantOutline, richMode, nFaces, nRibs) {
         }
         ef32[ew + 10] = eIn[eb + _RC_E_RES];
         ef32[ew + 11] = eIn[eb + 3];
-        ef32[ew + 13] = 0;
         ei++;
     }
     const edUp = ed.subarray(0, ei * ED_FLOATS);
@@ -11340,7 +11345,8 @@ function captureFrom(renderer, w, h, colors) {
     // and there is no finished frame here.
     const useRibCap = !stationDraw && !window.__gpuDiag && !window.__stationFaceProbes && renderer._keepFoldCuts !== true;
     if (useRibCap) {
-        _gpuRibCap.reset();
+        const segN = renderer.segmentIndices ? renderer.segmentIndices.length : 0;
+        _gpuRibCap.reset(segN > 1024 ? Math.min(262144, segN * 4) : 0);
         renderer._gpuRibCollector = _gpuRibCap;
     } else {
         renderer._gpuRibCollector = null;

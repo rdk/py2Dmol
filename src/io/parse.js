@@ -905,6 +905,19 @@ function _scanCifMetaRange(text, startPos, endPos, prefixes, metaOut) {
                     i = next;
                     continue;
                 }
+                if (cat === 4 && ei === 0) {
+                    const qc = text.charCodeAt(r);
+                    if (qc !== 39 && qc !== 34) {
+                        let e0 = r;
+                        while (e0 < le && text.charCodeAt(e0) > 32) e0++;
+                        if (e0 > r) {
+                            const id = (e0 - r === 1 && (qc === 46 || qc === 63)) ? '' : _readStrTok(text, r, e0, false, 0, -1);
+                            if (id !== undefined) per.set(id, (per.get(id) || 0) + 1);
+                            i = next;
+                            continue;
+                        }
+                    }
+                }
                 const tokN = _scanLineTokSpans(text, r, le);
                 if (tokN >= nCols) {
                     i = next;
