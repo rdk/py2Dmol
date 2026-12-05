@@ -120,6 +120,12 @@ function residueOf(p) {
  *   function to do and the lab harnesses read their prims back.
  */
 let _foThinAt = new Uint8Array(64);
+function _foMean(a) {
+    let t = 0;
+    for (let i = 0; i < a.length; i++) t += a[i];
+    return t / a.length;
+}
+
 function facesOf(prims, prm, consume) {
     const P0 = prm || defaultParams();
     const skipKinds = {};
@@ -128,13 +134,6 @@ function facesOf(prims, prm, consume) {
     const faces = [];
     let skipped = 0;
     let pieces = 0;
-    const mean = (a) => {
-        let t = 0;
-        for (let i = 0; i < a.length; i++) t += a[i];
-        return t / a.length;
-    };
-    const tintWhite = (c, fr) => ({ r: c.r + (255 - c.r) * fr,
-        g: c.g + (255 - c.g) * fr, b: c.b + (255 - c.b) * fr });
     const WHITE_EDGE_COL = { r: 244, g: 246, b: 240 };
     const DEF_RIB_COL = { r: 140, g: 160, b: 200 };
     const rich = P0.rich;
@@ -145,11 +144,11 @@ function facesOf(prims, prm, consume) {
             const ns = p.Lp.length;
             let kAvg = 0;
             if (p.oK) { for (let i = 0; i < p.oK.length; i++) kAvg += p.oK[i]; kAvg /= p.oK.length; }
-            const bAvg = p.oB ? mean(p.oB) : 0;
-            const lbAvg = p.oLb ? mean(p.oLb) : 0;
-            const tAvg = p.oT ? mean(p.oT) : 0;
-            const nAvg = p.oN ? mean(p.oN) : 0;
-            const lnAvg = p.oLn ? mean(p.oLn) : nAvg;
+            const bAvg = p.oB ? _foMean(p.oB) : 0;
+            const lbAvg = p.oLb ? _foMean(p.oLb) : 0;
+            const tAvg = p.oT ? _foMean(p.oT) : 0;
+            const nAvg = p.oN ? _foMean(p.oN) : 0;
+            const lnAvg = p.oLn ? _foMean(p.oLn) : nAvg;
             if (_foThinAt.length < ns) _foThinAt = new Uint8Array(ns * 2);
             const thinAt = _foThinAt;
             const pLp = p.Lp, pLm = p.Lm, pRp = p.Rp, pRm = p.Rm;
@@ -2564,7 +2563,7 @@ function _octDecode(i16, idx, out) {
         nx += nx >= 0 ? -t : t;
         ny += ny >= 0 ? -t : t;
     }
-    const l = Math.hypot(nx, ny, nz) || 1;
+    const l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
     out[0] = nx / l; out[1] = ny / l; out[2] = nz / l;
 }
 const P3_ATTR_NAMES = [
@@ -5091,7 +5090,7 @@ function _rcPrecomputeCaps(col, vr00, vr01, vr02, vr10, vr11, vr12, vr20, vr21, 
             let cnx = (y0 - y1) * (z0 + z1) + (y1 - y2) * (z1 + z2) + (y2 - y3) * (z2 + z3) + (y3 - y0) * (z3 + z0);
             let cny = (z0 - z1) * (x0 + x1) + (z1 - z2) * (x1 + x2) + (z2 - z3) * (x2 + x3) + (z3 - z0) * (x3 + x0);
             let cnz = (x0 - x1) * (y0 + y1) + (x1 - x2) * (y1 + y2) + (x2 - x3) * (y2 + y3) + (x3 - x0) * (y3 + y0);
-            const nl = Math.hypot(cnx, cny, cnz);
+            const nl = Math.sqrt(cnx * cnx + cny * cny + cnz * cnz);
             const nlInv = 1 / (nl || 1);
             cnx *= nlInv; cny *= nlInv; cnz *= nlInv;
             const vx0 = vr00 * x0 + vr01 * y0 + vr02 * z0;
@@ -5103,7 +5102,7 @@ function _rcPrecomputeCaps(col, vr00, vr01, vr02, vr10, vr11, vr12, vr20, vr21, 
             let vdx = 0, vdy = 0, vdz = 1;
             if (persp0) {
                 const dvx = -vx0, dvy = -vy0, dvz = fl0 - vz0;
-                const vm = Math.hypot(dvx, dvy, dvz) || 1;
+                const vm = Math.sqrt(dvx * dvx + dvy * dvy + dvz * dvz) || 1;
                 vdx = dvx / vm; vdy = dvy / vm; vdz = dvz / vm;
             }
             const nlDot = which === 0 ? -stDots[sc * 6 + 2] : stDots[sc * 6 + 2];
@@ -5274,8 +5273,8 @@ function _rcFillAndCollectEdges(col, vr00, vr01, vr02, vr10, vr11, vr12, vr20, v
             wmx += stW[ob]; wmy += stW[ob + 1]; wmz += stW[ob + 2];
             nmx += stN[ob]; nmy += stN[ob + 1]; nmz += stN[ob + 2];
         }
-        const wl = 1 / (Math.hypot(wmx, wmy, wmz) || 1);
-        const nl2 = 1 / (Math.hypot(nmx, nmy, nmz) || 1);
+        const wl = 1 / (Math.sqrt(wmx * wmx + wmy * wmy + wmz * wmz) || 1);
+        const nl2 = 1 / (Math.sqrt(nmx * nmx + nmy * nmy + nmz * nmz) || 1);
         wmx *= wl; wmy *= wl; wmz *= wl;
         nmx *= nl2; nmy *= nl2; nmz *= nl2;
         const nmOct = _octPack(nmx, nmy, nmz);
@@ -5309,7 +5308,7 @@ function _rcFillAndCollectEdges(col, vr00, vr01, vr02, vr10, vr11, vr12, vr20, v
                     cnx = (y0 - y1) * (z0 + z1) + (y1 - y2) * (z1 + z2) + (y2 - y3) * (z2 + z3) + (y3 - y0) * (z3 + z0);
                     cny = (z0 - z1) * (x0 + x1) + (z1 - z2) * (x1 + x2) + (z2 - z3) * (x2 + x3) + (z3 - z0) * (x3 + x0);
                     cnz = (x0 - x1) * (y0 + y1) + (x1 - x2) * (y1 + y2) + (x2 - x3) * (y2 + y3) + (x3 - x0) * (y3 + y0);
-                    const nlInv = 1 / (Math.hypot(cnx, cny, cnz) || 1);
+                    const nlInv = 1 / (Math.sqrt(cnx * cnx + cny * cny + cnz * cnz) || 1);
                     cnx *= nlInv; cny *= nlInv; cnz *= nlInv;
                     const vx0 = vr00 * x0 + vr01 * y0 + vr02 * z0;
                     const vy0 = vr10 * x0 + vr11 * y0 + vr12 * z0;
@@ -5320,7 +5319,7 @@ function _rcFillAndCollectEdges(col, vr00, vr01, vr02, vr10, vr11, vr12, vr20, v
                     let vdx = 0, vdy = 0, vdz = 1;
                     if (persp0) {
                         const dvx = -vx0, dvy = -vy0, dvz = fl0 - vz0;
-                        const vm = Math.hypot(dvx, dvy, dvz) || 1;
+                        const vm = Math.sqrt(dvx * dvx + dvy * dvy + dvz * dvz) || 1;
                         vdx = dvx / vm; vdy = dvy / vm; vdz = dvz / vm;
                     }
                     const nlDot = which === 0 ? -stDots[sc * 6 + 2] : stDots[sc * 6 + 2];
@@ -6126,7 +6125,7 @@ function _bmAssignFaceNormals(faces, M, hasM, nLenOf, pieceFrame, scale, VR, inv
                 const snx = v1y * v2z - v1z * v2y;
                 const sny = v1z * v2x - v1x * v2z;
                 const snz = v1x * v2y - v1y * v2x;
-                const snl = Math.hypot(snx, sny, snz) || 1;
+                const snl = Math.sqrt(snx * snx + sny * sny + snz * snz) || 1;
                 on[0] = snx / snl; on[1] = sny / snl; on[2] = snz / snl;
             } else {
                 const broad4 = f.surf < 2;
@@ -7383,8 +7382,8 @@ function stationMeshOf(prims, trace, rot, centre, rich, liveCentre) {
             wmx -= S2[o + 8]; wmy -= S2[o + 9]; wmz -= S2[o + 10];
             kSum += S2[o + 11];
         }
-        const nl = Math.hypot(nmx, nmy, nmz) || 1;
-        const wl = Math.hypot(wmx, wmy, wmz) || 1;
+        const nl = Math.sqrt(nmx * nmx + nmy * nmy + nmz * nmz) || 1;
+        const wl = Math.sqrt(wmx * wmx + wmy * wmy + wmz * wmz) || 1;
         pieceRoom(po + 8);
         const PP = scratch.pieces;
         PP[po] = nmx / nl; PP[po + 1] = nmy / nl; PP[po + 2] = nmz / nl;
@@ -8075,7 +8074,7 @@ function buildCentroidHull(cen) {
         if (d12 < valMin[12]) { valMin[12] = d12; idxMin[12] = i; } if (d12 > valMax[12]) { valMax[12] = d12; idxMax[12] = i; }
     }
     const dx = valMax[0] - valMin[0], dy = valMax[1] - valMin[1], dz = valMax[2] - valMin[2];
-    const diag = Math.hypot(dx, dy, dz);
+    const diag = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (!(diag > 1e-9)) return null;
     const eps = 1e-6 * diag;
 
@@ -8114,7 +8113,7 @@ function buildCentroidHull(cen) {
     if (i2 < 0 || !(bestLineD2 > eps * eps)) return null;
     const acx = cen[i2 * 3] - p0x, acy = cen[i2 * 3 + 1] - p0y, acz = cen[i2 * 3 + 2] - p0z;
     let nx = aby * acz - abz * acy, ny = abz * acx - abx * acz, nz = abx * acy - aby * acx;
-    const nLen = Math.hypot(nx, ny, nz);
+    const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
     if (!(nLen > 1e-12 * diag * diag)) return null;
     nx /= nLen; ny /= nLen; nz /= nLen;
     const pd = nx * p0x + ny * p0y + nz * p0z;
@@ -8143,7 +8142,7 @@ function buildCentroidHull(cen) {
         const ux = cen[b * 3] - ax, uy = cen[b * 3 + 1] - ay, uz = cen[b * 3 + 2] - az;
         const vx = cen[c * 3] - ax, vy = cen[c * 3 + 1] - ay, vz = cen[c * 3 + 2] - az;
         let fnx = uy * vz - uz * vy, fny = uz * vx - ux * vz, fnz = ux * vy - uy * vx;
-        const fl = Math.hypot(fnx, fny, fnz);
+        const fl = Math.sqrt(fnx * fnx + fny * fny + fnz * fnz);
         if (!(fl > 1e-18)) return null;
         fnx /= fl; fny /= fl; fnz /= fl;
         return { a, b, c, nx: fnx, ny: fny, nz: fnz, d: fnx * ax + fny * ay + fnz * az, dead: false, pts: null };

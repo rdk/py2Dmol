@@ -1903,81 +1903,182 @@ const CELL_KEY_SPAN = 131072;
 const cellKey = (bx, by, bz) => ((((bx + CELL_KEY_OFF) * CELL_KEY_SPAN)
     + (by + CELL_KEY_OFF)) * CELL_KEY_SPAN) + (bz + CELL_KEY_OFF);
 
-function assignSecondaryOpen(coords, n, positionTypes, opts) {
-    // WHERE THE ASSIGNMENT'S TIME GOES, when someone asks. Off unless
-    // window.__ssTrace is set, like the sequence panel's build trace: three
-    // clock reads an assignment is nothing, but an accumulator nobody reads is
-    // still a thing to explain. It is what found the string cell keys - the
-    // hydrogen-bond pass was 2.0-2.6 ms of a 2.3-3.0 ms assignment, and
-    // everything else in it was rounding.
-    let __tp = 0;
-    const __trace = (typeof window !== 'undefined') && window.__ssTrace;
-    if (__trace) __tp = performance.now();
-    const __mk = (k) => { if (!__trace) return;
-        const M = (window.__ssPhase = window.__ssPhase || {});
-        M[k] = (M[k] || 0) + (performance.now() - __tp); __tp = performance.now(); };
-    const cutoff = (opts && opts.hbCutoff !== undefined) ? opts.hbCutoff : HB_ENERGY_CUTOFF;
-    // Positions that may NOT bond to each other, one id per index. Overlay
-    // mode merges every frame of a trajectory into one coordinate array, so
-    // without this the assignment goes looking for hydrogen bonds between
-    // superimposed COPIES of the molecule - which are a couple of Angstroms
-    // apart and bond enthusiastically - and the secondary structure changed
-    // as soon as the overlay was switched on.
-    const groups = (opts && opts.groups) || null;
-    // ...and may not be each other's chain NEIGHBOURS either. Merged frames
-    // sit next to each other in the array, so the last residue of one and
-    // the first of the next are adjacent indices: without this the amide
-    // hydrogen and the phi/psi of the residues at every seam are built from
-    // a neighbour in a different copy of the molecule.
-    // ...and may not be each other's chain NEIGHBOURS either, which is a
-    // SEPARATE question from bonding. Two chains packed against each other
-    // SHOULD pair into a sheet - an inter-chain hydrogen bond is a real
-    // one - but they are not one polymer, and their termini are only
-    // adjacent in the array. When a C-terminus happened to land 3-4 A from
-    // the next chain's N-terminus (a packing distance, and exactly the
-    // window a peptide bond occupies), the backbone predictor invented a
-    // peptide bond across the break and the junction grew a strand.
-    //
-    // `links` is the file's own connectivity, one id per residue; `groups`
-    // is the overlay's frames, which are neither linked NOR bondable.
-    const links = (opts && opts.links) || groups || null;
-    const adj = (i, j) => !links
-        || (links[i] !== undefined && links[i] === links[j]);
-    const LADDER_EXTEND = (opts && opts.extendLadder !== undefined) ? opts.extendLadder : LADDER_EXTEND_DEFAULT;
-    const extendGate = (opts && opts.extendGate) || LADDER_EXTEND_GATE;
-    const mirrored = mirroredOf(opts && opts.names);
-    const sec = new Array(n).fill('C');
-    const ladders = [];
-    if (n < 5) return { sec, ladders };
-    const at = (i) => coords[i];
-    const isProtein = (i) => !positionTypes || positionTypes[i] === 'P';
-    // The backbone is predicted from a four-CA window, so a residue whose
-    // window would reach into another group gets none - which is exactly
-    // what happens to a residue at the end of a chain. Without this the
-    // last residue of each merged frame had a C and an O invented for it
-    // from the first residue of the NEXT frame, and went on to form bonds
-    // and a strand that do not exist.
-    const wantBb = links
-        ? (i) => isProtein(i) && adj(i, i - 1) && adj(i, i + 1) && adj(i, i + 2)
-        : isProtein;
-    const bb = predictBackbone(at, n, wantBb, undefined, mirrored);
-    const has = (i, k) => {
-        const o = i * 9 + k;
-        return bb[o] !== 0 || bb[o + 1] !== 0 || bb[o + 2] !== 0;
-    };
-    // amide hydrogens
-    const H = new Float64Array(n * 3);
-    const hasH = new Uint8Array(n);
-    for (let i = 1; i < n; i++) {
-        if (!isProtein(i) || !has(i, 6) || !has(i - 1, 0)) continue;
-        if (!adj(i, i - 1)) continue;
+let _ssCap = 0;
+let _ssBb = null;
+let _ssH = null;
+let _ssHasH = null;
+let _ssPhiH = null;
+let _ssPhiE = null;
+let _ssHelix = null;
+let _ssStrand = null;
+let _ssCellOf = null;
+let _ssCandStamp = null;
+let _ssCandList = null;
+let _ssHbHead = null;
+let _ssHbInHead = null;
+let _ssItems = null;
+let _ssGridCap = 0;
+let _ssCounts = null;
+let _ssFill = null;
+let _ssEdgeCap = 8192;
+let _ssHbTo = new Int32Array(8192);
+let _ssHbNext = new Int32Array(8192);
+let _ssHbInTo = new Int32Array(8192);
+let _ssHbInNext = new Int32Array(8192);
+
+function _ssEnsureN(n) {
+    if (n <= _ssCap) return;
+    const cap = Math.max(256, n);
+    _ssCap = cap;
+    _ssBb = new Float64Array(cap * 9);
+    _ssH = new Float64Array(cap * 3);
+    _ssHasH = new Uint8Array(cap);
+    _ssPhiH = new Int8Array(cap);
+    _ssPhiE = new Int8Array(cap);
+    _ssHelix = new Uint8Array(cap);
+    _ssStrand = new Uint8Array(cap);
+    _ssCellOf = new Int32Array(cap);
+    _ssCandStamp = new Int32Array(cap);
+    _ssCandList = new Int32Array(cap);
+    _ssHbHead = new Int32Array(cap);
+    _ssHbInHead = new Int32Array(cap);
+    _ssItems = new Int32Array(cap);
+}
+
+function _ssEnsureGrid(need) {
+    if (need <= _ssGridCap) return;
+    const cap = Math.max(1024, need);
+    _ssGridCap = cap;
+    _ssCounts = new Int32Array(cap);
+    _ssFill = new Int32Array(cap);
+}
+
+function _ssGrowEdges() {
+    const nc = _ssEdgeCap * 2;
+    const a = new Int32Array(nc); a.set(_ssHbTo); _ssHbTo = a;
+    const b = new Int32Array(nc); b.set(_ssHbNext); _ssHbNext = b;
+    const c = new Int32Array(nc); c.set(_ssHbInTo); _ssHbInTo = c;
+    const d = new Int32Array(nc); d.set(_ssHbInNext); _ssHbInNext = d;
+    _ssEdgeCap = nc;
+}
+
+function _ssHasBb(bb, i, k) {
+    const o = i * 9 + k;
+    return bb[o] !== 0 || bb[o + 1] !== 0 || bb[o + 2] !== 0;
+}
+
+function _ssDihedral(
+    p0x, p0y, p0z, p1x, p1y, p1z,
+    p2x, p2y, p2z, p3x, p3y, p3z
+) {
+    const b0x = p1x - p0x, b0y = p1y - p0y, b0z = p1z - p0z;
+    const b1x = p2x - p1x, b1y = p2y - p1y, b1z = p2z - p1z;
+    const b2x = p3x - p2x, b2y = p3y - p2y, b2z = p3z - p2z;
+    let n1x = b0y * b1z - b0z * b1y;
+    let n1y = b0z * b1x - b0x * b1z;
+    let n1z = b0x * b1y - b0y * b1x;
+    let n2x = b1y * b2z - b1z * b2y;
+    let n2y = b1z * b2x - b1x * b2z;
+    let n2z = b1x * b2y - b1y * b2x;
+    const l1 = Math.sqrt(n1x * n1x + n1y * n1y + n1z * n1z);
+    const l2 = Math.sqrt(n2x * n2x + n2y * n2y + n2z * n2z);
+    if (l1 < 1e-9 || l2 < 1e-9) return NaN;
+    n1x /= l1; n1y /= l1; n1z /= l1;
+    n2x /= l2; n2y /= l2; n2z /= l2;
+    const bl = Math.sqrt(b1x * b1x + b1y * b1y + b1z * b1z);
+    if (bl < 1e-9) return NaN;
+    const invBl = 1 / bl;
+    const ubz = b1z * invBl, uby = b1y * invBl, ubx = b1x * invBl;
+    const mx = n1y * ubz - n1z * uby;
+    const my = n1z * ubx - n1x * ubz;
+    const mz = n1x * uby - n1y * ubx;
+    return -Math.atan2(mx * n2x + my * n2y + mz * n2z, n1x * n2x + n1y * n2y + n1z * n2z) * 180 / Math.PI;
+}
+
+function _ssPredictBackbone(coords, n, positionTypes, links, loP, hiP, bb, mirrored) {
+    bb.fill(0, 0, n * 9);
+    const start = loP > 1 ? loP : 1;
+    const end = hiP < n - 3 ? hiP : n - 3;
+    for (let i = start; i <= end; i++) {
+        if (positionTypes && positionTypes[i] !== 'P') continue;
+        if (links) {
+            const lk = links[i];
+            if (lk === undefined || links[i - 1] !== lk || links[i + 1] !== lk || links[i + 2] !== lk) continue;
+        }
+        const p0 = coords[i - 1], p1 = coords[i], p2 = coords[i + 1], p3 = coords[i + 2];
+        const ex = p2.x - p1.x, ey = p2.y - p1.y, ez = p2.z - p1.z;
+        const ul = Math.sqrt(ex * ex + ey * ey + ez * ez);
+        if (ul < CO_BOND_MIN || ul > CO_BOND_MAX) continue;
+        const ux = ex / ul, uy = ey / ul, uz = ez / ul;
+        const bx0 = p0.x - p1.x, by0 = p0.y - p1.y, bz0 = p0.z - p1.z;
+        let wx = uy * bz0 - uz * by0;
+        let wy = uz * bx0 - ux * bz0;
+        let wz = ux * by0 - uy * bx0;
+        const wl = Math.sqrt(wx * wx + wy * wy + wz * wz);
+        if (wl < 1e-6) continue;
+        wx /= wl; wy /= wl; wz /= wl;
+        const vx = wy * uz - wz * uy;
+        const vy = wz * ux - wx * uz;
+        const vz = wx * uy - wy * ux;
+
+        const dx13 = p2.x - p0.x, dy13 = p2.y - p0.y, dz13 = p2.z - p0.z;
+        const r13 = Math.sqrt(dx13 * dx13 + dy13 * dy13 + dz13 * dz13);
+        const ax = -bx0, ay = -by0, az = -bz0;
+        const cx = p3.x - p2.x, cy = p3.y - p2.y, cz = p3.z - p2.z;
+        const nx = ay * ez - az * ey;
+        const ny = az * ex - ax * ez;
+        const nz = ax * ey - ay * ex;
+        const dx14 = p3.x - p0.x, dy14 = p3.y - p0.y, dz14 = p3.z - p0.z;
+        const m = (mirrored && mirrored(i)) ? -1 : 1;
+        const r14 = Math.sqrt(dx14 * dx14 + dy14 * dy14 + dz14 * dz14)
+            * chiralSign(nx, ny, nz, cx, cy, cz) * m;
+        let b13 = (r13 - 4.6) * (1 / 0.4) | 0;
+        b13 = b13 < 0 ? 0 : (b13 > PEP_NB13 - 1 ? PEP_NB13 - 1 : b13);
+        let b14 = (r14 + 11) * (1 / 0.9) | 0;
+        b14 = b14 < 0 ? 0 : (b14 > PEP_NB14 - 1 ? PEP_NB14 - 1 : b14);
+        const t = (b13 * PEP_NB14 + b14) * 6;
+        const cw = m * PEPTIDE_TABLE[t + 2];
+        const nw = m * PEPTIDE_TABLE[t + 5];
+        const ccx = p1.x + ux * PEPTIDE_TABLE[t] + vx * PEPTIDE_TABLE[t + 1] + wx * cw;
+        const ccy = p1.y + uy * PEPTIDE_TABLE[t] + vy * PEPTIDE_TABLE[t + 1] + wy * cw;
+        const ccz = p1.z + uz * PEPTIDE_TABLE[t] + vz * PEPTIDE_TABLE[t + 1] + wz * cw;
+        const nnx = p1.x + ux * PEPTIDE_TABLE[t + 3] + vx * PEPTIDE_TABLE[t + 4] + wx * nw;
+        const nny = p1.y + uy * PEPTIDE_TABLE[t + 3] + vy * PEPTIDE_TABLE[t + 4] + wy * nw;
+        const nnz = p1.z + uz * PEPTIDE_TABLE[t + 3] + vz * PEPTIDE_TABLE[t + 4] + wz * nw;
+        const a1x = p1.x - ccx, a1y = p1.y - ccy, a1z = p1.z - ccz;
+        const a2x = nnx - ccx, a2y = nny - ccy, a2z = nnz - ccz;
+        const l1 = len3(a1x, a1y, a1z), l2 = len3(a2x, a2y, a2z);
+        if (l1 < 1e-6 || l2 < 1e-6) continue;
+        let bx = a1x / l1 + a2x / l2, by = a1y / l1 + a2y / l2, bz = a1z / l1 + a2z / l2;
+        const bl = len3(bx, by, bz);
+        if (bl < 1e-6) continue;
+        bx /= bl; by /= bl; bz /= bl;
+        const o = i * 9;
+        bb[o] = ccx; bb[o + 1] = ccy; bb[o + 2] = ccz;
+        bb[o + 3] = ccx - bx * PEP_CO_LENGTH;
+        bb[o + 4] = ccy - by * PEP_CO_LENGTH;
+        bb[o + 5] = ccz - bz * PEP_CO_LENGTH;
+        const q = (i + 1) * 9;
+        bb[q + 6] = nnx; bb[q + 7] = nny; bb[q + 8] = nnz;
+    }
+}
+
+function _ssComputeHAndPhiPsi(coords, n, positionTypes, links, bb, mirrored, loP, hiP, H, hasH, phiH, phiE) {
+    hasH.fill(0, 0, n);
+    phiH.fill(0, 0, n);
+    phiE.fill(0, 0, n);
+    const startH = loP > 1 ? loP : 1;
+    for (let i = startH; i <= hiP; i++) {
+        if (positionTypes && positionTypes[i] !== 'P') continue;
+        if (!_ssHasBb(bb, i, 6) || !_ssHasBb(bb, i - 1, 0)) continue;
+        if (links && (links[i] === undefined || links[i] !== links[i - 1])) continue;
         const o = i * 9, pc = (i - 1) * 9;
-        let ax = bb[o + 6] - bb[pc], ay = bb[o + 7] - bb[pc + 1], az = bb[o + 8] - bb[pc + 2];
-        const p = at(i);
-        let cx = bb[o + 6] - p.x, cy = bb[o + 7] - p.y, cz = bb[o + 8] - p.z;
+        const ax = bb[o + 6] - bb[pc], ay = bb[o + 7] - bb[pc + 1], az = bb[o + 8] - bb[pc + 2];
+        const p = coords[i];
+        const cx = bb[o + 6] - p.x, cy = bb[o + 7] - p.y, cz = bb[o + 8] - p.z;
         const la = len3(ax, ay, az), lc = len3(cx, cy, cz);
         if (la < 1e-6 || lc < 1e-6) continue;
-        let hx = ax / la + cx / lc, hy = ay / la + cy / lc, hz = az / la + cz / lc;
+        const hx = ax / la + cx / lc, hy = ay / la + cy / lc, hz = az / la + cz / lc;
         const lh = len3(hx, hy, hz);
         if (lh < 1e-6) continue;
         const q = i * 3;
@@ -1986,270 +2087,226 @@ function assignSecondaryOpen(coords, n, positionTypes, opts) {
         H[q + 2] = bb[o + 8] + hz / lh * HB_NH_LENGTH;
         hasH[i] = 1;
     }
-    // --- phi/psi per residue, from the rebuilt backbone ---
-    // phi: C(i-1) N(i) CA(i) C(i);  psi: N(i) CA(i) C(i) N(i+1)
-    // 🔴 TWELVE SCALARS, NOT FOUR ARRAYS. Called twice a residue, it was handed
-    // four three-element arrays built at the call site - eight allocations per
-    // residue per frame, and the assignment runs on every frame of a trajectory.
-    // The three len3 calls inside went the same way: the profile put 13.7% of
-    // the assignment inside len3 itself, which is the calling rather than the
-    // arithmetic.
-    const dihedral = (p0x, p0y, p0z, p1x, p1y, p1z,
-        p2x, p2y, p2z, p3x, p3y, p3z) => {
-        const b0x = p1x - p0x, b0y = p1y - p0y, b0z = p1z - p0z;
-        const b1x = p2x - p1x, b1y = p2y - p1y, b1z = p2z - p1z;
-        const b2x = p3x - p2x, b2y = p3y - p2y, b2z = p3z - p2z;
-        let n1x = b0y * b1z - b0z * b1y;
-        let n1y = b0z * b1x - b0x * b1z;
-        let n1z = b0x * b1y - b0y * b1x;
-        let n2x = b1y * b2z - b1z * b2y;
-        let n2y = b1z * b2x - b1x * b2z;
-        let n2z = b1x * b2y - b1y * b2x;
-        const l1 = Math.sqrt(n1x * n1x + n1y * n1y + n1z * n1z);
-        const l2 = Math.sqrt(n2x * n2x + n2y * n2y + n2z * n2z);
-        if (l1 < 1e-9 || l2 < 1e-9) return null;
-        n1x /= l1; n1y /= l1; n1z /= l1;
-        n2x /= l2; n2y /= l2; n2z /= l2;
-        const bl = Math.sqrt(b1x * b1x + b1y * b1y + b1z * b1z);
-        if (bl < 1e-9) return null;
-        const mx = n1y * (b1z / bl) - n1z * (b1y / bl);
-        const my = n1z * (b1x / bl) - n1x * (b1z / bl);
-        const mz = n1x * (b1y / bl) - n1y * (b1x / bl);
-        // negated: with b0 taken as p1 - p0 the cross products come out
-        // left-handed, which flips the sign of every dihedral (and put every
-        // helix at phi +57 instead of -57, excluding the entire structure)
-        return -Math.atan2(mx * n2x + my * n2y + mz * n2z,
-            n1x * n2x + n1y * n2y + n1z * n2z) * 180 / Math.PI;
-    };
-    const delta = (a, target) => {
-        let d = Math.abs(a - target);
-        return d > 180 ? 360 - d : d;
-    };
-    // per residue: 1 = dihedrals support the class, -1 = they exclude it
-    const phiPsi = { H: new Int8Array(n), E: new Int8Array(n) };
-    for (let i = 1; i < n - 1; i++) {
-        if (!isProtein(i)) continue;
+    const hB = SS_PHI_PSI.H, eB = SS_PHI_PSI.E;
+    const endPhi = hiP < n - 2 ? hiP : n - 2;
+    for (let i = startH; i <= endPhi; i++) {
+        if (positionTypes && positionTypes[i] !== 'P') continue;
         const o = i * 9, prev = (i - 1) * 9, next = (i + 1) * 9;
-        if (!has(i - 1, 0) || !has(i, 6) || !has(i, 0) || !has(i + 1, 6)) continue;
-        if (!adj(i, i - 1) || !adj(i, i + 1)) continue;
-        const ca = at(i);
-        const phi = dihedral(
+        if (!_ssHasBb(bb, i - 1, 0) || !_ssHasBb(bb, i, 6) || !_ssHasBb(bb, i, 0) || !_ssHasBb(bb, i + 1, 6)) continue;
+        if (links) {
+            const lk = links[i];
+            if (lk === undefined || links[i - 1] !== lk || links[i + 1] !== lk) continue;
+        }
+        const ca = coords[i];
+        const phi = _ssDihedral(
             bb[prev], bb[prev + 1], bb[prev + 2],
             bb[o + 6], bb[o + 7], bb[o + 8],
             ca.x, ca.y, ca.z,
-            bb[o], bb[o + 1], bb[o + 2]);
-        const psi = dihedral(
+            bb[o], bb[o + 1], bb[o + 2]
+        );
+        const psi = _ssDihedral(
             bb[o + 6], bb[o + 7], bb[o + 8],
             ca.x, ca.y, ca.z,
             bb[o], bb[o + 1], bb[o + 2],
-            bb[next + 6], bb[next + 7], bb[next + 8]);
-        if (phi === null || psi === null) continue;
-        // A D residue's dihedrals are genuinely the negatives of its L
-        // mirror image - that is real geometry, not a prediction artefact,
-        // so it survives the fix above. The targets are L, so reflect the
-        // measurement into them; without this the gate does not merely fail
-        // to support helix, it actively EXCLUDES it, and the H-bond
-        // evidence never gets considered.
+            bb[next + 6], bb[next + 7], bb[next + 8]
+        );
+        if (Number.isNaN(phi) || Number.isNaN(psi)) continue;
         const ms = (mirrored && mirrored(i)) ? -1 : 1;
-        // ...and the two classes without the array literal that was built per
-        // residue to iterate over two names.
-        const mpsi = ms * psi; const mphi = ms * phi;
-        for (let ci = 0; ci < 2; ci += 1) {
-            const cls = ci === 0 ? 'H' : 'E';
-            const b = SS_PHI_PSI[cls];
-            const dpsi = delta(mpsi, b.psi), dphi = delta(mphi, b.phi);
-            if (dpsi > b.psiOut || dphi > b.phiOut) phiPsi[cls][i] = -1;
-            else if (dpsi < b.psiIn && dphi < b.phiIn) phiPsi[cls][i] = 1;
-        }
+        const mpsi = ms * psi, mphi = ms * phi;
+        let dpsi = Math.abs(mpsi - hB.psi); if (dpsi > 180) dpsi = 360 - dpsi;
+        let dphi = Math.abs(mphi - hB.phi); if (dphi > 180) dphi = 360 - dphi;
+        if (dpsi > hB.psiOut || dphi > hB.phiOut) phiH[i] = -1;
+        else if (dpsi < hB.psiIn && dphi < hB.phiIn) phiH[i] = 1;
+        dpsi = Math.abs(mpsi - eB.psi); if (dpsi > 180) dpsi = 360 - dpsi;
+        dphi = Math.abs(mphi - eB.phi); if (dphi > 180) dphi = 360 - dphi;
+        if (dpsi > eB.psiOut || dphi > eB.phiOut) phiE[i] = -1;
+        else if (dpsi < eB.psiIn && dphi < eB.phiIn) phiE[i] = 1;
     }
+}
 
-    // hbond.get(i) = donors j whose N-H is bonded to the C=O of i
-    const hb = new Set();
-    const key = (i, j) => i * n + j;
-    {   // 🔴 A FLAT GRID, COUNTED AND FILLED, NOT A MAP OF ARRAYS. This pass is
-        // NINE TENTHS of the assignment - 175.7 ms of 193.5 over the 151 chains
-        // of tests/out/ss_truth.json - and the assignment runs on every frame of
-        // every trajectory, so what it spends is what a step spends.
-        //
-        // The old grid was `Map<cellKey, number[]>`: an array allocated per
-        // occupied cell, a hash lookup per insert, and 27 more per donor, with
-        // an iterator allocated for every cell walked. None of that is the
-        // arithmetic the pass is about. This counts the residues per cell,
-        // prefix-sums the counts into offsets, and fills one Int32Array - so a
-        // neighbourhood is 27 contiguous slices reached by index, with no
-        // allocation inside either loop.
-        //
-        // The candidate ORDER changes, and cannot matter: the result is a SET
-        // of pairs, and `bonded` is a lookup into it. Proved by digesting the
-        // assignment of all 151 chains before and after - identical.
-        let mnx = Infinity; let mny = Infinity; let mnz = Infinity;
-        let mxx = -Infinity; let mxy = -Infinity; let mxz = -Infinity;
-        let nProt = 0;
-        for (let i = 0; i < n; i++) {
-            if (!isProtein(i)) continue;
-            const p = at(i);
-            if (p.x < mnx) mnx = p.x; if (p.x > mxx) mxx = p.x;
-            if (p.y < mny) mny = p.y; if (p.y > mxy) mxy = p.y;
-            if (p.z < mnz) mnz = p.z; if (p.z > mxz) mxz = p.z;
-            nProt += 1;
-        }
-        //
-        // 🔴 AND HALVING THE CELL TO WIDEN THE RING DOES NOT PAY, MEASURED. The
-        // reach to cover is HB_SEARCH, and a ring of R cells of side
-        // HB_SEARCH/R covers it whatever R is - but not in the same volume. At
-        // R = 1 the neighbourhood is 27 cells of 9 A, 19,683 A^3, against the
-        // 2,572 A^3 of the sphere that can actually hold a partner: seven and a
-        // half times more candidates than there are places for one. R = 2 is
-        // 125 cells of 4.5 A, 11,390 A^3, and 1.7x fewer pairs to reject.
-        //
-        // It is CORRECT - the assignment of all 151 chains digests identically -
-        // and it is not faster. Eight times the cells is eight times the
-        // counting array to allocate and prefix-sum, and twenty-five row slices
-        // to reach instead of nine, and at protein sizes that is the whole
-        // saving. On _traj_1tim.pdb, 494 residues, the assignment's own clock
-        // over 59 steps: 0.7 / 0.7 ms against 0.8 / 0.8, the wrong way round.
-        // The candidate count was never the binding cost at this scale.
-        if (nProt) {
-            const inv = 1 / HB_SEARCH;
-            const nx = Math.max(1, Math.floor((mxx - mnx) * inv) + 1);
-            const ny = Math.max(1, Math.floor((mxy - mny) * inv) + 1);
-            const nz = Math.max(1, Math.floor((mxz - mnz) * inv) + 1);
-            const nCell = nx * ny * nz;
-            const cellOf = new Int32Array(n).fill(-1);
-            const counts = new Int32Array(nCell + 1);
-            for (let i = 0; i < n; i++) {
-                if (!isProtein(i)) continue;
-                const p = at(i);
-                const ix = Math.min(nx - 1, (p.x - mnx) * inv | 0);
-                const iy = Math.min(ny - 1, (p.y - mny) * inv | 0);
-                const iz = Math.min(nz - 1, (p.z - mnz) * inv | 0);
-                const c = ix + nx * (iy + ny * iz);
-                cellOf[i] = c;
-                counts[c + 1] += 1;
-            }
-            for (let c = 0; c < nCell; c++) counts[c + 1] += counts[c];
-            const fill = counts.slice(0, nCell);
-            const items = new Int32Array(nProt);
-            for (let i = 0; i < n; i++) {
-                const c = cellOf[i];
-                if (c >= 0) { items[fill[c]] = i; fill[c] += 1; }
-            }
-            for (let i = 0; i < n; i++) {          // i donates C=O
-                if (cellOf[i] < 0 || !has(i, 0) || !has(i, 3)) continue;
-                const p = at(i);
-                const bx = Math.min(nx - 1, (p.x - mnx) * inv | 0);
-                const by = Math.min(ny - 1, (p.y - mny) * inv | 0);
-                const bz = Math.min(nz - 1, (p.z - mnz) * inv | 0);
-                const o = i * 9;
-                const ocx = bb[o], ocy = bb[o + 1], ocz = bb[o + 2];
-                const oox = bb[o + 3], ooy = bb[o + 4], ooz = bb[o + 5];
-                const z0 = bz > 0 ? bz - 1 : 0;
-                const z1 = bz + 1 < nz ? bz + 1 : nz - 1;
-                const y0 = by > 0 ? by - 1 : 0;
-                const y1 = by + 1 < ny ? by + 1 : ny - 1;
-                const x0 = bx > 0 ? bx - 1 : 0;
-                const x1 = bx + 1 < nx ? bx + 1 : nx - 1;
-                for (let cz = z0; cz <= z1; cz++) {
-                    for (let cy = y0; cy <= y1; cy++) {
-                        const rowBase = nx * (cy + ny * cz);
-                        // ...one slice per ROW of cells, not per cell: the x
-                        // neighbours are contiguous in the fill order, so the
-                        // three of them are one run.
-                        const from = counts[rowBase + x0];
-                        const to = counts[rowBase + x1 + 1];
-                        for (let q = from; q < to; q++) {
-                            const j = items[q];
-                            const d = i - j;
-                            if (d < 3 && d > -3) continue;
-                            if (groups && groups[i] !== groups[j]) continue;
-                            // ...`has(j, 6)` and the amide test, inlined: hasH[j]
-                            // already implies has(j, 6) and a valid amide H.
-                            if (!hasH[j]) continue;
-                            const jo = j * 9;
-                            const hq = j * 3;
-                            // 🔴 THE FIRST TEST REJECTS ALMOST EVERY CANDIDATE,
-                            // SO IT MUST NOT TAKE A SQUARE ROOT. The overwhelming
-                            // majority of pairs reaching here fail this line, and
-                            // each of them was paying a Math.sqrt to find out. The
-                            // squared comparison is the same test (both sides are
-                            // non-negative) and the root is taken only for the
-                            // pairs that survive, which need the distance itself.
-                            const jnx = bb[jo + 6], jny = bb[jo + 7], jnz = bb[jo + 8];
-                            const ox = oox - jnx;
-                            const oy = ooy - jny;
-                            const oz = ooz - jnz;
-                            const dON2 = ox * ox + oy * oy + oz * oz;
-                            if (dON2 > 30.25) continue;      // 5.5 * 5.5
-                            const dON = Math.sqrt(dON2);
-                            const hjx = H[hq], hjy = H[hq + 1], hjz = H[hq + 2];
-                            const dCH = len3(ocx - hjx, ocy - hjy, ocz - hjz);
-                            const dOH = len3(oox - hjx, ooy - hjy, ooz - hjz);
-                            const dCN = len3(ocx - jnx, ocy - jny, ocz - jnz);
-                            if (dON < 0.5 || dCH < 0.5 || dOH < 0.5 || dCN < 0.5) continue;
-                            const e = HB_COUPLING * (1 / dON + 1 / dCH - 1 / dOH - 1 / dCN);
-                            if (e < cutoff) {
-                                hb.add(key(i, j));
-                                // ...and how far apart the ALPHAS of an accepted
-                                // bond are, which is the number HB_SEARCH has to
-                                // cover. Off unless asked for.
-                                if (typeof window !== 'undefined' && window.__hbSpan) {
-                                    const pj = at(j);
-                                    const dd = len3(p.x - pj.x, p.y - pj.y, p.z - pj.z);
-                                    if (dd > window.__hbSpan.max) window.__hbSpan.max = dd;
-                                }
-                            }
+function _ssFindHBonds(
+    coords, n, positionTypes, groups, bb, H, hasH, cutoff,
+    loP, hiP, mnx, mny, mnz, mxx, mxy, mxz, nProt
+) {
+    _ssHbHead.fill(-1, 0, n);
+    _ssHbInHead.fill(-1, 0, n);
+    let edgeCount = 0;
+    const inv = 1 / HB_SEARCH;
+    const nx = Math.max(1, Math.floor((mxx - mnx) * inv) + 1);
+    const ny = Math.max(1, Math.floor((mxy - mny) * inv) + 1);
+    const nz = Math.max(1, Math.floor((mxz - mnz) * inv) + 1);
+    const nCell = nx * ny * nz;
+    _ssEnsureGrid(nCell + 1);
+    const cellOf = _ssCellOf;
+    cellOf.fill(-1, 0, n);
+    const counts = _ssCounts;
+    counts.fill(0, 0, nCell + 1);
+    for (let i = loP; i <= hiP; i++) {
+        if (positionTypes && positionTypes[i] !== 'P') continue;
+        const p = coords[i];
+        const ix = Math.min(nx - 1, (p.x - mnx) * inv | 0);
+        const iy = Math.min(ny - 1, (p.y - mny) * inv | 0);
+        const iz = Math.min(nz - 1, (p.z - mnz) * inv | 0);
+        const c = ix + nx * (iy + ny * iz);
+        cellOf[i] = c;
+        counts[c + 1] += 1;
+    }
+    for (let c = 0; c < nCell; c++) counts[c + 1] += counts[c];
+    const fill = _ssFill;
+    fill.set(counts.subarray(0, nCell));
+    const items = _ssItems;
+    for (let i = loP; i <= hiP; i++) {
+        const c = cellOf[i];
+        if (c >= 0) { items[fill[c]] = i; fill[c] += 1; }
+    }
+    const spanHb = (typeof window !== 'undefined') ? window.__hbSpan : null;
+    for (let i = loP; i <= hiP; i++) {
+        if (cellOf[i] < 0 || !_ssHasBb(bb, i, 0) || !_ssHasBb(bb, i, 3)) continue;
+        const p = coords[i];
+        const bx = Math.min(nx - 1, (p.x - mnx) * inv | 0);
+        const by = Math.min(ny - 1, (p.y - mny) * inv | 0);
+        const bz = Math.min(nz - 1, (p.z - mnz) * inv | 0);
+        const o = i * 9;
+        const ocx = bb[o], ocy = bb[o + 1], ocz = bb[o + 2];
+        const oox = bb[o + 3], ooy = bb[o + 4], ooz = bb[o + 5];
+        const z0 = bz > 0 ? bz - 1 : 0;
+        const z1 = bz + 1 < nz ? bz + 1 : nz - 1;
+        const y0 = by > 0 ? by - 1 : 0;
+        const y1 = by + 1 < ny ? by + 1 : ny - 1;
+        const x0 = bx > 0 ? bx - 1 : 0;
+        const x1 = bx + 1 < nx ? bx + 1 : nx - 1;
+        for (let cz = z0; cz <= z1; cz++) {
+            for (let cy = y0; cy <= y1; cy++) {
+                const rowBase = nx * (cy + ny * cz);
+                const from = counts[rowBase + x0];
+                const to = counts[rowBase + x1 + 1];
+                for (let q = from; q < to; q++) {
+                    const j = items[q];
+                    const d = i - j;
+                    if (d < 3 && d > -3) continue;
+                    if (groups && groups[i] !== groups[j]) continue;
+                    if (!hasH[j]) continue;
+                    const jo = j * 9;
+                    const hq = j * 3;
+                    const jnx = bb[jo + 6], jny = bb[jo + 7], jnz = bb[jo + 8];
+                    const ox = oox - jnx, oy = ooy - jny, oz = ooz - jnz;
+                    const dON2 = ox * ox + oy * oy + oz * oz;
+                    if (dON2 > 30.25) continue;
+                    const dON = Math.sqrt(dON2);
+                    const hjx = H[hq], hjy = H[hq + 1], hjz = H[hq + 2];
+                    const dCH = len3(ocx - hjx, ocy - hjy, ocz - hjz);
+                    const dOH = len3(oox - hjx, ooy - hjy, ooz - hjz);
+                    const dCN = len3(ocx - jnx, ocy - jny, ocz - jnz);
+                    if (dON < 0.5 || dCH < 0.5 || dOH < 0.5 || dCN < 0.5) continue;
+                    const e = HB_COUPLING * (1 / dON + 1 / dCH - 1 / dOH - 1 / dCN);
+                    if (e < cutoff) {
+                        if (edgeCount >= _ssEdgeCap) _ssGrowEdges();
+                        const eid = edgeCount++;
+                        _ssHbTo[eid] = j;
+                        _ssHbNext[eid] = _ssHbHead[i];
+                        _ssHbHead[i] = eid;
+                        _ssHbInTo[eid] = i;
+                        _ssHbInNext[eid] = _ssHbInHead[j];
+                        _ssHbInHead[j] = eid;
+                        if (spanHb) {
+                            const pj = coords[j];
+                            const dd = len3(p.x - pj.x, p.y - pj.y, p.z - pj.z);
+                            if (dd > spanHb.max) spanHb.max = dd;
                         }
                     }
                 }
             }
         }
     }
-    __mk('hbonds');
-    const bonded = (i, j) => (i >= 0 && j >= 0 && i < n && j < n && hb.has(key(i, j)));
-    // helices: two consecutive n-turns. 4 wins, then 3 and 5 fill in.
-    const helix = new Uint8Array(n);
-    const mark = (i, len) => {
-        for (let k = i; k < i + len && k < n; k++) helix[k] = 1;
-    };
-    for (const turn of [4, 3, 5]) {
-        for (let i = 1; i + turn < n; i++) {
-            if (!bonded(i - 1, i - 1 + turn) || !bonded(i, i + turn)) continue;
-            if (phiPsi.H[i] === -1) continue;    // dihedrals exclude helix
+    return edgeCount;
+}
+
+function _ssBonded(i, j, n) {
+    if (i < 0 || j < 0 || i >= n || j >= n) return false;
+    for (let e = _ssHbHead[i]; e >= 0; e = _ssHbNext[e]) {
+        if (_ssHbTo[e] === j) return true;
+    }
+    return false;
+}
+
+function _ssAssignHelices(n, loP, hiP, phiH, helix) {
+    helix.fill(0, 0, n);
+    const startI = loP > 1 ? loP : 1;
+    for (let ti = 0; ti < 3; ti++) {
+        const turn = ti === 0 ? 4 : (ti === 1 ? 3 : 5);
+        const endI = hiP < n - 1 - turn ? hiP : n - 1 - turn;
+        for (let i = startI; i <= endI; i++) {
+            if (_ssHbHead[i - 1] < 0 || _ssHbHead[i] < 0) continue;
+            if (!_ssBonded(i - 1, i - 1 + turn, n) || !_ssBonded(i, i + turn, n)) continue;
+            if (phiH[i] === -1) continue;
             if (turn !== 4) {
-                // alpha wins: skip a 3-10 or pi turn that overlaps one
                 let clash = false;
-                for (let k = i; k < i + turn && k < n; k++) if (helix[k] === 1) { clash = true; break; }
+                const lim = i + turn < n ? i + turn : n;
+                for (let k = i; k < lim; k++) {
+                    if (helix[k] === 1) { clash = true; break; }
+                }
                 if (clash) continue;
             }
-            mark(i, turn);
+            const lim = i + turn < n ? i + turn : n;
+            for (let k = i; k < lim; k++) helix[k] = 1;
         }
     }
-    // bridges. Every bridge condition names a hydrogen bond between i+-1
-    // and j+-1, so the candidates for i are the partners of its own
-    // neighbourhood - which keeps this O(n x bonds) instead of O(n^2).
-    const nbr = new Map();
-    const addNbr = (a, b) => {
-        let arr = nbr.get(a);
-        if (!arr) { arr = []; nbr.set(a, arr); }
-        arr.push(b);
-    };
-    for (const k of hb) {
-        const i = Math.floor(k / n), j = k % n;
-        addNbr(i, j); addNbr(j, i);
+}
+
+function _ssExtendLadder(
+    coords, n, positionTypes, helix, strand, phiE, seen, ladders,
+    extendGate, maxSteps, i0, j0, di, dj
+) {
+    let a = i0 + di, b = j0 + dj;
+    for (let step = 0; step < maxSteps; step++) {
+        if (a < 0 || a >= n || b < 0 || b >= n) return;
+        if (positionTypes && (positionTypes[a] !== 'P' || positionTypes[b] !== 'P')) return;
+        if (helix[a] || helix[b]) return;
+        if (Math.abs(a - b) < 3) return;
+        const pa = coords[a], pb = coords[b];
+        const d = len3(pa.x - pb.x, pa.y - pb.y, pa.z - pb.z);
+        if (d < LADDER_CA_MIN || d > LADDER_CA_MAX) return;
+        if (extendGate === 'support') {
+            if (phiE[a] !== 1 || phiE[b] !== 1) return;
+        } else if (phiE[a] === -1 || phiE[b] === -1) {
+            return;
+        }
+        if (!strand[a] || !strand[b]) {
+            strand[a] = 1; strand[b] = 1;
+            const loK = a < b ? a : b, hiK = a < b ? b : a;
+            const k = loK * n + hiK;
+            if (!seen.has(k)) { seen.add(k); ladders.push([a, b]); }
+        }
+        a += di; b += dj;
     }
-    __mk('helix');
-    const strand = new Uint8Array(n);
+}
+
+function _ssFindBridgesAndExtend(coords, n, positionTypes, phiE, helix, strand, ladders, extendSteps, extendGate, loP, hiP) {
+    strand.fill(0, 0, n);
     const seen = new Set();
-    const candStamp = new Int32Array(n);
-    const candList = new Int32Array(n);
-    for (let i = 1; i < n - 1; i++) {
-        if (!isProtein(i)) continue;
+    const candStamp = _ssCandStamp;
+    candStamp.fill(0, 0, n);
+    const candList = _ssCandList;
+    const startB = loP > 1 ? loP : 1;
+    const endB = hiP < n - 2 ? hiP : n - 2;
+    for (let i = startB; i <= endB; i++) {
+        if (positionTypes && positionTypes[i] !== 'P') continue;
         let candLen = 0;
         for (let d = -1; d <= 1; d++) {
-            const arr = nbr.get(i + d);
-            if (!arr) continue;
-            for (let a = 0; a < arr.length; a++) {
-                const j = arr[a];
+            const u = i + d;
+            if (u < 0 || u >= n) continue;
+            for (let ed = _ssHbHead[u]; ed >= 0; ed = _ssHbNext[ed]) {
+                const j = _ssHbTo[ed];
+                for (let e = -1; e <= 1; e++) {
+                    const je = j + e;
+                    if (je > i + 2 && je < n - 1 && candStamp[je] !== i) {
+                        candStamp[je] = i;
+                        candList[candLen++] = je;
+                    }
+                }
+            }
+            for (let ed = _ssHbInHead[u]; ed >= 0; ed = _ssHbInNext[ed]) {
+                const j = _ssHbInTo[ed];
                 for (let e = -1; e <= 1; e++) {
                     const je = j + e;
                     if (je > i + 2 && je < n - 1 && candStamp[je] !== i) {
@@ -2261,67 +2318,103 @@ function assignSecondaryOpen(coords, n, positionTypes, opts) {
         }
         for (let c = 0; c < candLen; c++) {
             const j = candList[c];
-            if (!isProtein(j)) continue;
-            const parallel = (bonded(i - 1, j) && bonded(j, i + 1))
-                || (bonded(j - 1, i) && bonded(i, j + 1));
-            const anti = (bonded(i, j) && bonded(j, i))
-                || (bonded(i - 1, j + 1) && bonded(j - 1, i + 1));
+            if (positionTypes && positionTypes[j] !== 'P') continue;
+            const parallel = (_ssBonded(i - 1, j, n) && _ssBonded(j, i + 1, n))
+                || (_ssBonded(j - 1, i, n) && _ssBonded(i, j + 1, n));
+            const anti = (_ssBonded(i, j, n) && _ssBonded(j, i, n))
+                || (_ssBonded(i - 1, j + 1, n) && _ssBonded(j - 1, i + 1, n));
             if (!parallel && !anti) continue;
-            if (phiPsi.E[i] === -1 || phiPsi.E[j] === -1) continue;
+            if (phiE[i] === -1 || phiE[j] === -1) continue;
             strand[i] = 1; strand[j] = 1;
-            const k = key(i, j);
+            const k = i * n + j;
             if (!seen.has(k)) { seen.add(k); ladders.push([i, j]); }
         }
     }
-    __mk('sheet');
-    // LADDER EXTENSION. A bridge needs two hydrogen bonds and this backbone
-    // is predicted, so a rung whose bonds land just the wrong side of the
-    // cutoff breaks the ladder there - and a strand can survive as a single
-    // residue while DSSP calls four (1TIM chain B's eighth barrel strand
-    // did exactly that). Walk each ladder outward while the next rung is
-    // still a plausible one: the two residues at ladder spacing, neither
-    // already helical, and the strands running on rather than turning.
-    const extendLadder = (i, j, di, dj) => {
-        let a = i + di, b = j + dj;
-        for (let step = 0; step < LADDER_EXTEND; step++) {
-            if (a < 0 || a >= n || b < 0 || b >= n) return;
-            if (!isProtein(a) || !isProtein(b)) return;
-            if (helix[a] || helix[b]) return;
-            if (Math.abs(a - b) < 3) return;
-            const pa = at(a), pb = at(b);
-            const d = len3(pa.x - pb.x, pa.y - pb.y, pa.z - pb.z);
-            if (d < LADDER_CA_MIN || d > LADDER_CA_MAX) return;
-            // both ends must have STRAND DIHEDRALS. Distance alone walks the
-            // ladder straight into the flanking loops (recall 87 -> 98% but
-            // strand precision 96 -> 69%, because a loop residue sits a rung
-            // away from a strand all the time). This is PyMOL's test for the
-            // same situation - it admits an open ladder only where the phi/
-            // psi geometry supports the assignment.
-            if (extendGate === 'support') {
-                if (phiPsi.E[a] !== 1 || phiPsi.E[b] !== 1) return;
-            } else if (phiPsi.E[a] === -1 || phiPsi.E[b] === -1) {
-                return;
-            }
-            if (!strand[a] || !strand[b]) {
-                strand[a] = 1; strand[b] = 1;
-                const k = key(Math.min(a, b), Math.max(a, b));
-                if (!seen.has(k)) { seen.add(k); ladders.push([a, b]); }
-            }
-            a += di; b += dj;
-        }
-    };
-    if (LADDER_EXTEND > 0) {
-        for (const [i, j] of ladders.slice()) {
-            // parallel ladders run the same way, antiparallel the other;
-            // try both and let the distance test decide
-            extendLadder(i, j, 1, 1);
-            extendLadder(i, j, -1, -1);
-            extendLadder(i, j, 1, -1);
-            extendLadder(i, j, -1, 1);
+    if (extendSteps > 0) {
+        const nInit = ladders.length;
+        for (let li = 0; li < nInit; li++) {
+            const pair = ladders[li];
+            const i = pair[0], j = pair[1];
+            _ssExtendLadder(coords, n, positionTypes, helix, strand, phiE, seen, ladders, extendGate, extendSteps, i, j, 1, 1);
+            _ssExtendLadder(coords, n, positionTypes, helix, strand, phiE, seen, ladders, extendGate, extendSteps, i, j, -1, -1);
+            _ssExtendLadder(coords, n, positionTypes, helix, strand, phiE, seen, ladders, extendGate, extendSteps, i, j, 1, -1);
+            _ssExtendLadder(coords, n, positionTypes, helix, strand, phiE, seen, ladders, extendGate, extendSteps, i, j, -1, 1);
         }
     }
-    for (let i = 0; i < n; i++) {
-        if (!isProtein(i)) continue;
+}
+
+function assignSecondaryOpen(coords, n, positionTypes, opts) {
+    let __tp = 0;
+    const __trace = (typeof window !== 'undefined') && window.__ssTrace;
+    if (__trace) __tp = performance.now();
+    const cutoff = (opts && opts.hbCutoff !== undefined) ? opts.hbCutoff : HB_ENERGY_CUTOFF;
+    const groups = (opts && opts.groups) || null;
+    const links = (opts && opts.links) || groups || null;
+    const LADDER_EXTEND = (opts && opts.extendLadder !== undefined) ? opts.extendLadder : LADDER_EXTEND_DEFAULT;
+    const extendGate = (opts && opts.extendGate) || LADDER_EXTEND_GATE;
+    const mirrored = mirroredOf(opts && opts.names);
+    const sec = new Array(n).fill('C');
+    const ladders = [];
+    if (n < 5) return { sec, ladders };
+
+    let mnx = Infinity, mny = Infinity, mnz = Infinity;
+    let mxx = -Infinity, mxy = -Infinity, mxz = -Infinity;
+    let nProt = 0;
+    let loP = n, hiP = -1;
+    if (!positionTypes) {
+        nProt = n;
+        loP = 0;
+        hiP = n - 1;
+        for (let i = 0; i < n; i++) {
+            const p = coords[i];
+            if (p.x < mnx) mnx = p.x; if (p.x > mxx) mxx = p.x;
+            if (p.y < mny) mny = p.y; if (p.y > mxy) mxy = p.y;
+            if (p.z < mnz) mnz = p.z; if (p.z > mxz) mxz = p.z;
+        }
+    } else {
+        for (let i = 0; i < n; i++) {
+            if (positionTypes[i] !== 'P') continue;
+            const p = coords[i];
+            if (p.x < mnx) mnx = p.x; if (p.x > mxx) mxx = p.x;
+            if (p.y < mny) mny = p.y; if (p.y > mxy) mxy = p.y;
+            if (p.z < mnz) mnz = p.z; if (p.z > mxz) mxz = p.z;
+            if (i < loP) loP = i;
+            hiP = i;
+            nProt += 1;
+        }
+    }
+    if (nProt === 0) return { sec, ladders };
+
+    _ssEnsureN(n);
+    const bb = _ssBb;
+    const H = _ssH;
+    const hasH = _ssHasH;
+    const phiH = _ssPhiH;
+    const phiE = _ssPhiE;
+    const helix = _ssHelix;
+    const strand = _ssStrand;
+
+    _ssPredictBackbone(coords, n, positionTypes, links, loP, hiP, bb, mirrored);
+    _ssComputeHAndPhiPsi(coords, n, positionTypes, links, bb, mirrored, loP, hiP, H, hasH, phiH, phiE);
+    _ssFindHBonds(coords, n, positionTypes, groups, bb, H, hasH, cutoff, loP, hiP, mnx, mny, mnz, mxx, mxy, mxz, nProt);
+    if (__trace) {
+        const M = (window.__ssPhase = window.__ssPhase || {});
+        M.hbonds = (M.hbonds || 0) + (performance.now() - __tp);
+        __tp = performance.now();
+    }
+    _ssAssignHelices(n, loP, hiP, phiH, helix);
+    if (__trace) {
+        const M = (window.__ssPhase = window.__ssPhase || {});
+        M.helix = (M.helix || 0) + (performance.now() - __tp);
+        __tp = performance.now();
+    }
+    _ssFindBridgesAndExtend(coords, n, positionTypes, phiE, helix, strand, ladders, LADDER_EXTEND, extendGate, loP, hiP);
+    if (__trace) {
+        const M = (window.__ssPhase = window.__ssPhase || {});
+        M.sheet = (M.sheet || 0) + (performance.now() - __tp);
+    }
+    for (let i = loP; i <= hiP; i++) {
+        if (positionTypes && positionTypes[i] !== 'P') continue;
         sec[i] = strand[i] ? 'E' : (helix[i] ? 'H' : 'C');
     }
     dropShortStrands(sec);
