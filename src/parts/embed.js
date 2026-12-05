@@ -936,6 +936,15 @@ function loadFrames(renderer, frames, name, orient) {
  */
 function framesFromText(text, opts) {
     const isCIF = /^\s*(#.*\n)*\s*data_/i.test(text.slice(0, 4096));
+    if (isCIF && typeof parseCIFFramesDirect === 'function') {
+        const wantBio = !opts || opts.biounit !== false;
+        // Fast direct CIF parse -> residues -> FrameData (handles no-biounit and 1-op identity assembly directly)
+        const direct = parseCIFFramesDirect(text, wantBio);
+        if (direct) {
+            if (!direct.length) throw new Error('py2Dmol: that mmCIF has no atom records');
+            return direct;
+        }
+    }
     const p = isCIF ? parseCIF(text) : parsePDB(text);
     if (!p.models || !p.models.length) {
         throw new Error(isCIF
