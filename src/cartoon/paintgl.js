@@ -4939,17 +4939,19 @@ function _rcEGrow() {
     const n2 = new Int32Array(_rc_eCap); n2.set(_rc_eNext.subarray(0, oldN)); _rc_eNext = n2;
     if (_rc_retain && _rc_eCap <= 262144) { _bmEF = f2; _bmECol = c2; _bmEIn = i2; _bmEHi = h2; _bmENext = n2; }
 }
+function _rcGhGrow(need) {
+    const n = _rc_ghN;
+    const nc = Math.max(_rc_ghCap * 2, n + (need || 64));
+    _rc_ghCap = nc;
+    const l2 = new Uint32Array(nc); l2.set(_rc_ghLo.subarray(0, n)); _rc_ghLo = l2;
+    const h2 = new Uint32Array(nc); h2.set(_rc_ghHi.subarray(0, n)); _rc_ghHi = h2;
+    const f2 = new Uint32Array(nc); f2.set(_rc_ghFi.subarray(0, n)); _rc_ghFi = f2;
+    const m2 = new Int32Array(nc); m2.set(_rc_ghMeta.subarray(0, n)); _rc_ghMeta = m2;
+    if (_rc_retain) { _bmGhLo = l2; _bmGhHi = h2; _bmGhFi = f2; _rcGhMeta = m2; }
+}
 function _rcPushGhost(lo, other, p, meta) {
     const n = _rc_ghN;
-    if (n >= _rc_ghCap) {
-        const nc = Math.max(_rc_ghCap * 2, n + 64);
-        _rc_ghCap = nc;
-        const l2 = new Uint32Array(nc); l2.set(_rc_ghLo.subarray(0, n)); _rc_ghLo = l2;
-        const h2 = new Uint32Array(nc); h2.set(_rc_ghHi.subarray(0, n)); _rc_ghHi = h2;
-        const f2 = new Uint32Array(nc); f2.set(_rc_ghFi.subarray(0, n)); _rc_ghFi = f2;
-        const m2 = new Int32Array(nc); m2.set(_rc_ghMeta.subarray(0, n)); _rc_ghMeta = m2;
-        if (_rc_retain) { _bmGhLo = l2; _bmGhHi = h2; _bmGhFi = f2; _rcGhMeta = m2; }
-    }
+    if (n >= _rc_ghCap) _rcGhGrow(64);
     _rc_ghLo[n] = lo;
     _rc_ghHi[n] = other;
     _rc_ghFi[n] = p;
@@ -4979,24 +4981,25 @@ function _rcPushEdge(lo, other, ax, ay, az, bx, by, bz, inx, iny, inz, addBits, 
     if (e < 0) {
         e = _rc_eN++;
         if (_rc_eN > _rc_eCap) _rcEGrow();
-        const f0 = e * _RC_E_F;
-        const eF = _rc_eF;
+        const f0 = e * _RC_E_F, i0 = e * _RC_E_I;
+        const eF = _rc_eF, eIn = _rc_eIn;
         eF[f0] = ax; eF[f0 + 1] = ay; eF[f0 + 2] = az;
         eF[f0 + 3] = bx; eF[f0 + 4] = by; eF[f0 + 5] = bz;
-        const i0 = e * _RC_E_I;
-        const eIn = _rc_eIn;
-        eIn[i0] = 0; eIn[i0 + 1] = 0; eIn[i0 + 2] = 0;
-        eIn[i0 + 3] = -1; eIn[i0 + 4] = 0;
+        eF[f0 + 6] = inx; eF[f0 + 7] = iny; eF[f0 + 8] = inz;
+        eIn[i0] = 1; eIn[i0 + 1] = 1; eIn[i0 + 2] = 1;
+        eIn[i0 + 3] = _rc_pPal >= 0 ? _rc_pPal : -1;
+        eIn[i0 + 4] = addBits | _RC_EB_COL | _RC_EB_N0;
         eIn[i0 + _RC_E_RES] = _rc_pRes;
+        _rc_eCol[e] = colW;
         _rc_eHi[e] = other; _rc_eNext[e] = -1;
         const tail = _rc_gTail[g];
         if (tail < 0) _rc_gHead[g] = e; else _rc_eNext[tail] = e;
         _rc_gTail[g] = e;
-    } else {
-        _rc_eIn[e * _RC_E_I + _RC_E_RES] = _rc_pRes;
+        return e;
     }
     const eb = e * _RC_E_I, ef = e * _RC_E_F;
     const eIn = _rc_eIn, eF = _rc_eF;
+    eIn[eb + _RC_E_RES] = _rc_pRes;
     let bits = eIn[eb + 4] | addBits;
     eIn[eb]++;
     if (eIn[eb + 3] < 0 && _rc_pPal >= 0) eIn[eb + 3] = _rc_pPal;
@@ -5012,6 +5015,71 @@ function _rcPushEdge(lo, other, ax, ay, az, bx, by, bz, inx, iny, inz, addBits, 
         eIn[eb + 2] = 1;
     } else if (nc === 1) {
         eF[ef + 9] = inx; eF[ef + 10] = iny; eF[ef + 11] = inz;
+        bits |= _RC_EB_N1;
+        eIn[eb + 2] = 2;
+    }
+    eIn[eb + 4] = bits;
+    return e;
+}
+function _rcPushEdgePair(lo, other, ax, ay, az, bx, by, bz, n0x, n0y, n0z, n1x, n1y, n1z, addBits, colW) {
+    const emKey = _rc_emKey, emVal = _rc_emVal, mask = _rc_emMask;
+    let slot = (Math.imul(lo, 2654435761) >>> 0) & mask;
+    let g = emVal[slot];
+    while (g >= 0 && emKey[slot] !== lo) {
+        slot = (slot + 1) & mask;
+        g = emVal[slot];
+    }
+    if (g < 0) {
+        g = _rc_gN++;
+        if (_rc_gN > _rc_gCap) _rcGGrow();
+        _rc_gHead[g] = -1; _rc_gTail[g] = -1;
+        emKey[slot] = lo; emVal[slot] = g;
+        if (_rc_gN * 2 >= _rc_emCap) _rcEmGrow();
+    }
+    const gHead = _rc_gHead, eHi = _rc_eHi, eNext = _rc_eNext;
+    let e = -1;
+    for (let x = gHead[g]; x >= 0; x = eNext[x]) {
+        if (eHi[x] === other) { e = x; break; }
+    }
+    if (e < 0) {
+        e = _rc_eN++;
+        if (_rc_eN > _rc_eCap) _rcEGrow();
+        const f0 = e * _RC_E_F, i0 = e * _RC_E_I;
+        const eF = _rc_eF, eIn = _rc_eIn;
+        eF[f0] = ax; eF[f0 + 1] = ay; eF[f0 + 2] = az;
+        eF[f0 + 3] = bx; eF[f0 + 4] = by; eF[f0 + 5] = bz;
+        eF[f0 + 6] = n0x; eF[f0 + 7] = n0y; eF[f0 + 8] = n0z;
+        eF[f0 + 9] = n1x; eF[f0 + 10] = n1y; eF[f0 + 11] = n1z;
+        eIn[i0] = 2; eIn[i0 + 1] = 2; eIn[i0 + 2] = 2;
+        eIn[i0 + 3] = _rc_pPal >= 0 ? _rc_pPal : -1;
+        eIn[i0 + 4] = addBits | _RC_EB_COL | _RC_EB_N0 | _RC_EB_N1;
+        eIn[i0 + _RC_E_RES] = _rc_pRes;
+        _rc_eCol[e] = colW;
+        _rc_eHi[e] = other; _rc_eNext[e] = -1;
+        const tail = _rc_gTail[g];
+        if (tail < 0) _rc_gHead[g] = e; else _rc_eNext[tail] = e;
+        _rc_gTail[g] = e;
+        return e;
+    }
+    const eb = e * _RC_E_I, ef = e * _RC_E_F;
+    const eIn = _rc_eIn, eF = _rc_eF;
+    eIn[eb + _RC_E_RES] = _rc_pRes;
+    let bits = eIn[eb + 4] | addBits;
+    eIn[eb] += 2;
+    if (eIn[eb + 3] < 0 && _rc_pPal >= 0) eIn[eb + 3] = _rc_pPal;
+    if (!(bits & _RC_EB_COL)) {
+        bits |= _RC_EB_COL;
+        _rc_eCol[e] = colW;
+    }
+    eIn[eb + 1] += 2;
+    const nc = eIn[eb + 2];
+    if (nc === 0) {
+        eF[ef + 6] = n0x; eF[ef + 7] = n0y; eF[ef + 8] = n0z;
+        eF[ef + 9] = n1x; eF[ef + 10] = n1y; eF[ef + 11] = n1z;
+        bits |= _RC_EB_N0 | _RC_EB_N1;
+        eIn[eb + 2] = 2;
+    } else if (nc === 1) {
+        eF[ef + 9] = n0x; eF[ef + 10] = n0y; eF[ef + 11] = n0z;
         bits |= _RC_EB_N1;
         eIn[eb + 2] = 2;
     }
@@ -5440,6 +5508,149 @@ function _rcFillAndCollectEdges(col, vr00, vr01, vr02, vr10, vr11, vr12, vr20, v
             const nOctA = stNOct[sA], nOctB = stNOct[sB], nnOctA = stNNOct[sA];
             const wpOctA = stWPOct[sA], wpOctB = stWPOct[sB], wnOctA = stWNOct[sA], wnOctB = stWNOct[sB];
             const tOctA = stTOct[sA], tOctB = stTOct[sB];
+            if (wantOutline && !fullOut && !stepQuad && isLE) {
+                const ax0 = stM[mA], ay0 = stM[mA + 1], az0 = stM[mA + 2];
+                const ax1 = stM[mA + 3], ay1 = stM[mA + 4], az1 = stM[mA + 5];
+                const ax2 = stM[mA + 6], ay2 = stM[mA + 7], az2 = stM[mA + 8];
+                const ax3 = stM[mA + 9], ay3 = stM[mA + 10], az3 = stM[mA + 11];
+                const bx0 = stM[mB], by0 = stM[mB + 1], bz0 = stM[mB + 2];
+                const bx1 = stM[mB + 3], by1 = stM[mB + 4], bz1 = stM[mB + 5];
+                const bx2 = stM[mB + 6], by2 = stM[mB + 7], bz2 = stM[mB + 8];
+                const bx3 = stM[mB + 9], by3 = stM[mB + 10], bz3 = stM[mB + 11];
+                const q2x = (ay0 - ay1) * (az0 + az1) + (ay1 - by1) * (az1 + bz1) + (by1 - by0) * (bz1 + bz0) + (by0 - ay0) * (bz0 + az0);
+                const q2y = (az0 - az1) * (ax0 + ax1) + (az1 - bz1) * (ax1 + bx1) + (bz1 - bz0) * (bx1 + bx0) + (bz0 - az0) * (bx0 + ax0);
+                const q2z = (ax0 - ax1) * (ay0 + ay1) + (ax1 - bx1) * (ay1 + by1) + (bx1 - bx0) * (by1 + by0) + (bx0 - ax0) * (by0 + ay0);
+                const q3x = (ay2 - ay3) * (az2 + az3) + (ay3 - by3) * (az3 + bz3) + (by3 - by2) * (bz3 + bz2) + (by2 - ay2) * (bz2 + az2);
+                const q3y = (az2 - az3) * (ax2 + ax3) + (az3 - bz3) * (ax3 + bx3) + (bz3 - bz2) * (bx3 + bx2) + (bz2 - az2) * (bx2 + ax2);
+                const q3z = (ax2 - ax3) * (ay2 + ay3) + (ax3 - bx3) * (ay3 + by3) + (bx3 - bx2) * (by3 + by2) + (bx2 - ax2) * (by2 + ay2);
+                const hA = sA * 4, hB = sB * 4;
+                const hA0 = stH[hA], hA1 = stH[hA + 1], hA2 = stH[hA + 2], hA3 = stH[hA + 3];
+                const hB0 = stH[hB], hB1 = stH[hB + 1], hB2 = stH[hB + 2], hB3 = stH[hB + 3];
+                if (q2x * q2x + q2y * q2y + q2z * q2z >= 1e-12 && q3x * q3x + q3y * q3y + q3z * q3z >= 1e-12
+                    && hA0 !== hA2 && hA2 !== hB2 && hB2 !== hB0 && hB0 !== hA0 && hA0 !== hB2 && hA2 !== hB0
+                    && hA1 !== hA3 && hA3 !== hB3 && hB3 !== hB1 && hB1 !== hA1 && hA1 !== hB3 && hA3 !== hB1
+                    && hA0 !== hA1 && hA1 !== hB1 && hB1 !== hB0 && hB0 !== hA0 && hA0 !== hB1 && hA1 !== hB0
+                    && hA2 !== hA3 && hA3 !== hB3 && hB3 !== hB2 && hB2 !== hA2 && hA2 !== hB3 && hA3 !== hB2) {
+                    const topMetaW = (1 | thinBits) | (100 << 16);
+                    const botMetaW = thinBits | (100 << 16);
+                    const sTopW = (1 | 4) | (100 << 16);
+                    const sBotW = 4 | (100 << 16);
+
+                    // si=0 (top): 0,2 -> b2,b0
+                    let fw = foIdx * 24;
+                    df32[fw] = ax0; df32[fw + 1] = ay0; df32[fw + 2] = az0;
+                    df32[fw + 3] = ax2; df32[fw + 4] = ay2; df32[fw + 5] = az2;
+                    df32[fw + 6] = bx2; df32[fw + 7] = by2; df32[fw + 8] = bz2;
+                    df32[fw + 9] = bx0; df32[fw + 10] = by0; df32[fw + 11] = bz0;
+                    di32[fw + 12] = nOctA; di32[fw + 13] = nOctB;
+                    di32[fw + 14] = tOctA; di32[fw + 15] = tOctB;
+                    di32[fw + 16] = nOctA; di32[fw + 17] = nmOct;
+                    di32[fw + 18] = pBotQ0; di32[fw + 19] = pQ1;
+                    data[fw + 20] = pBaseColW; data[fw + 21] = topMetaW;
+                    df32[fw + 22] = res; df32[fw + 23] = palSlot;
+                    cen[ci2++] = (ax0 + ax2 + bx2 + bx0) * 0.25;
+                    cen[ci2++] = (ay0 + ay2 + by2 + by0) * 0.25;
+                    cen[ci2++] = (az0 + az2 + bz2 + bz0) * 0.25;
+                    if (doHash) {
+                        kh = (Math.imul(kh, 31) + ((ax0 * 64) | 0)) | 0; kh = (Math.imul(kh, 31) + ((ay0 * 64) | 0)) | 0; kh = (Math.imul(kh, 31) + ((az0 * 64) | 0)) | 0;
+                        kh = (Math.imul(kh, 31) + ((bx2 * 64) | 0)) | 0; kh = (Math.imul(kh, 31) + ((by2 * 64) | 0)) | 0;
+                        kh = (Math.imul(kh, 31) + (r | 0)) | 0; kh = (Math.imul(kh, 31) + (res | 0)) | 0; kh = Math.imul(kh, 31) | 0;
+                    }
+
+                    // si=1 (bot): 1,3 -> b3,b1
+                    fw += 24;
+                    df32[fw] = ax1; df32[fw + 1] = ay1; df32[fw + 2] = az1;
+                    df32[fw + 3] = ax3; df32[fw + 4] = ay3; df32[fw + 5] = az3;
+                    df32[fw + 6] = bx3; df32[fw + 7] = by3; df32[fw + 8] = bz3;
+                    df32[fw + 9] = bx1; df32[fw + 10] = by1; df32[fw + 11] = bz1;
+                    di32[fw + 12] = nOctA; di32[fw + 13] = nOctB;
+                    di32[fw + 14] = tOctA; di32[fw + 15] = tOctB;
+                    di32[fw + 16] = nnOctA; di32[fw + 17] = nmOct;
+                    di32[fw + 18] = pBotQ0; di32[fw + 19] = pQ1;
+                    data[fw + 20] = pBaseColW; data[fw + 21] = botMetaW;
+                    df32[fw + 22] = res; df32[fw + 23] = palSlot;
+                    cen[ci2++] = (ax1 + ax3 + bx3 + bx1) * 0.25;
+                    cen[ci2++] = (ay1 + ay3 + by3 + by1) * 0.25;
+                    cen[ci2++] = (az1 + az3 + bz3 + bz1) * 0.25;
+                    if (doHash) {
+                        kh = (Math.imul(kh, 31) + ((ax1 * 64) | 0)) | 0; kh = (Math.imul(kh, 31) + ((ay1 * 64) | 0)) | 0; kh = (Math.imul(kh, 31) + ((az1 * 64) | 0)) | 0;
+                        kh = (Math.imul(kh, 31) + ((bx3 * 64) | 0)) | 0; kh = (Math.imul(kh, 31) + ((by3 * 64) | 0)) | 0;
+                        kh = (Math.imul(kh, 31) + (r | 0)) | 0; kh = (Math.imul(kh, 31) + (res | 0)) | 0; kh = Math.imul(kh, 31) | 0;
+                    }
+
+                    // si=2 (sideL): 0,1 -> b1,b0
+                    fw += 24;
+                    df32[fw] = ax0; df32[fw + 1] = ay0; df32[fw + 2] = az0;
+                    df32[fw + 3] = ax1; df32[fw + 4] = ay1; df32[fw + 5] = az1;
+                    df32[fw + 6] = bx1; df32[fw + 7] = by1; df32[fw + 8] = bz1;
+                    df32[fw + 9] = bx0; df32[fw + 10] = by0; df32[fw + 11] = bz0;
+                    di32[fw + 12] = wnOctA; di32[fw + 13] = wnOctB;
+                    di32[fw + 14] = tOctA; di32[fw + 15] = tOctB;
+                    di32[fw + 16] = wnOctA; di32[fw + 17] = wmNegOct;
+                    di32[fw + 18] = pSideQ0Pos; di32[fw + 19] = pQ1;
+                    data[fw + 20] = pSideColW; data[fw + 21] = sTopW;
+                    df32[fw + 22] = res; df32[fw + 23] = palSlot;
+                    cen[ci2++] = (ax0 + ax1 + bx1 + bx0) * 0.25;
+                    cen[ci2++] = (ay0 + ay1 + by1 + by0) * 0.25;
+                    cen[ci2++] = (az0 + az1 + bz1 + bz0) * 0.25;
+                    if (doHash) {
+                        kh = (Math.imul(kh, 31) + ((ax0 * 64) | 0)) | 0; kh = (Math.imul(kh, 31) + ((ay0 * 64) | 0)) | 0; kh = (Math.imul(kh, 31) + ((az0 * 64) | 0)) | 0;
+                        kh = (Math.imul(kh, 31) + ((bx1 * 64) | 0)) | 0; kh = (Math.imul(kh, 31) + ((by1 * 64) | 0)) | 0;
+                        kh = (Math.imul(kh, 31) + (sr | 0)) | 0; kh = (Math.imul(kh, 31) + (res | 0)) | 0; kh = Math.imul(kh, 31) | 0;
+                    }
+
+                    // si=3 (sideR): 2,3 -> b3,b2
+                    fw += 24;
+                    df32[fw] = ax2; df32[fw + 1] = ay2; df32[fw + 2] = az2;
+                    df32[fw + 3] = ax3; df32[fw + 4] = ay3; df32[fw + 5] = az3;
+                    df32[fw + 6] = bx3; df32[fw + 7] = by3; df32[fw + 8] = bz3;
+                    df32[fw + 9] = bx2; df32[fw + 10] = by2; df32[fw + 11] = bz2;
+                    di32[fw + 12] = wpOctA; di32[fw + 13] = wpOctB;
+                    di32[fw + 14] = tOctA; di32[fw + 15] = tOctB;
+                    di32[fw + 16] = wpOctA; di32[fw + 17] = wmPosOct;
+                    di32[fw + 18] = pSideQ0Neg; di32[fw + 19] = pQ1;
+                    data[fw + 20] = pSideColW; data[fw + 21] = sBotW;
+                    df32[fw + 22] = res; df32[fw + 23] = palSlot;
+                    cen[ci2++] = (ax2 + ax3 + bx3 + bx2) * 0.25;
+                    cen[ci2++] = (ay2 + ay3 + by3 + by2) * 0.25;
+                    cen[ci2++] = (az2 + az3 + bz3 + bz2) * 0.25;
+                    if (doHash) {
+                        kh = (Math.imul(kh, 31) + ((ax2 * 64) | 0)) | 0; kh = (Math.imul(kh, 31) + ((ay2 * 64) | 0)) | 0; kh = (Math.imul(kh, 31) + ((az2 * 64) | 0)) | 0;
+                        kh = (Math.imul(kh, 31) + ((bx3 * 64) | 0)) | 0; kh = (Math.imul(kh, 31) + ((by3 * 64) | 0)) | 0;
+                        kh = (Math.imul(kh, 31) + (sr | 0)) | 0; kh = (Math.imul(kh, 31) + (res | 0)) | 0; kh = Math.imul(kh, 31) | 0;
+                    }
+                    foIdx += 4;
+
+                    // 8 cross ghosts buffered in one capacity check (exact same order: si=0..3 c0,c2)
+                    let ghn = _rc_ghN;
+                    if (ghn + 8 > _rc_ghCap) _rcGhGrow(64);
+                    const gLo = _rc_ghLo, gHi = _rc_ghHi, gFi = _rc_ghFi, gMt = _rc_ghMeta;
+                    const gmBase = k << 4;
+                    gLo[ghn] = hA0 < hA2 ? hA0 : hA2; gHi[ghn] = hA0 < hA2 ? hA2 : hA0; gFi[ghn] = p; gMt[ghn] = gmBase;
+                    gLo[ghn + 1] = hB2 < hB0 ? hB2 : hB0; gHi[ghn + 1] = hB2 < hB0 ? hB0 : hB2; gFi[ghn + 1] = p; gMt[ghn + 1] = gmBase | 2;
+                    gLo[ghn + 2] = hA1 < hA3 ? hA1 : hA3; gHi[ghn + 2] = hA1 < hA3 ? hA3 : hA1; gFi[ghn + 2] = p; gMt[ghn + 2] = gmBase | 4;
+                    gLo[ghn + 3] = hB3 < hB1 ? hB3 : hB1; gHi[ghn + 3] = hB3 < hB1 ? hB1 : hB3; gFi[ghn + 3] = p; gMt[ghn + 3] = gmBase | 6;
+                    gLo[ghn + 4] = hA0 < hA1 ? hA0 : hA1; gHi[ghn + 4] = hA0 < hA1 ? hA1 : hA0; gFi[ghn + 4] = p; gMt[ghn + 4] = gmBase | 8;
+                    gLo[ghn + 5] = hB1 < hB0 ? hB1 : hB0; gHi[ghn + 5] = hB1 < hB0 ? hB0 : hB1; gFi[ghn + 5] = p; gMt[ghn + 5] = gmBase | 10;
+                    gLo[ghn + 6] = hA2 < hA3 ? hA2 : hA3; gHi[ghn + 6] = hA2 < hA3 ? hA3 : hA2; gFi[ghn + 6] = p; gMt[ghn + 6] = gmBase | 12;
+                    gLo[ghn + 7] = hB3 < hB2 ? hB3 : hB2; gHi[ghn + 7] = hB3 < hB2 ? hB2 : hB3; gFi[ghn + 7] = p; gMt[ghn + 7] = gmBase | 14;
+                    _rc_ghN = ghn + 8;
+
+                    // 4 deduplicated rail edge pairs (4 hash probes instead of 8, preserving exact edge creation order: rail 2, 0, 3, 1)
+                    const aB3 = sA * 3;
+                    const nAx = stN[aB3], nAy = stN[aB3 + 1], nAz = stN[aB3 + 2];
+                    const wAx = stW[aB3], wAy = stW[aB3 + 1], wAz = stW[aB3 + 2];
+                    const r2lo = hA2 < hB2 ? hA2 : hB2, r2hi = hA2 < hB2 ? hB2 : hA2;
+                    _rcPushEdgePair(r2lo, r2hi, ax2, ay2, az2, bx2, by2, bz2, nAx, nAy, nAz, wAx, wAy, wAz, railBits, rgbBaseW);
+                    const r0lo = hB0 < hA0 ? hB0 : hA0, r0hi = hB0 < hA0 ? hA0 : hB0;
+                    _rcPushEdgePair(r0lo, r0hi, bx0, by0, bz0, ax0, ay0, az0, nAx, nAy, nAz, -wAx, -wAy, -wAz, railBits, rgbBaseW);
+                    const r3lo = hA3 < hB3 ? hA3 : hB3, r3hi = hA3 < hB3 ? hB3 : hA3;
+                    _rcPushEdgePair(r3lo, r3hi, ax3, ay3, az3, bx3, by3, bz3, -nAx, -nAy, -nAz, wAx, wAy, wAz, railBits, rgbBaseW);
+                    const r1lo = hB1 < hA1 ? hB1 : hA1, r1hi = hB1 < hA1 ? hA1 : hB1;
+                    _rcPushEdgePair(r1lo, r1hi, bx1, by1, bz1, ax1, ay1, az1, -nAx, -nAy, -nAz, -wAx, -wAy, -wAz, railBits, rgbBaseW);
+                    continue;
+                }
+            }
             let nAx = 0, nAy = 0, nAz = 0, wAx = 0, wAy = 0, wAz = 0, hA = 0, hB = 0;
             if (wantOutline) {
                 const aB3 = sA * 3;
