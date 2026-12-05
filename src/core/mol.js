@@ -1561,13 +1561,9 @@ function normalizeConfig(rawConfig = {}) {
 // ever apply.
 function installMolParts(Cls) {
     const parts = (typeof window !== 'undefined' && window.py2dmolMolParts) || [];
-    if (parts._cachedMolEntries && parts._sealed) {
-        const entries = parts._cachedMolEntries;
+    if (parts._cachedProtoDesc && parts._sealed) {
+        Object.defineProperties(Cls.prototype, parts._cachedProtoDesc);
         const statics = parts._cachedMolStatics;
-        for (let i = 0; i < entries.length; i++) {
-            const e = entries[i];
-            Object.defineProperty(Cls.prototype, e[0], e[1]);
-        }
         for (let i = 0; i < statics.length; i++) {
             Object.defineProperties(Cls, statics[i]);
         }
@@ -1575,6 +1571,7 @@ function installMolParts(Cls) {
     }
     const from = new Map();
     const entries = [];
+    const protoDesc = {};
     const staticsList = [];
     for (const part of parts) {
         for (const [name, desc] of
@@ -1585,6 +1582,7 @@ function installMolParts(Cls) {
             }
             from.set(name, part.name);
             Object.defineProperty(Cls.prototype, name, desc);
+            protoDesc[name] = desc;
             entries.push([name, desc]);
         }
         if (part.statics) {
@@ -1603,6 +1601,7 @@ function installMolParts(Cls) {
         };
     }
     parts._cachedMolEntries = entries;
+    parts._cachedProtoDesc = protoDesc;
     parts._cachedMolStatics = staticsList;
     return from;
 }
@@ -8939,48 +8938,70 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 // kept per source; with one source they are kept per chain, and
                 // the other table is left null so nothing reads the wrong one.
                 this.perChainIndices = new Array(n);
-                const chainIndices = {};        // running count, per chain
+                const chainIndices = Object.create(null);        // running count, per chain
                 const groups = this.sourceGroups();
                 let lastFrame = -1;             // the source the walk is inside
                 const scales = {};              // src -> chain -> {min, max}
                 this.sourceRainbowScales = groups ? scales : null;
                 this.chainRainbowScales = groups ? null : {};
-                const scaleFor = (src, chainId) => {
-                    if (groups) {
-                        const bySrc = scales[src] || (scales[src] = {});
-                        return bySrc[chainId]
-                            || (bySrc[chainId] = { min: 0, max: 0 });
-                    }
-                    return this.chainRainbowScales[chainId]
-                        || (this.chainRainbowScales[chainId] = { min: 0, max: 0 });
-                };
+                const directScales = this.chainRainbowScales;
+                const pTypes = this.positionTypes;
+                const chArr2 = this.chains;
+                const cKeys = this._chainColorKeys;
+                const ligOnly = this.ligandOnlyChains;
+                let lastChain = null;
+                let lastCount = 0;
+                let lastScale = null;
                 for (let i = 0; i < n; i++) {
-                    const type = this.positionTypes[i];
-                    const chainId = this.chainKeyAt(i);
-                    const src = groups ? groups[i] : 0;
-                    // Chain A of the second source is not a continuation of
-                    // chain A of the first, so the count along it starts again.
-                    if (groups && src !== lastFrame) {
-                        for (const key in chainIndices) chainIndices[key] = 0;
-                        lastFrame = src;
+                    const type = pTypes[i];
+                    const chainId = cKeys ? cKeys[i] : (chArr2[i] || 'A');
+                    if (groups) {
+                        const src = groups[i];
+                        // Chain A of the second source is not a continuation of
+                        // chain A of the first, so the count along it starts again.
+                        if (src !== lastFrame) {
+                            if (lastChain !== null) {
+                                chainIndices[lastChain] = lastCount;
+                                if (lastCount > 0 && lastCount - 1 > lastScale.max) lastScale.max = lastCount - 1;
+                                lastChain = null;
+                            }
+                            for (const key in chainIndices) chainIndices[key] = 0;
+                            lastFrame = src;
+                        }
                     }
                     const counts = (type === 'P' || type === 'D' || type === 'R'
-                        || (type === 'L' && this.ligandOnlyChains.has(chainId)));
+                        || (type === 'L' && ligOnly.has(chainId)));
                     if (!counts) {
                         this.perChainIndices[i] = 0;   // a ligand in a mixed chain
                         continue;
                     }
-                    if (chainIndices[chainId] === undefined) chainIndices[chainId] = 0;
-                    const at = chainIndices[chainId]++;
-                    this.perChainIndices[i] = at;
-                    const scale = scaleFor(src, chainId);
-                    if (at > scale.max) scale.max = at;
+                    if (chainId !== lastChain) {
+                        if (lastChain !== null) {
+                            chainIndices[lastChain] = lastCount;
+                            if (lastCount > 0 && lastCount - 1 > lastScale.max) lastScale.max = lastCount - 1;
+                        }
+                        lastChain = chainId;
+                        lastCount = chainIndices[chainId] || 0;
+                        if (groups) {
+                            const bySrc = scales[lastFrame] || (scales[lastFrame] = {});
+                            lastScale = bySrc[chainId] || (bySrc[chainId] = { min: 0, max: 0 });
+                        } else {
+                            lastScale = directScales[chainId] || (directScales[chainId] = { min: 0, max: 0 });
+                        }
+                    }
+                    this.perChainIndices[i] = lastCount++;
+                }
+                if (lastChain !== null) {
+                    chainIndices[lastChain] = lastCount;
+                    if (lastCount > 0 && lastCount - 1 > lastScale.max) lastScale.max = lastCount - 1;
                 }
 
             }
             // Pre-allocate rotatedCoords array
             if (this.rotatedCoords.length !== n) {
-                this.rotatedCoords = Array.from({ length: n }, () => new Vec3(0, 0, 0));
+                const rc = new Array(n);
+                for (let i = 0; i < n; i++) rc[i] = new Vec3(0, 0, 0);
+                this.rotatedCoords = rc;
             }
 
             // Check if we can reuse cached segment indices (bonds don't change within a frame)
@@ -9132,9 +9153,12 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 // Nothing joins across sources - see sourceGroups().
                 const srcGroups = this.sourceGroups();
 
-                // Helper function to check if position type is polymer (for rendering only)
-                const isPolymer = (type) => (type === 'P' || type === 'D' || type === 'R');
-                const isPolymerArr = this.positionTypes.map(isPolymer);
+                const isPolymerArr = new Uint8Array(n);
+                const segPosTypes = this.positionTypes;
+                for (let pi = 0; pi < n; pi++) {
+                    const t = segPosTypes[pi];
+                    if (t === 'P' || t === 'D' || t === 'R') isPolymerArr[pi] = 1;
+                }
 
                 // HYSTERESIS: a pair that was joined breaks at 5.5 A, one that
                 // was broken joins at 4.5, so a structure breathing across 5.0
@@ -12417,7 +12441,25 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             this._rotPending = false;
             this._growRotated();
             const R = this._rotationCtx(object, c);
-            for (let i = 0; i < this.coords.length; i++) this._rotateAt(i, R);
+            const coords = this.coords;
+            const len = coords.length;
+            if (!R.objectRotation || !R.objectCenter) {
+                const rc = this.rotatedCoords;
+                const rcCenter = R.c, m = R.m;
+                const cx = rcCenter.x, cy = rcCenter.y, cz = rcCenter.z;
+                const m00 = m[0][0], m01 = m[0][1], m02 = m[0][2];
+                const m10 = m[1][0], m11 = m[1][1], m12 = m[1][2];
+                const m20 = m[2][0], m21 = m[2][1], m22 = m[2][2];
+                for (let i = 0; i < len; i++) {
+                    const v = coords[i], out = rc[i];
+                    const sx = v.x - cx, sy = v.y - cy, sz = v.z - cz;
+                    out.x = m00 * sx + m01 * sy + m02 * sz;
+                    out.y = m10 * sx + m11 * sy + m12 * sz;
+                    out.z = m20 * sx + m21 * sy + m22 * sz;
+                }
+            } else {
+                for (let i = 0; i < len; i++) this._rotateAt(i, R);
+            }
         }
 
         /* SETTLE A DEFERRED ROTATION. Called by everything that reads
