@@ -2530,8 +2530,8 @@ function _octPack(x, y, z) {
         ox = (1 - (oy < 0 ? -oy : oy)) * (tx >= 0 ? 1 : -1);
         oy = (1 - (tx < 0 ? -tx : tx)) * (oy >= 0 ? 1 : -1);
     }
-    let q0 = Math.round(ox * 32767);
-    let q1 = Math.round(oy * 32767);
+    let q0 = Math.round(ox * 32767) | 0;
+    let q1 = Math.round(oy * 32767) | 0;
     if (q0 > 32767) q0 = 32767; else if (q0 < -32767) q0 = -32767;
     if (q1 > 32767) q1 = 32767; else if (q1 < -32767) q1 = -32767;
     if (_IS_LE) return (q0 & 0xFFFF) | (q1 << 16);
@@ -2549,8 +2549,8 @@ function _octPackInto(i16, idx, x, y, z) {
         ox = (1 - (oy < 0 ? -oy : oy)) * (tx >= 0 ? 1 : -1);
         oy = (1 - (tx < 0 ? -tx : tx)) * (oy >= 0 ? 1 : -1);
     }
-    let q0 = Math.round(ox * 32767);
-    let q1 = Math.round(oy * 32767);
+    let q0 = Math.round(ox * 32767) | 0;
+    let q1 = Math.round(oy * 32767) | 0;
     if (q0 > 32767) q0 = 32767; else if (q0 < -32767) q0 = -32767;
     if (q1 > 32767) q1 = 32767; else if (q1 < -32767) q1 = -32767;
     i16[idx] = q0; i16[idx + 1] = q1;
@@ -5753,304 +5753,266 @@ function _mergeMeshParts(a, b) {
     };
 }
 
-function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKeepHdr) {
-    const P0 = prm || defaultParams();
-    if (P0.ortho !== undefined) setOrtho(P0.ortho);
-    // Stage timings, for finding what a build actually spends its time on.
-    const MP = (window.__mrPhase = { t0: performance.now(), faces: faces.length });
-    const mark = (k) => { MP[k] = +(performance.now() - MP.t0).toFixed(1);
-        if (window.__heapProbe) {
-            // LIVE bytes, not the garbage a build leaves behind it: window.gc
-            // is a silent no-op without --js-flags=--expose-gc, and the heap
-            // after a pass is mostly uncollected without one.
-            if (window.gc) { window.gc(); window.gc(); }
-            MP[k + 'MB'] = Math.round(((performance.memory || {}).usedJSHeapSize || 0) / 1e6);
-        } };
-    if (faces.length === 0 && (!lines || !lines.length)) {
-        const wantEdgesEmpty = !!P0.ink;
-        window.__edgeStats = { edges: 0, faces: 0, skipped: !wantEdgesEmpty };
-        mark('end');
-        return {
-            count: 0, rad: 0, scale, centroids: EMPTY_FILL,
-            fill: EMPTY_FILL, edges: null, edgeSrc: null, edgeCount: 0,
-            hasContacts: false, bytes: 0,
-        };
+// Module-level scratch state and stage helpers for buildMeshPart (avoids V8 mega-function OSR/deopts & per-call closures).
+const _BM_EMPTY_ARR = [];
+const _bmRN = [0, 0, 0];
+const _bmTS = [0, 0, 0];
+const _bmTV = [0, 0, 0];
+const _bmM0 = [0, 0, 0];
+const _bmVS = [0, 0, 0];
+const _bmTX = [1, 0, 0];
+const _bmOwnLo = new Uint32Array(4);
+const _bmOwnHi = new Uint32Array(4);
+const _bmEA = [0, 0, 0];
+const _bmEB = [0, 0, 0];
+
+const _BM_EB_TWO = 1;
+const _BM_EB_NOINK = 2;
+const _BM_EB_STICK = 4;
+const _BM_EB_FULL = 8;
+const _BM_EB_SEAM = 16;
+const _BM_EB_OUTER = 32;
+const _BM_EB_COL = 64;
+const _BM_EB_N0 = 128;
+const _BM_EB_N1 = 256;
+const _BM_EB_CROSS = 512;
+const _BM_EB_ALONG = 1024;
+const _BM_AB_GHOST = 2048;
+const _BM_AB_SC = 4096;
+
+const _BM_E_F = 12;
+let _bm_E_I = 6;
+let _bm_E_RES = 5;
+let _bm_gCap = 0;
+let _bm_gN = 0;
+let _bm_gHead = null;
+let _bm_gTail = null;
+let _bm_emCap = 0;
+let _bm_emMask = 0;
+let _bm_emKey = null;
+let _bm_emVal = null;
+let _bm_eCap = 0;
+let _bm_eN = 0;
+let _bm_eF = null;
+let _bm_eCol = null;
+let _bm_eIn = null;
+let _bm_eHi = null;
+let _bm_eNext = null;
+let _bm_eSc = null;
+let _bm_eOther = null;
+let _bm_retain = true;
+
+function _bmEmGrow() {
+    const oldK = _bm_emKey; const oldV = _bm_emVal; const oldCap = _bm_emCap;
+    const emCap = oldCap * 2;
+    const emMask = emCap - 1;
+    const nk = _bmEmKey.length >= emCap ? _bmEmKey : new Uint32Array(emCap);
+    const nv = _bmEmVal.length >= emCap ? _bmEmVal : new Int32Array(emCap);
+    if (_bm_retain && emCap <= 262144) { _bmEmKey = nk; _bmEmVal = nv; }
+    nv.fill(-1, 0, emCap);
+    for (let i = 0; i < oldCap; i++) {
+        const v = oldV[i];
+        if (v < 0) continue;
+        const k = oldK[i];
+        let s = (Math.imul(k, 2654435761) >>> 0) & emMask;
+        while (nv[s] >= 0) s = (s + 1) & emMask;
+        nk[s] = k; nv[s] = v;
     }
-    const VR = currentRot();
-    const inv = matT(VR);                                 // rotations are orthonormal
-    // THE FLAT STROKES, lifted the same way the surfaces are. Each consecutive
-    // pair of a polyline becomes one ink instance.
-    //
-    // ITS WIDTH IS AN ANGSTROM, which is what the renderer says it is:
-    // CONTACT_WIDTH is 1.175 A "on the same scale the Line Width control works
-    // in", so a contact grows and shrinks with the structure. The prim also
-    // carries that width already converted to pixels - but only for the frame
-    // it was computed for, with the view scale AND the perspective factor
-    // multiplied in. Carrying the pixel number instead, as a multiple of the
-    // outline's width, was wrong four ways: it froze the zoom at the capture's,
-    // it froze the perspective, it made the Outline slider resize every contact
-    // in the picture, and it dragged in the 0.8 fudge that exists for the
-    // ribbon's silhouette. uScale already carries the zoom and the device
-    // ratio, and pe is per vertex, so the shader needs neither.
-    let hasContacts = false;
-    // THE FARTHEST A PLUGIN'S STROKE REACHES (squared, model space). A line is
-    // not a face, so the depth range below - sized from the faces' corners -
-    // knows nothing of it, and one that reaches past it is clipped in NDC
-    // depth: a shell larger than the structure loses its near and far sides.
-    // Plugin strokes only; a contact joins two residues and lies inside.
-    let lineRad2 = 0;
-    const contactEdges = [];
-    const dMx = currentCapCentre[0] - currentModelCenter[0];
-    const dMy = currentCapCentre[1] - currentModelCenter[1];
-    const dMz = currentCapCentre[2] - currentModelCenter[2];
-    for (const ln of (lines || [])) {
-        // TAKE THE DEPTH BIAS BACK OFF FIRST. A contact's projected points have
-        // it added to their z - the 2D pass sorts on that channel and never
-        // reads position from it, so the drawn line does not move. Unprojecting
-        // from a biased z does move it: the point comes back half an Angstrom
-        // toward the eye in MODEL space, along whatever direction the capture
-        // happened to be looking, and that offset then turns with the structure
-        // - the contact drifting off the two CAs it names as the view rotates.
-        const zb = ln.zBias || 0;
-        const mp = ln.pts.map((q2) => {
-            const v = apply(inv, unproject([q2[0], q2[1], q2[2] - zb], scale));
-            const pm = [v[0] + dMx, v[1] + dMy, v[2] + dMz];
-            if (ln.plugin) {
-                const d2 = pm[0] * pm[0] + pm[1] * pm[1] + pm[2] * pm[2];
-                if (d2 > lineRad2) lineRad2 = d2;
-            }
-            return pm;
-        });
-        // fall back to the pixel width over the CAPTURE scale if a build of the
-        // renderer predates wA - wrong under zoom, but not wildly wrong
-        const wA = ln.wA !== undefined ? ln.wA : (ln.w / Math.max(1e-6, scale));
-        for (let i2 = 0; i2 + 1 < mp.length; i2++) {
-            contactEdges.push({ p0: mp[i2], p1: mp[i2 + 1],
-                c: [ln.c.r, ln.c.g, ln.c.b], wA, noInk: !!ln.noInk });
-        }
+    _bm_emCap = emCap;
+    _bm_emMask = emMask;
+    _bm_emKey = nk;
+    _bm_emVal = nv;
+}
+
+function _bmGGrow() {
+    if (typeof window !== 'undefined') window.__gGrow = (window.__gGrow || 0) + 1;
+    const oldN = _bm_gN > 0 ? _bm_gN - 1 : 0;
+    let gCap = _bm_gCap;
+    while (gCap < _bm_gN) gCap *= 2;
+    _bm_gCap = gCap;
+    if (_bm_gHead.length >= gCap && _bm_gTail.length >= gCap) return;
+    const h2 = new Int32Array(gCap); h2.set(_bm_gHead.subarray(0, oldN)); _bm_gHead = h2;
+    const t2 = new Int32Array(gCap); t2.set(_bm_gTail.subarray(0, oldN)); _bm_gTail = t2;
+    if (_bm_retain && gCap <= 262144) { _bmGHead = h2; _bmGTail = t2; }
+}
+
+function _bmEGrow() {
+    if (typeof window !== 'undefined') window.__eGrow = (window.__eGrow || 0) + 1;
+    const oldN = _bm_eN > 0 ? _bm_eN - 1 : 0;
+    let eCap = _bm_eCap;
+    while (eCap < _bm_eN) eCap *= 2;
+    _bm_eCap = eCap;
+    const f2 = new Float32Array(eCap * _BM_E_F); f2.set(_bm_eF.subarray(0, oldN * _BM_E_F)); _bm_eF = f2;
+    const c2 = new Uint32Array(eCap); c2.set(_bm_eCol.subarray(0, oldN)); _bm_eCol = c2;
+    const i2 = new Int32Array(eCap * _bm_E_I); i2.set(_bm_eIn.subarray(0, oldN * _bm_E_I)); _bm_eIn = i2;
+    const h2 = new Uint32Array(eCap); h2.set(_bm_eHi.subarray(0, oldN)); _bm_eHi = h2;
+    const n2 = new Int32Array(eCap); n2.set(_bm_eNext.subarray(0, oldN)); _bm_eNext = n2;
+    if (_bm_retain && eCap <= 262144) {
+        _bmEF = f2; _bmECol = c2; _bmEIn = i2; _bmEHi = h2; _bmENext = n2;
     }
-    const wSigned = (fr, sgn) => ((fr && fr.w)
-        ? (sgn < 0 ? (fr.wNeg || (fr.wNeg = [-fr.w[0], -fr.w[1], -fr.w[2]])) : fr.w)
-        : null);
-    const normv = (v) => {
-        const l = len3(v[0], v[1], v[2]) || 1;
-        return [v[0] / l, v[1] / l, v[2] / l];
-    };
-    // 25 floats of per-vertex data, plus the face's outward normal and the
-    // face's flat-shading normal - 31 in all. KEEP THIS IN STEP WITH `stride`
-    // and the bind offsets below: a mismatch does not error, it silently
-    // reads the wrong attribute, and an unbound one reads (0,0,0).
-    const data = rowsUnused ? EMPTY_FILL : new Uint32Array(faces.length * FILL_WORDS);
-    const df32 = rowsUnused ? null : new Float32Array(data.buffer);
-    const di32 = rowsUnused ? null : new Int32Array(data.buffer);
-    const di16 = rowsUnused ? null : new Int16Array(data.buffer);
-    const du8 = rowsUnused ? null : new Uint8Array(data.buffer);
-    // 🔴 THE STATION TABLE, WHERE THIS PART IS DRAWN FROM IT. A rib face's
-    // outward normal is its station's own frame - `normalOf` in
-    // refreshEdgesFromStations derives exactly that, and the fast path has been
-    // drawing the outline from it on every frame - so where the table covers
-    // this part there is no need to rebuild the piece frames to find it. That
-    // takes the whole pieceFrames pass and its rail bookkeeping with it.
-    //
-    // 🔴 AND THE CHECK TURNS IT OFF, WHICH IS THE POINT. The comparison below
-    // needs the piece frames to compare AGAINST, and this is what stops them
-    // being built. Measuring with it on compares the station rule against
-    // whatever the orientation falls back to with no frames at all - which
-    // reported a worst disagreement of 1.79 on a unit vector and cost this
-    // change a revert before the mistake was found. With the frames built, the
-    // two agree to 0.000 over 70,060 faces.
-    // 🔴 AND THE TABLE MAY DESCRIBE MORE THAN THIS PART. It was an equality,
-    // which is right while the ribbon is the only stationed part and its faces
-    // are the table's first and last. The side chains are stationed too now and
-    // sit AFTER the ribbon in it, so what this part needs is a window: `smOff`
-    // rows in, `faces.length` long, inside a table that is at least that big.
-    const smOff = smOffset || 0;
-    const SM = (rowsUnused && stationCoverMesh
-        && stationCoverMesh.faceCount >= smOff + faces.length
-        && !(typeof window !== 'undefined' && window.__stationNormalCheck))
-        ? stationCoverMesh : null;
-    /**
-     * EVERY FACE'S FOUR MODEL-SPACE CORNERS, IN ONE ARRAY.
-     *
-     * They used to be five objects a face - an array of four [x,y,z] arrays -
-     * held from the normals pass until the centroids at the very end, which is
-     * across the two most expensive passes in the build. On 4UG0's 188,738
-     * ribbon faces that is the difference between +145 MB (rails and normals
-     * together) and 18. Every face is a quad: checked on protein, RNA and a
-     * nucleosome, 26,700 / 15,250 / 47,000 faces, all of them four-cornered.
-     *
-     * Float64, not Float32. The edge table matches two faces by hashing their
-     * corners quantised to 1e-3, and the same point computed by two faces
-     * agrees to the last bit in double - rounding it to float32 first would
-     * make that agreement depend on which side of a boundary the rounding
-     * fell, and a missed match is a missed weld: a line drawn across a solid.
-     */
-    const nFaces = faces.length;
-    const needM = nFaces * 12;
-    let M = _bmM.length >= needM ? _bmM : new Float64Array(needM);
-    if (nFaces <= 65536 && M !== _bmM) _bmM = M;
-    let hasM = _bmHasM.length >= nFaces ? _bmHasM : new Uint8Array(nFaces);
-    if (nFaces <= 65536 && hasM !== _bmHasM) _bmHasM = hasM;
-    hasM.fill(0, 0, nFaces);
-    let nLenOf = _bmNLen.length >= nFaces ? _bmNLen : new Float64Array(nFaces);
-    if (nFaces <= 65536 && nLenOf !== _bmNLen) _bmNLen = nLenOf;
-    // ...and four scratch corners, so the passes that consumed `f._m` keep the
-    // shape they were written for.
-    const CS = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]];
-    // ...and three more for values that are read inside one face's turn of the
-    // loop and never kept: the rotated normal the stick rule tests, and the two
-    // halves of the tangent's own unprojection.
-    const RN = [0, 0, 0]; const TS = [0, 0, 0]; const TV = [0, 0, 0];
-    const TX = [1, 0, 0];
-    const loadM = (fi) => {
-        const b = fi * 12;
-        for (let k = 0; k < 4; k++) {
-            const c = CS[k]; const o = b + k * 3;
-            c[0] = M[o]; c[1] = M[o + 1]; c[2] = M[o + 2];
-        }
-        return CS;
-    };
-    const storeM = (fi, m) => {
-        const b = fi * 12;
-        for (let k = 0; k < 4; k++) {
-            const c = m[k]; const o = b + k * 3;
-            M[o] = c[0]; M[o + 1] = c[1]; M[o + 2] = c[2];
-        }
-        hasM[fi] = 1;
-    };
-    /**
-     * `apply(inv, unproject(p, scale))` WITH NOTHING ALLOCATED, straight into
-     * the flat store.
-     *
-     * Every stick face reached the second pass without corners of its own -
-     * only surf-0 rib faces are filled in by the rails pass - so it ran
-     * `f.q.map((p) => apply(inv, unproject(p, scale)))`: four closures' worth
-     * of intermediate, two arrays a corner plus the map's own, about nine
-     * allocations per face and 70,362 stick faces on a nucleosome with its
-     * side chains out. The arithmetic is the two functions' bodies in their
-     * own order, so it is bit-identical; what goes is the garbage.
-     */
-    const fl0 = focalLength();
-    const persp0 = isPersp();
-    const w2 = capW * 0.5;
-    const h2 = capH * 0.5;
-    const invScale = 1 / scale;
-    const i00 = inv[0][0]; const i01 = inv[0][1]; const i02 = inv[0][2];
-    const i10 = inv[1][0]; const i11 = inv[1][1]; const i12 = inv[1][2];
-    const i20 = inv[2][0]; const i21 = inv[2][1]; const i22 = inv[2][2];
-    const unprojInto = (out, p) => {
+}
+
+function _bmHashAt(M, o, hashQ) {
+    return (
+        Math.imul(Math.round(M[o] * hashQ) | 0, 73856093)
+        ^ Math.imul(Math.round(M[o + 1] * hashQ) | 0, 19349663)
+        ^ Math.imul(Math.round(M[o + 2] * hashQ) | 0, 83492791)
+    ) >>> 0;
+}
+
+function _bmUnprojQuadScaleInto(M, hasM, fi, q, scale, invScale, persp0, fl0, w2, h2,
+    i00, i01, i02, i10, i11, i12, i20, i21, i22, dMx, dMy, dMz) {
+    const b = fi * 12;
+    const sfl0 = scale * fl0;
+    for (let k = 0; k < 4; k++) {
+        const p = q[k];
         const z = p[2];
-        const invK = persp0 ? Math.max(0.1, fl0 - z) / (scale * fl0) : invScale;
+        const invK = persp0 ? Math.max(0.1, fl0 - z) / sfl0 : invScale;
         const x = (p[0] - w2) * invK;
         const y = (h2 - p[1]) * invK;
-        out[0] = i00 * x + i01 * y + i02 * z + dMx;
-        out[1] = i10 * x + i11 * y + i12 * z + dMy;
-        out[2] = i20 * x + i21 * y + i22 * z + dMz;
-    };
-    // ...and the same, landing in the flat store as well as in the scratch.
-    const cornersInto = (fi, q) => {
-        const b = fi * 12;
-        for (let k = 0; k < 4; k++) {
-            const c = CS[k]; unprojInto(c, q[k]);
-            const o = b + k * 3;
-            M[o] = c[0]; M[o + 1] = c[1]; M[o + 2] = c[2];
-        }
-        hasM[fi] = 1;
-        return CS;
-    };
-    let o = 0;
-    let zMin = Infinity, zMax = -Infinity;
+        const o = b + k * 3;
+        M[o] = i00 * x + i01 * y + i02 * z + dMx;
+        M[o + 1] = i10 * x + i11 * y + i12 * z + dMy;
+        M[o + 2] = i20 * x + i21 * y + i22 * z + dMz;
+    }
+    hasM[fi] = 1;
+}
 
-    // PASS ONE: A FRAME AT EVERY STATION, not one per piece.
-    //
-    // The smooth path draws a strip as a gradient whose stops are the
-    // per-station tones, so the shading has to vary continuously ALONG the
-    // ribbon. Deriving the normal from the width vector while holding the
-    // tangent at the piece mean does not do that: consecutive width vectors
-    // are nearly parallel, both ends of a quad come out with the same normal,
-    // and the strip paints as one flat band per station pair with a step at
-    // every face boundary. That is the banding.
-    //
-    // A station's frame is its own: width from L[k] to R[k], tangent from the
-    // centre line through it, normal their cross product. Neighbouring faces
-    // then SHARE the frame at the station between them, so the interpolated
-    // shading is continuous across the join by construction.
+function _bmExtractContacts(lines, scale, invScale, persp0, fl0, w2, h2,
+    i00, i01, i02, i10, i11, i12, i20, i21, i22, dMx, dMy, dMz) {
+    let lineRad2 = 0;
+    const contactEdges = [];
+    const sfl0 = scale * fl0;
+    for (let li = 0; li < lines.length; li++) {
+        const ln = lines[li];
+        const zb = ln.zBias || 0;
+        const pts = ln.pts;
+        const mp = new Array(pts.length);
+        const isPlugin = !!ln.plugin;
+        for (let pi = 0; pi < pts.length; pi++) {
+            const q2 = pts[pi];
+            const z = q2[2] - zb;
+            const invK = persp0 ? Math.max(0.1, fl0 - z) / sfl0 : invScale;
+            const x = (q2[0] - w2) * invK;
+            const y = (h2 - q2[1]) * invK;
+            const px = i00 * x + i01 * y + i02 * z + dMx;
+            const py = i10 * x + i11 * y + i12 * z + dMy;
+            const pz = i20 * x + i21 * y + i22 * z + dMz;
+            if (isPlugin) {
+                const d2 = px * px + py * py + pz * pz;
+                if (d2 > lineRad2) lineRad2 = d2;
+            }
+            mp[pi] = [px, py, pz];
+        }
+        const wA = ln.wA !== undefined ? ln.wA : (ln.w / Math.max(1e-6, scale));
+        const cArr = [ln.c.r, ln.c.g, ln.c.b];
+        const noInk = !!ln.noInk;
+        for (let i2 = 0; i2 + 1 < mp.length; i2++) {
+            contactEdges.push({ p0: mp[i2], p1: mp[i2 + 1], c: cArr, wA, noInk });
+        }
+    }
+    return { contactEdges, lineRad2 };
+}
+
+function _bmUnNorm(v, sgn, i00, i01, i02, i10, i11, i12, i20, i21, i22) {
+    const vx = v[0], vy = v[1], vz = v[2];
+    const x = i00 * vx + i01 * vy + i02 * vz;
+    const y = i10 * vx + i11 * vy + i12 * vz;
+    const z = i20 * vx + i21 * vy + i22 * vz;
+    const k = sgn / (Math.sqrt(x * x + y * y + z * z) || 1);
+    return [x * k, y * k, z * k];
+}
+
+function _bmWSigned(fr, sgn) {
+    if (!fr || !fr.w) return null;
+    if (sgn < 0) return fr.wNeg || (fr.wNeg = [-fr.w[0], -fr.w[1], -fr.w[2]]);
+    return fr.w;
+}
+
+function _bmCollectPieceFrames(faces, M, hasM, scale, invScale, persp0, fl0, w2, h2,
+    i00, i01, i02, i10, i11, i12, i20, i21, i22, dMx, dMy, dMz, SM, mark) {
     mark('unprojectFrames');
     const pieceFrame = new Map();
+    if (SM) {
+        mark('rails');
+        return pieceFrame;
+    }
     const pieceRails = new Map();
-    const unNorm = (v, sgn) => {
-        const vx = v[0], vy = v[1], vz = v[2];
-        const x = i00 * vx + i01 * vy + i02 * vz;
-        const y = i10 * vx + i11 * vy + i12 * vz;
-        const z = i20 * vx + i21 * vy + i22 * vz;
-        const k = sgn / (Math.sqrt(x * x + y * y + z * z) || 1);
-        return [x * k, y * k, z * k];
-    };
-    for (let fi = 0; !SM && fi < faces.length; fi++) {
+    for (let fi = 0; fi < faces.length; fi++) {
         const f = faces[fi];
         if (f.pieceId === undefined || f.surf !== 0) continue;
-        // KEPT FOR THE NORMALS PASS BELOW, which wants the same four corners in
-        // the same space and used to unproject them a second time. It goes into
-        // the flat store rather than onto the face: the rails read it here and
-        // now, and holding it per face is what cost 76 MB on a ribosome.
-        cornersInto(fi, f.q);
-        if (SM) continue;               // the frames come from the table
+        _bmUnprojQuadScaleInto(M, hasM, fi, f.q, scale, invScale, persp0, fl0, w2, h2,
+            i00, i01, i02, i10, i11, i12, i20, i21, i22, dMx, dMy, dMz);
         let e = pieceRails.get(f.pieceId);
         if (!e) { e = { L: null, R: null, oB: f.oB, kAvg: f.kAvg, frames: null }; pieceRails.set(f.pieceId, e); }
         const st = f.st;
         if (f.ubA && f.waA && f.tvA) {
             if (!e.frames) e.frames = [];
             const frArr = e.frames;
-            // Back out of the capture view rotation directly via scalar matrix elements.
-            // Note: previous station's ubB already populated st when consecutive.
             if (!frArr[st]) {
-                frArr[st] = { n: unNorm(f.ubA, 1), t: unNorm(f.tvA, 1), w: unNorm(f.waA, -1) };
+                frArr[st] = {
+                    n: _bmUnNorm(f.ubA, 1, i00, i01, i02, i10, i11, i12, i20, i21, i22),
+                    t: _bmUnNorm(f.tvA, 1, i00, i01, i02, i10, i11, i12, i20, i21, i22),
+                    w: _bmUnNorm(f.waA, -1, i00, i01, i02, i10, i11, i12, i20, i21, i22),
+                };
             }
             if (f.ubB && !frArr[st + 1]) {
-                frArr[st + 1] = { n: unNorm(f.ubB, 1), t: unNorm(f.tvB, 1), w: unNorm(f.waB, -1) };
+                frArr[st + 1] = {
+                    n: _bmUnNorm(f.ubB, 1, i00, i01, i02, i10, i11, i12, i20, i21, i22),
+                    t: _bmUnNorm(f.tvB, 1, i00, i01, i02, i10, i11, i12, i20, i21, i22),
+                    w: _bmUnNorm(f.waB, -1, i00, i01, i02, i10, i11, i12, i20, i21, i22),
+                };
             }
         } else {
             if (!e.L) { e.L = []; e.R = []; }
             const s1 = st + 1;
-            const c0 = CS[0]; const c1 = CS[1]; const c2 = CS[2]; const c3 = CS[3];
+            const b = fi * 12;
+            const c0x = M[b], c0y = M[b + 1], c0z = M[b + 2];
+            const c1x = M[b + 3], c1y = M[b + 4], c1z = M[b + 5];
+            const c2x = M[b + 6], c2y = M[b + 7], c2z = M[b + 8];
+            const c3x = M[b + 9], c3y = M[b + 10], c3z = M[b + 11];
             const l0 = e.L[st];
-            if (l0) { l0[0] = c0[0]; l0[1] = c0[1]; l0[2] = c0[2]; }
-            else e.L[st] = [c0[0], c0[1], c0[2]];
+            if (l0) { l0[0] = c0x; l0[1] = c0y; l0[2] = c0z; } else e.L[st] = [c0x, c0y, c0z];
             const r0 = e.R[st];
-            if (r0) { r0[0] = c1[0]; r0[1] = c1[1]; r0[2] = c1[2]; }
-            else e.R[st] = [c1[0], c1[1], c1[2]];
+            if (r0) { r0[0] = c1x; r0[1] = c1y; r0[2] = c1z; } else e.R[st] = [c1x, c1y, c1z];
             const l1 = e.L[s1];
-            if (l1) { l1[0] = c3[0]; l1[1] = c3[1]; l1[2] = c3[2]; }
-            else e.L[s1] = [c3[0], c3[1], c3[2]];
+            if (l1) { l1[0] = c3x; l1[1] = c3y; l1[2] = c3z; } else e.L[s1] = [c3x, c3y, c3z];
             const r1 = e.R[s1];
-            if (r1) { r1[0] = c2[0]; r1[1] = c2[1]; r1[2] = c2[2]; }
-            else e.R[s1] = [c2[0], c2[1], c2[2]];
+            if (r1) { r1[0] = c2x; r1[1] = c2y; r1[2] = c2z; } else e.R[s1] = [c2x, c2y, c2z];
         }
     }
-    const cross = (a2, b2) => [a2[1] * b2[2] - a2[2] * b2[1],
-        a2[2] * b2[0] - a2[0] * b2[2], a2[0] * b2[1] - a2[1] * b2[0]];
-    const sub = (a2, b2) => [a2[0] - b2[0], a2[1] - b2[1], a2[2] - b2[2]];
-    const mid = (a2, b2) => [(a2[0] + b2[0]) / 2, (a2[1] + b2[1]) / 2, (a2[2] + b2[2]) / 2];
     mark('rails');
-    for (const [id, e] of (SM ? [] : pieceRails)) {
+    for (const [id, e] of pieceRails) {
         let frames = e.frames;
         if (!frames || e.L) {
             const eL = e.L || [];
             const eR = e.R || [];
             const ns2 = Math.max(eL.length, frames ? frames.length : 0);
             const cen = new Array(ns2);
-            for (let k = 0; k < eL.length; k++) if (eL[k] && eR[k]) cen[k] = mid(eL[k], eR[k]);
+            for (let k = 0; k < eL.length; k++) {
+                const lk = eL[k], rk = eR[k];
+                if (lk && rk) cen[k] = [(lk[0] + rk[0]) * 0.5, (lk[1] + rk[1]) * 0.5, (lk[2] + rk[2]) * 0.5];
+            }
             const built = new Array(ns2);
             for (let k = 0; k < ns2; k++) {
                 const src = frames && frames[k];
                 if (src) { built[k] = src; continue; }
-                if (!eL[k] || !eR[k]) continue;
+                const lk = eL[k], rk = eR[k];
+                if (!lk || !rk) continue;
                 const prev = cen[k - 1] || cen[k];
                 const next = cen[k + 1] || cen[k];
-                let t = sub(next, prev);
-                if (len3(t[0], t[1], t[2]) < 1e-9) t = [1, 0, 0];
-                const w = sub(eR[k], eL[k]);
-                built[k] = { n: normv(cross(t, w)), t: normv(t), w: normv(w) };
+                let tx = next[0] - prev[0], ty = next[1] - prev[1], tz = next[2] - prev[2];
+                let tl = Math.sqrt(tx * tx + ty * ty + tz * tz);
+                if (tl < 1e-9) { tx = 1; ty = 0; tz = 0; tl = 1; }
+                const wx = rk[0] - lk[0], wy = rk[1] - lk[1], wz = rk[2] - lk[2];
+                const nx = ty * wz - tz * wy, ny = tz * wx - tx * wz, nz = tx * wy - ty * wx;
+                const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+                const wl = Math.sqrt(wx * wx + wy * wy + wz * wz) || 1;
+                built[k] = {
+                    n: [nx / nl, ny / nl, nz / nl],
+                    t: [tx / tl, ty / tl, tz / tl],
+                    w: [wx / wl, wy / wl, wz / wl],
+                };
             }
             frames = built;
             if (!e.frames) {
@@ -6082,139 +6044,13 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKe
         });
         e.L = null; e.R = null; e.frames = null;
     }
+    return pieceFrame;
+}
 
-
-    const hashQ = window.__edgeQuantum || 1000;
-    const hashAt = (o) => (
-        Math.imul(Math.round(M[o] * hashQ), 73856093)
-        ^ Math.imul(Math.round(M[o + 1] * hashQ), 19349663)
-        ^ Math.imul(Math.round(M[o + 2] * hashQ), 83492791)
-    ) >>> 0;
-    const wantEdges = !!P0.ink || contactEdges.length > 0;
-    const retainScratch = nFaces <= 65536;
-    const scProbeOn = !!window.__scProbe;
-    let H = null;
-    let hasH = null;
-    if (wantEdges && scProbeOn) {
-        const needH = nFaces * 4;
-        H = _bmH.length >= needH ? _bmH : new Uint32Array(needH);
-        hasH = _bmHasH.length >= nFaces ? _bmHasH : new Uint8Array(nFaces);
-        if (retainScratch && nFaces <= 65536) {
-            if (H !== _bmH) _bmH = H;
-            if (hasH !== _bmHasH) _bmHasH = hasH;
-        }
-        hasH.fill(0, 0, nFaces);
-    }
-    const deferGhost = !stationDraw && !scProbeOn;
-    const edgeFactor = deferGhost ? (nFaces > 4096 ? 1.65 : 2.5) : 2.5;
-    let gCap = wantEdges ? Math.max(1024, (faces.length * edgeFactor) | 0) : 0;
-    let gN = 0;
-    let gHead = null;
-    let gTail = null;
-    let emCap = 0;
-    let emMask = 0;
-    let emKey = null;
-    let emVal = null;
-    const emGrow = () => {
-        const oldK = emKey; const oldV = emVal; const oldCap = emCap;
-        emCap *= 2; emMask = emCap - 1;
-        const nk = _bmEmKey.length >= emCap ? _bmEmKey : new Uint32Array(emCap);
-        const nv = _bmEmVal.length >= emCap ? _bmEmVal : new Int32Array(emCap);
-        if (retainScratch && emCap <= 262144) { _bmEmKey = nk; _bmEmVal = nv; }
-        nv.fill(-1, 0, emCap);
-        for (let i = 0; i < oldCap; i++) {
-            const v = oldV[i];
-            if (v < 0) continue;
-            const k = oldK[i];
-            let s = (Math.imul(k, 2654435761) >>> 0) & emMask;
-            while (nv[s] >= 0) s = (s + 1) & emMask;
-            nk[s] = k; nv[s] = v;
-        }
-        emKey = nk; emVal = nv;
-    };
-    const gGrow = () => {
-        if (typeof window !== 'undefined') window.__gGrow = (window.__gGrow || 0) + 1;
-        const oldN = gN > 0 ? gN - 1 : 0;
-        while (gCap < gN) gCap *= 2;
-        if (gHead.length >= gCap && gTail.length >= gCap) return;
-        const h2 = new Int32Array(gCap); h2.set(gHead.subarray(0, oldN)); gHead = h2;
-        const t2 = new Int32Array(gCap); t2.set(gTail.subarray(0, oldN)); gTail = t2;
-        if (retainScratch && gCap <= 262144) { _bmGHead = h2; _bmGTail = t2; }
-    };
-    const E_F = 15;
-    const E_I = stationDraw ? 10 : 6;
-    const E_RES = stationDraw ? 9 : 5;
-    const EB_TWO = 1; const EB_NOINK = 2; const EB_STICK = 4;
-    const EB_FULL = 8; const EB_SEAM = 16; const EB_OUTER = 32;
-    const EB_COL = 64; const EB_N0 = 128; const EB_N1 = 256;
-    const EB_CROSS = 512;
-    const EB_ALONG = 1024;
-    let eCap = gCap;
-    let eF = null;
-    let eIn = null;
-    let eHi = null;
-    let eNext = null;
-    let eN = 0;
-    if (wantEdges) {
-        gHead = _bmGHead.length >= gCap ? _bmGHead : new Int32Array(gCap);
-        gTail = _bmGTail.length >= gCap ? _bmGTail : new Int32Array(gCap);
-        if (gHead.length > gCap && gTail.length > gCap) {
-            gCap = Math.min(gHead.length, gTail.length);
-        }
-        if (retainScratch) {
-            if (gHead !== _bmGHead) _bmGHead = gHead;
-            if (gTail !== _bmGTail) _bmGTail = gTail;
-        }
-        emCap = _bmPow2(gCap * 2);
-        emMask = emCap - 1;
-        emKey = _bmEmKey.length >= emCap ? _bmEmKey : new Uint32Array(emCap);
-        emVal = _bmEmVal.length >= emCap ? _bmEmVal : new Int32Array(emCap);
-        if (retainScratch && emCap <= 262144) {
-            if (emKey !== _bmEmKey) _bmEmKey = emKey;
-            if (emVal !== _bmEmVal) _bmEmVal = emVal;
-        }
-        emVal.fill(-1, 0, emCap);
-        const needEF = eCap * E_F;
-        const needEI = eCap * E_I;
-        eF = _bmEF.length >= needEF ? _bmEF : new Float32Array(needEF);
-        eIn = _bmEIn.length >= needEI ? _bmEIn : new Int32Array(needEI);
-        eHi = _bmEHi.length >= eCap ? _bmEHi : new Uint32Array(eCap);
-        eNext = _bmENext.length >= eCap ? _bmENext : new Int32Array(eCap);
-        const minSharedE = Math.min(
-            Math.floor(eF.length / E_F),
-            Math.floor(eIn.length / E_I),
-            eHi.length,
-            eNext.length
-        );
-        if (minSharedE > eCap) eCap = minSharedE;
-        if (retainScratch) {
-            if (eF !== _bmEF) _bmEF = eF;
-            if (eIn !== _bmEIn) _bmEIn = eIn;
-            if (eHi !== _bmEHi) _bmEHi = eHi;
-            if (eNext !== _bmENext) _bmENext = eNext;
-        }
-    }
-    const eGrow = () => {
-        if (typeof window !== 'undefined') window.__eGrow = (window.__eGrow || 0) + 1;
-        const oldN = eN > 0 ? eN - 1 : 0;
-        while (eCap < eN) eCap *= 2;
-        const f2 = new Float32Array(eCap * E_F); f2.set(eF.subarray(0, oldN * E_F)); eF = f2;
-        const i2 = new Int32Array(eCap * E_I); i2.set(eIn.subarray(0, oldN * E_I)); eIn = i2;
-        const h2 = new Uint32Array(eCap); h2.set(eHi.subarray(0, oldN)); eHi = h2;
-        const n2 = new Int32Array(eCap); n2.set(eNext.subarray(0, oldN)); eNext = n2;
-        if (retainScratch && eCap <= 262144) {
-            _bmEF = f2; _bmEIn = i2; _bmEHi = h2; _bmENext = n2;
-        }
-    };
-    const eSc = window.__scProbe ? {} : null;
-    const eOther = window.__scProbe ? {} : null;
-
-    pieceRails.clear();
-    const _m0Scratch = [0, 0, 0];
-    const _vScratch = [0, 0, 0];
+function _bmAssignFaceNormals(faces, M, hasM, nLenOf, pieceFrame, scale, VR, inv, invScale, persp0, fl0, w2, h2,
+    i00, i01, i02, i10, i11, i12, i20, i21, i22, dMx, dMy, dMz, SM, smOff, rowsUnused) {
     const scNormalCheckOn = typeof window !== 'undefined' && window.__stationNormalCheck === true;
     const scStatNormTrack = typeof window !== 'undefined';
-    mark('pieceFrames');
     let prevPieceId = undefined;
     let prevPieceFrame = null;
     for (let fi = 0; fi < faces.length; fi++) {
@@ -6225,11 +6061,16 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKe
         let isQuad = true;
         if (!hasM[fi]) {
             if (f.q.length === 4) {
-                cornersInto(fi, f.q);
+                _bmUnprojQuadScaleInto(M, hasM, fi, f.q, scale, invScale, persp0, fl0, w2, h2,
+                    i00, i01, i02, i10, i11, i12, i20, i21, i22, dMx, dMy, dMz);
             } else {
                 isQuad = false;
                 m = f.q.map((p) => apply(inv, unproject(p, scale)));
-                storeM(fi, m);
+                for (let k = 0; k < m.length; k++) {
+                    const c = m[k]; const o = mb + k * 3;
+                    M[o] = c[0]; M[o + 1] = c[1]; M[o + 2] = c[2];
+                }
+                hasM[fi] = 1;
             }
         }
         const pidF = f.pieceId;
@@ -6299,9 +6140,7 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKe
             f._outN = on;
             f._inkN = on;
             f._emitOK = 1;
-            if (scStatNormTrack) {
-                window.__stationNormals = (window.__stationNormals || 0) + 1;
-            }
+            if (scStatNormTrack) window.__stationNormals = (window.__stationNormals || 0) + 1;
             continue;
         }
         const sideSign = f.surf === 2 ? -1 : 1;
@@ -6317,27 +6156,27 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKe
         let wsA = null;
         if (frA && isRibFace) {
             nn = frA.n;
-        } else if (isRibSide && (wsA = wSigned(frA, sideSign))) {
+        } else if (isRibSide && (wsA = _bmWSigned(frA, sideSign))) {
             nn = wsA;
         } else {
             const nl = nLen || 1;
             nn = [nx / nl, ny / nl, nz / nl];
             nnOwn = true;
             if ((f.stick || f.cap) && f.nl !== undefined) {
-                const rn = applyInto(RN, VR, nn);
+                const rn = applyInto(_bmRN, VR, nn);
                 if (f.cap) {
-                    _m0Scratch[0] = M[mb]; _m0Scratch[1] = M[mb + 1]; _m0Scratch[2] = M[mb + 2];
-                    applyInto(_vScratch, VR, _m0Scratch);
-                    const vdF = viewVecAt(_vScratch);
+                    _bmM0[0] = M[mb]; _bmM0[1] = M[mb + 1]; _bmM0[2] = M[mb + 2];
+                    applyInto(_bmVS, VR, _bmM0);
+                    const vdF = viewVecAt(_bmVS);
                     if ((dotv(rn, vdF) < 0) !== (f.nl < 0)) nn = negOf(nn, true);
                 } else {
                     const dot = (rn[0] * LIT_L[0] + rn[1] * LIT_L[1] + rn[2] * LIT_L[2]) / LIT_LM;
                     if ((dot < 0) !== (f.nl < 0)) nn = negOf(nn, true);
                 }
             } else if (f.oB !== undefined && f.oB !== 0) {
-                _m0Scratch[0] = M[mb]; _m0Scratch[1] = M[mb + 1]; _m0Scratch[2] = M[mb + 2];
-                applyInto(_vScratch, VR, _m0Scratch);
-                const zAtCapture = dotv(applyInto(RN, VR, nn), viewVecAt(_vScratch));
+                _bmM0[0] = M[mb]; _bmM0[1] = M[mb + 1]; _bmM0[2] = M[mb + 2];
+                applyInto(_bmVS, VR, _bmM0);
+                const zAtCapture = dotv(applyInto(_bmRN, VR, nn), viewVecAt(_bmVS));
                 if ((zAtCapture < 0) !== (f.oB < 0)) nn = negOf(nn, true);
             }
         }
@@ -6376,69 +6215,51 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKe
             if (!(frA && (broadFace || isRibSide))) {
                 let tv;
                 if (f.tan) {
-                    TS[0] = f.tan[0] / scale; TS[1] = -f.tan[1] / scale; TS[2] = f.tan[2];
-                    tv = applyInto(TV, inv, TS);
+                    _bmTS[0] = f.tan[0] / scale; _bmTS[1] = -f.tan[1] / scale; _bmTS[2] = f.tan[2];
+                    tv = applyInto(_bmTV, inv, _bmTS);
                 } else {
-                    tv = TX;
+                    tv = _bmTX;
                 }
                 const tl = len3(tv[0], tv[1], tv[2]) || 1;
                 tt = [tv[0] / tl, tv[1] / tl, tv[2] / tl];
             }
-            const nA = isRibFace ? (frA ? frA.n : nn) : (isRibSide ? (wsA || wSigned(frA, sideSign) || nn) : nn);
+            const nA = isRibFace ? (frA ? frA.n : nn) : (isRibSide ? (wsA || _bmWSigned(frA, sideSign) || nn) : nn);
             const nB = isRibFace ? (frB ? frB.n : nA)
-                : (isRibSide ? (wSigned(frB, sideSign) || nA) : nA);
+                : (isRibSide ? (_bmWSigned(frB, sideSign) || nA) : nA);
             const nFlat = isRibFace ? ((pf && pf.nMean) || nA)
-                : (isRibSide ? (wFlat || wsA || wSigned(frA, sideSign) || nn) : nn);
+                : (isRibSide ? (wFlat || wsA || _bmWSigned(frA, sideSign) || nn) : nn);
             const tA = (frA && (isRibFace || isRibSide)) ? frA.t : tt;
             const tB = (frB && (isRibFace || isRibSide)) ? frB.t : tA;
             f._nA = nA; f._nB = nB; f._nFlat = nFlat; f._tA = tA; f._tB = tB;
         }
         f._emitOK = 1;
     }
+}
 
-    // THE VERTEX WELD IS GONE. It averaged the normals of every face meeting
-    // at a shared position, to hide a discontinuity that no longer exists:
-    // pieces disagreed at their shared station only because the frame was
-    // REBUILT from the projected rails, with a one-sided tangent over a
-    // two-station piece. `_frameProbe` hands over the renderer's own frame,
-    // which is continuous across pieces by construction - measured, `welded`
-    // and `station` came out identical to the pixel once it was in.
-    //
-    // Deleting it takes the smoothing-angle threshold and the surface-class
-    // keying with it, both of which existed only to stop the averaging from
-    // rounding off creases it should not have been touching in the first place.
-
-    // ITS INSTANCE INDEX IS ITS IDENTITY. The fill pass writes gl_InstanceID
-    // into an ID buffer, so a face's index in the DRAW - not in this array,
-    // which also holds faces that were skipped - is what the outline compares
-    // against.
-    mark('normals');
+function _bmEmitFillRows(faces, M, rowsUnused, data) {
+    if (rowsUnused) {
+        for (let fi = 0; fi < faces.length; fi++) {
+            const f = faces[fi];
+            if (!f._emitOK) continue;
+            f.q = null;
+        }
+        return 0;
+    }
+    const dbuf = data.buffer;
+    const df32 = new Float32Array(dbuf);
+    const di32 = new Int32Array(dbuf);
+    const di16 = new Int16Array(dbuf);
+    const du8 = new Uint8Array(dbuf);
     let foIdx = 0;
     for (let fi = 0; fi < faces.length; fi++) {
         const f = faces[fi];
         if (!f._emitOK) continue;
-        // STRAIGHT OUT OF THE FLAT STORE, the only reader of the corners here
-        // being the twelve floats copied into the instance row below.
         const mb = fi * 12;
-        // 🔴 THE DEPTH RANGE AND THE CORNERS' RELEASE STILL HAPPEN. Where the
-        // row is not wanted this loop is only those two things: zMin/zMax is
-        // read by the draw whichever buffer the instances come from, and `f.q`
-        // is the PRIM's arrays, which the face list would otherwise hold alive
-        // through the two most expensive passes in the build.
-        if (rowsUnused) {
-            for (let qi = 0; qi < f.q.length; qi++) {
-                const z = f.q[qi][2];
-                if (z < zMin) zMin = z;
-                if (z > zMax) zMax = z;
-            }
-            f.q = null;
-            continue;
-        }
         const c = f.c;
         const nA = f._nA; const nB = f._nB;
         const tA = f._tA; const tB = f._tB;
-        const fo = f._outN || nA;              // outward normal, for culling
-        const nf = f._nFlat || nA;             // flat shading normal
+        const fo = f._outN || nA;
+        const nf = f._nFlat || nA;
         const fw = foIdx * FILL_WORDS, fh = foIdx * FILL_I16S, fb = foIdx * FILL_BYTES;
         df32[fw] = M[mb]; df32[fw + 1] = M[mb + 1]; df32[fw + 2] = M[mb + 2];
         df32[fw + 3] = M[mb + 3]; df32[fw + 4] = M[mb + 4]; df32[fw + 5] = M[mb + 5];
@@ -6465,685 +6286,663 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKe
         df32[fw + 22] = f.res || 0;
         df32[fw + 23] = f.pal === undefined ? -1 : f.pal;
         foIdx++;
-        const fq = f.q;
-        if (fq.length === 4) {
-            const z0 = fq[0][2], z1 = fq[1][2], z2 = fq[2][2], z3 = fq[3][2];
-            if (z0 < zMin) zMin = z0; if (z0 > zMax) zMax = z0;
-            if (z1 < zMin) zMin = z1; if (z1 > zMax) zMax = z1;
-            if (z2 < zMin) zMin = z2; if (z2 > zMax) zMax = z2;
-            if (z3 < zMin) zMin = z3; if (z3 > zMax) zMax = z3;
-        } else {
-            for (let qi = 0; qi < fq.length; qi++) {
-                const z = fq[qi][2];
-                if (z < zMin) zMin = z;
-                if (z > zMax) zMax = z;
-            }
-        }
-        // THE LAST READ OF THE VIEW-SPACE CORNERS, so let them go. They are
-        // the PRIM's own arrays - four three-element arrays a face, which the
-        // face list keeps alive long after `prims.length = 0` has been called
-        // on the assumption that dropping the list drops the geometry. On a
-        // ribosome that is 188,738 faces still holding their prim's corners
-        // through the two most expensive passes in the build.
         f.q = null;
     }
-    // NO UPLOAD HERE. This function builds ONE HALF of a mesh and the halves
-    // are concatenated before anything reaches the card - see makeResident.
-    mark('facesAndEmit');
-    // ---- EDGES, only when something is going to draw them -----------------
-    // This is 91% of a build: on 9FOG the edge table costs 519 ms and turning
-    // it into instances another 401 ms, against 93 ms for the fills. None of it
-    // is wanted unless the outline is on, and the outline is a checkbox.
-    //
-    // Skipped when it is off. `edgeCount = 0` is what drawInk sees, and the
-    // page rebuilds if the outline is switched on later - a build the user
-    // asked for by ticking the box, rather than one paid on every structure.
-    // ...and the pass runs for the strokes alone when the outline is off: a
-    // contact is not an outline and switching the outline off must not delete
-    // it. With neither, the whole 91% is skipped exactly as before.
-    const wantOutline = !!P0.ink;
-    let partEdges = 0;               // this half's outline instances
-    let edUp = null;
-    let edSrcUp = null;             // ...and where each of those rows came from
-    window.__edgeStats = { edges: 0, faces: faces.length, skipped: !wantEdges };
-    if (wantEdges) {
-        // ---- EDGES, second pass ------------------------------------------------
-        // INTERIOR FACES FIRST. Where two solids are butted together - consecutive
-        // bond boxes of a side chain, consecutive ribbon pieces - each contributes
-        // its own end cap and the two land on exactly the same four corners. Those
-        // caps are inside the joined shape, and their rims are the "extra lines
-        // between bonds" and the lines across a helix. The renderer solves the
-        // same problem by refusing to emit them ("cap rings are dropped at any atom
-        // that carries another bond"); here the faces are already built, so the
-        // equivalent is to weld - a quad that appears twice is interior, and both
-        // copies drop out along with every edge they would have contributed.
-        // A ZERO-THICKNESS PIECE IS NOT AN INTERIOR SEAM, and the weld cannot
-        // tell them apart by geometry: both are two coincident quads with
-        // opposing normals. The difference is what lies between them - solid
-        // for a seam, NOTHING for a flat ribbon, which is one surface with two
-        // sides.
-        //
-        // Richardson gives a helix RICH_TH_REL.H = 0, so this is not a corner
-        // case: welding them deleted both faces of every helix in the default
-        // preset, the rails contributed no edges, and helices came out with no
-        // outline at all while everything around them had one. What the weld
-        // must skip is exactly the faces coincident along their WHOLE length -
-        // both stations thin - which is what sheetA && sheetB marks. Splitting
-        // the old single `sheet` flag into a per-station pair once left this
-        // test reading a field that no longer existed, and every helix welded
-        // itself away again: the same failure arriving from the other side.
-        //
-        // The key is order-independent - the sum AND the xor of the corner
-        // hashes - so two quads on the same four corners agree however their
-        // windings differ, which is what the weld is asking.
-        // ---- THE CROSS EDGES NOTHING CAN EMIT ---------------------------
-        //
-        // A rib quad is [A[k], B[k], B[k+1], A[k+1]], so edges 0-1 and 2-3 run
-        // ACROSS the strip. The reference never inks across a ribbon, so a rib
-        // face registers them as GHOSTS - counted, never drawn - and they exist
-        // solely so the flat CAP at a piece end finds a second normal there.
-        //
-        // 🔴 AWAY FROM A PIECE END THAT SECOND CLAIMANT IS ANOTHER GHOST, AND
-        // AN EDGE WITH NO REAL FACE IS NEVER EMITTED. So the pair is a Map
-        // lookup, a chain walk and a dozen writes apiece to produce nothing:
-        // half of every rib face's four addEdge calls, about 30,000 of the
-        // 70,000 on 1AOI. The table is 42-46% of a ribbon build
-        // (tests/edge_phases.py), and this is the half of it that is provably
-        // wasted.
-        //
-        let hasStepQuad = false;
-        let nCaps = 0; let nRibs = 0;
-        let nWeldCand = 0;
-        const weldCands = (!scProbeOn && wantOutline)
-            ? (_bmWeldCands.length >= nFaces ? _bmWeldCands : (_bmWeldCands = new Int32Array(nFaces)))
-            : null;
-        let weldList = weldCands;
+    return foIdx;
+}
+
+function _bmWeldInterior(faces, M, hasM, nFaces, scProbeOn, wantOutline, hashQ, retainScratch, H, hasH) {
+    let hasStepQuad = false;
+    let nCaps = 0; let nRibs = 0;
+    let nWeldCand = 0;
+    const weldList = (!scProbeOn && wantOutline)
+        ? (_bmWeldCands.length >= nFaces ? _bmWeldCands : (_bmWeldCands = new Int32Array(nFaces)))
+        : null;
+    for (let fi = 0; fi < faces.length; fi++) {
+        const f = faces[fi];
+        if (f.surf !== undefined) {
+            if (f.surf >= 4) nCaps += 1; else nRibs += 1;
+        }
+        if (f.gA && f.gB) hasStepQuad = true;
+        if (f.cap || f.stick || f.plate || f.surf === undefined) {
+            if (weldList) weldList[nWeldCand] = fi;
+            nWeldCand += 1;
+        }
+    }
+    if (hasStepQuad) {
+        const normDonor = new Map();
         for (let fi = 0; fi < faces.length; fi++) {
             const f = faces[fi];
-            if (f.surf !== undefined) {
-                if (f.surf >= 4) nCaps += 1; else nRibs += 1;
-            }
-            if (f.gA && f.gB) hasStepQuad = true;
-            if (f.cap || f.stick || f.plate || f.surf === undefined) {
-                if (weldList) weldList[nWeldCand] = fi;
-                nWeldCand += 1;
+            if (!(f.gA && f.gB) && f.pieceId !== undefined && f.surf !== undefined && f._inkN) {
+                const k2 = f.pieceId * 16 + f.surf;
+                if (!normDonor.has(k2)) normDonor.set(k2, f._inkN);
             }
         }
-        if (hasStepQuad) {
-            const normDonor = new Map();
-            for (let fi = 0; fi < faces.length; fi++) {
-                const f = faces[fi];
-                if (!(f.gA && f.gB) && f.pieceId !== undefined && f.surf !== undefined && f._inkN) {
-                    const k2 = f.pieceId * 16 + f.surf;
-                    if (!normDonor.has(k2)) normDonor.set(k2, f._inkN);
-                }
-            }
-            for (let fi = 0; fi < faces.length; fi++) {
-                const f = faces[fi];
-                if (!(f.gA && f.gB)) continue;
-                const d = normDonor.get(f.pieceId * 16 + f.surf);
-                if (d) f._inkN = d;
-            }
-        }
-        let nInterior = 0;
-        if (wantOutline && (scProbeOn || nWeldCand > 0)) {
-            const fsCap = _bmPow2(scProbeOn ? nFaces * 2 : nWeldCand * 2, scProbeOn ? 1024 : 64);
-            const fsMask = fsCap - 1;
-            const fsKeyA = _bmFsKeyA.length >= fsCap ? _bmFsKeyA : new Uint32Array(fsCap);
-            const fsKeyB = _bmFsKeyB.length >= fsCap ? _bmFsKeyB : new Uint32Array(fsCap);
-            const fsVal = _bmFsVal.length >= fsCap ? _bmFsVal : new Int32Array(fsCap);
-            if (retainScratch && fsCap <= 262144) {
-                if (fsKeyA !== _bmFsKeyA) _bmFsKeyA = fsKeyA;
-                if (fsKeyB !== _bmFsKeyB) _bmFsKeyB = fsKeyB;
-                if (fsVal !== _bmFsVal) _bmFsVal = fsVal;
-            }
-            fsVal.fill(-1, 0, fsCap);
-            const loopLim = scProbeOn ? faces.length : nWeldCand;
-            for (let wi = 0; wi < loopLim; wi++) {
-                const fi = scProbeOn ? wi : weldList[wi];
-                const f = faces[fi];
-                if (!hasM[fi]) continue;
-                if (f.sheetA && f.sheetB) continue;
-                const base = fi * 12;
-                const c0 = (Math.imul(Math.round(M[base] * hashQ), 73856093) ^ Math.imul(Math.round(M[base + 1] * hashQ), 19349663) ^ Math.imul(Math.round(M[base + 2] * hashQ), 83492791)) >>> 0;
-                const c1 = (Math.imul(Math.round(M[base + 3] * hashQ), 73856093) ^ Math.imul(Math.round(M[base + 4] * hashQ), 19349663) ^ Math.imul(Math.round(M[base + 5] * hashQ), 83492791)) >>> 0;
-                const c2 = (Math.imul(Math.round(M[base + 6] * hashQ), 73856093) ^ Math.imul(Math.round(M[base + 7] * hashQ), 19349663) ^ Math.imul(Math.round(M[base + 8] * hashQ), 83492791)) >>> 0;
-                const c3 = (Math.imul(Math.round(M[base + 9] * hashQ), 73856093) ^ Math.imul(Math.round(M[base + 10] * hashQ), 19349663) ^ Math.imul(Math.round(M[base + 11] * hashQ), 83492791)) >>> 0;
-                if (H) {
-                    const hb = fi * 4;
-                    H[hb] = c0; H[hb + 1] = c1; H[hb + 2] = c2; H[hb + 3] = c3;
-                    hasH[fi] = 1;
-                }
-                const a = (c0 + c1 + c2 + c3) >>> 0;
-                const b = (1 ^ c0 ^ c1 ^ c2 ^ c3) >>> 0;
-                if (scProbeOn) f._fkey = a * 4294967296 + b;
-                let idx = ((Math.imul(a, 2654435761) ^ b) >>> 0) & fsMask;
-                let prev = fsVal[idx];
-                while (prev >= 0 && (fsKeyA[idx] !== a || fsKeyB[idx] !== b)) {
-                    idx = (idx + 1) & fsMask;
-                    prev = fsVal[idx];
-                }
-                if (prev < 0) {
-                    fsKeyA[idx] = a; fsKeyB[idx] = b; fsVal[idx] = fi;
-                    continue;
-                }
-                const p = faces[prev];
-                if (!p._interior) { p._interior = 1; nInterior++; }
-                if (!f._interior) { f._interior = 1; nInterior++; }
-            }
-        }
-        mark('weld');
-        if (window.__scProbe) {
-            const kinds = new Map();
-            for (const f of faces) {
-                if (f._fkey === undefined || !f._fkey) continue;
-                let e = kinds.get(f._fkey);
-                if (!e) kinds.set(f._fkey, e = {a: 0, b: 0});
-                if (f.sc) e.a++; else e.b++;
-            }
-            let welds = 0; let mixed = 0;
-            for (const e of kinds.values()) {
-                if (e.a + e.b < 2) continue;
-                welds++;
-                if (e.a && e.b) mixed++;
-            }
-            const P = window.__scProbe;
-            P.welds = (P.welds || 0) + welds;
-            P.mixedWelds = (P.mixedWelds || 0) + mixed;
-            P.scFaces = (P.scFaces || 0) + faces.filter((f) => f.sc).length;
-            P.stickFaces = (P.stickFaces || 0) + faces.filter((f) => f.stick).length;
-            P.faces = (P.faces || 0) + faces.length;
-        }
-        const ownLo = new Uint32Array(4);
-        const ownHi = new Uint32Array(4);
-        const richMode = !!P0.rich;
-        let ghLo = null; let ghHi = null; let ghFi = null;
-        let ghCap = 0; let ghN = 0;
-        if (wantOutline && deferGhost && nRibs > 0) {
-            ghCap = Math.max(64, nRibs * 2);
-            ghLo = _bmGhLo.length >= ghCap ? _bmGhLo : new Uint32Array(ghCap);
-            ghHi = _bmGhHi.length >= ghCap ? _bmGhHi : new Uint32Array(ghCap);
-            ghFi = _bmGhFi.length >= ghCap ? _bmGhFi : new Uint32Array(ghCap);
-            if (retainScratch) {
-                if (ghLo !== _bmGhLo) _bmGhLo = ghLo;
-                if (ghHi !== _bmGhHi) _bmGhHi = ghHi;
-                if (ghFi !== _bmGhFi) _bmGhFi = ghFi;
-            }
-        }
-        for (let fi = 0; wantOutline && fi < faces.length; fi++) {
+        for (let fi = 0; fi < faces.length; fi++) {
             const f = faces[fi];
-            if (!hasM[fi] || f._interior) continue;
-            const stepQuad = !!(f.gA && f.gB);
-            const mBase = fi * 12;
-            if ((f.surf === undefined || f.surf >= 2) && nLenOf[fi] < 1e-6) continue;
-            const alongOnly = !f.stick && f.surf !== undefined && f.surf < 4 && !f.fullOutline;
-            const fInkN = f._inkN; const fStick = !!f.stick;
-            const fPal = f.palInk === undefined ? f.pal : f.palInk;
-            const fTwo = !!f.two; const fNoInk = !!f.noInk; const fCol = f.c || null;
-            const fFull = !!f.fullOutline; const fOuter = !!f.outerOnly;
-            const fSc = !!f.sc;
-            const fRes = f.res || 0;
-            let h0, h1, h2, h3;
-            if (hasH && hasH[fi]) {
+            if (!(f.gA && f.gB)) continue;
+            const d = normDonor.get(f.pieceId * 16 + f.surf);
+            if (d) f._inkN = d;
+        }
+    }
+    let nInterior = 0;
+    if (wantOutline && (scProbeOn || nWeldCand > 0)) {
+        const fsCap = _bmPow2(scProbeOn ? nFaces * 2 : nWeldCand * 2, scProbeOn ? 1024 : 64);
+        const fsMask = fsCap - 1;
+        const fsKeyA = _bmFsKeyA.length >= fsCap ? _bmFsKeyA : new Uint32Array(fsCap);
+        const fsKeyB = _bmFsKeyB.length >= fsCap ? _bmFsKeyB : new Uint32Array(fsCap);
+        const fsVal = _bmFsVal.length >= fsCap ? _bmFsVal : new Int32Array(fsCap);
+        if (retainScratch && fsCap <= 262144) {
+            if (fsKeyA !== _bmFsKeyA) _bmFsKeyA = fsKeyA;
+            if (fsKeyB !== _bmFsKeyB) _bmFsKeyB = fsKeyB;
+            if (fsVal !== _bmFsVal) _bmFsVal = fsVal;
+        }
+        fsVal.fill(-1, 0, fsCap);
+        const loopLim = scProbeOn ? faces.length : nWeldCand;
+        for (let wi = 0; wi < loopLim; wi++) {
+            const fi = scProbeOn ? wi : weldList[wi];
+            const f = faces[fi];
+            if (!hasM[fi]) continue;
+            if (f.sheetA && f.sheetB) continue;
+            const base = fi * 12;
+            const c0 = (Math.imul(Math.round(M[base] * hashQ) | 0, 73856093) ^ Math.imul(Math.round(M[base + 1] * hashQ) | 0, 19349663) ^ Math.imul(Math.round(M[base + 2] * hashQ) | 0, 83492791)) >>> 0;
+            const c1 = (Math.imul(Math.round(M[base + 3] * hashQ) | 0, 73856093) ^ Math.imul(Math.round(M[base + 4] * hashQ) | 0, 19349663) ^ Math.imul(Math.round(M[base + 5] * hashQ) | 0, 83492791)) >>> 0;
+            const c2 = (Math.imul(Math.round(M[base + 6] * hashQ) | 0, 73856093) ^ Math.imul(Math.round(M[base + 7] * hashQ) | 0, 19349663) ^ Math.imul(Math.round(M[base + 8] * hashQ) | 0, 83492791)) >>> 0;
+            const c3 = (Math.imul(Math.round(M[base + 9] * hashQ) | 0, 73856093) ^ Math.imul(Math.round(M[base + 10] * hashQ) | 0, 19349663) ^ Math.imul(Math.round(M[base + 11] * hashQ) | 0, 83492791)) >>> 0;
+            if (H) {
                 const hb = fi * 4;
-                h0 = H[hb]; h1 = H[hb + 1]; h2 = H[hb + 2]; h3 = H[hb + 3];
-            } else {
-                h0 = hashAt(mBase); h1 = hashAt(mBase + 3);
-                h2 = hashAt(mBase + 6); h3 = hashAt(mBase + 9);
+                H[hb] = c0; H[hb + 1] = c1; H[hb + 2] = c2; H[hb + 3] = c3;
+                hasH[fi] = 1;
             }
-            const allDistinct = (h0 !== h1 && h1 !== h2 && h2 !== h3 && h3 !== h0
-                && h0 !== h2 && h1 !== h3);
-            let ownN = 0;
-            for (let i2 = 0; i2 < 4; i2++) {
-                if (stepQuad && (i2 === 0 || i2 === 2)) continue;
-                const ka = i2 === 0 ? h0 : i2 === 1 ? h1 : i2 === 2 ? h2 : h3;
-                const kb = i2 === 0 ? h1 : i2 === 1 ? h2 : i2 === 2 ? h3 : h0;
-                if (ka === kb) continue;
-                const lo = ka < kb ? ka : kb;
-                const other = ka < kb ? kb : ka;
-                if (!allDistinct) {
-                    let dup = false;
-                    for (let k2 = 0; k2 < ownN; k2++) {
-                        if (ownLo[k2] === lo && ownHi[k2] === other) { dup = true; break; }
-                    }
-                    if (dup) continue;
-                    if (ownN < 4) { ownLo[ownN] = lo; ownHi[ownN] = other; ownN++; }
-                }
-                const ghost = alongOnly && (i2 === 0 || i2 === 2);
-                if (ghost && deferGhost) {
-                    if (ghN >= ghCap) {
-                        ghCap = Math.max(ghCap * 2, ghN + 64);
-                        const l2 = new Uint32Array(ghCap); l2.set(ghLo.subarray(0, ghN)); ghLo = l2;
-                        const h2b = new Uint32Array(ghCap); h2b.set(ghHi.subarray(0, ghN)); ghHi = h2b;
-                        const f2b = new Uint32Array(ghCap); f2b.set(ghFi.subarray(0, ghN)); ghFi = f2b;
-                        if (retainScratch) { _bmGhLo = ghLo; _bmGhHi = ghHi; _bmGhFi = ghFi; }
-                    }
-                    ghLo[ghN] = lo;
-                    ghHi[ghN] = other;
-                    ghFi[ghN] = (fi << 2) | i2;
-                    ghN++;
-                    continue;
-                }
-                const oa = mBase + i2 * 3;
-                const ob = mBase + ((i2 + 1) & 3) * 3;
-                const seamCross = (i2 === 0 && f.gA) || (i2 === 2 && f.gB);
-                const crossEdge = !fStick && richMode && (i2 === 0 || i2 === 2)
-                    && f.surf !== undefined && f.surf < 4;
-                let slot = (Math.imul(lo, 2654435761) >>> 0) & emMask;
-                let g = emVal[slot];
-                while (g >= 0 && emKey[slot] !== lo) {
-                    slot = (slot + 1) & emMask;
-                    g = emVal[slot];
-                }
-                if (g < 0) {
-                    g = gN++;
-                    if (gN > gCap) gGrow();
-                    gHead[g] = -1; gTail[g] = -1;
-                    emKey[slot] = lo; emVal[slot] = g;
-                    if (gN * 2 >= emCap) emGrow();
-                }
-                let e = -1;
-                for (let x = gHead[g]; x >= 0; x = eNext[x]) {
-                    if (eHi[x] === other) { e = x; break; }
-                }
-                if (e < 0) {
-                    e = eN++;
-                    if (eN > eCap) eGrow();
-                    const f0 = e * E_F;
-                    eF[f0] = M[oa]; eF[f0 + 1] = M[oa + 1]; eF[f0 + 2] = M[oa + 2];
-                    eF[f0 + 3] = M[ob]; eF[f0 + 4] = M[ob + 1]; eF[f0 + 5] = M[ob + 2];
-                    const i0 = e * E_I;
-                    eIn[i0] = 0; eIn[i0 + 1] = 0; eIn[i0 + 2] = 0;
-                    eIn[i0 + 3] = -1; eIn[i0 + 4] = 0;
-                    eIn[i0 + E_RES] = fRes;
-                    if (stationDraw) {
-                        eIn[i0 + 5] = oa; eIn[i0 + 6] = ob;
-                        eIn[i0 + 7] = -1; eIn[i0 + 8] = -1;
-                    }
-                    eHi[e] = other; eNext[e] = -1;
-                    if (gTail[g] < 0) gHead[g] = e; else eNext[gTail[g]] = e;
-                    gTail[g] = e;
-                }
-                const eb = e * E_I;
-                const ef = e * E_F;
-                let bits = eIn[eb + 4];
-                if (!ghost) eIn[eb]++;
-                if (fTwo && !ghost) bits |= EB_TWO;
-                if (fNoInk) bits |= EB_NOINK;
-                if (fStick) bits |= EB_STICK;
-                if (eSc) { if (fSc) eSc[e] = 1; else eOther[e] = 1; }
-                if (fFull && !ghost) bits |= EB_FULL;
-                if (seamCross) bits |= EB_SEAM;
-                if (crossEdge) bits |= EB_CROSS; else bits |= EB_ALONG;
-                if (fOuter && !ghost) bits |= EB_OUTER;
-                if (eIn[eb + 3] < 0 && fPal !== undefined && fPal >= 0) eIn[eb + 3] = fPal;
-                if (!(bits & EB_COL) && fCol && !ghost) {
-                    bits |= EB_COL;
-                    eF[ef + 12] = fCol.r; eF[ef + 13] = fCol.g; eF[ef + 14] = fCol.b;
-                }
-                eIn[eb + 1]++;
-                const nc = eIn[eb + 2];
-                if (nc === 0) {
-                    if (fInkN) {
-                        eF[ef + 6] = fInkN[0]; eF[ef + 7] = fInkN[1]; eF[ef + 8] = fInkN[2];
-                        bits |= EB_N0;
-                    }
-                    if (stationDraw) eIn[eb + 7] = (oa / 12) | 0;
-                    eIn[eb + 2] = 1;
-                } else if (nc === 1) {
-                    if (fInkN) {
-                        eF[ef + 9] = fInkN[0]; eF[ef + 10] = fInkN[1]; eF[ef + 11] = fInkN[2];
-                        bits |= EB_N1;
-                    }
-                    if (stationDraw) eIn[eb + 8] = (oa / 12) | 0;
-                    eIn[eb + 2] = 2;
-                }
-                eIn[eb + 4] = bits;
+            const a = (c0 + c1 + c2 + c3) >>> 0;
+            const b = (1 ^ c0 ^ c1 ^ c2 ^ c3) >>> 0;
+            if (scProbeOn) f._fkey = a * 4294967296 + b;
+            let idx = ((Math.imul(a, 2654435761) ^ b) >>> 0) & fsMask;
+            let prev = fsVal[idx];
+            while (prev >= 0 && (fsKeyA[idx] !== a || fsKeyB[idx] !== b)) {
+                idx = (idx + 1) & fsMask;
+                prev = fsVal[idx];
             }
+            if (prev < 0) {
+                fsKeyA[idx] = a; fsKeyB[idx] = b; fsVal[idx] = fi;
+                continue;
+            }
+            const p = faces[prev];
+            if (!p._interior) { p._interior = 1; nInterior++; }
+            if (!f._interior) { f._interior = 1; nInterior++; }
         }
-        // Probe deferred ghost cross-edges against existing real edges only (never allocating dead ghost-only entries).
-        for (let gi = 0; gi < ghN; gi++) {
-            const lo = ghLo[gi];
-            let slot = (Math.imul(lo, 2654435761) >>> 0) & emMask;
-            let g = emVal[slot];
-            while (g >= 0 && emKey[slot] !== lo) {
-                slot = (slot + 1) & emMask;
-                g = emVal[slot];
-            }
-            if (g < 0) continue;
-            const other = ghHi[gi];
-            let e = -1;
-            for (let x = gHead[g]; x >= 0; x = eNext[x]) {
-                if (eHi[x] === other) { e = x; break; }
-            }
-            if (e < 0) continue;
-            const pack = ghFi[gi];
-            const f = faces[pack >>> 2];
-            const i2 = pack & 3;
-            const eb = e * E_I;
-            const ef = e * E_F;
-            let bits = eIn[eb + 4];
-            if (f.noInk) bits |= EB_NOINK;
-            if ((i2 === 0 && f.gA) || (i2 === 2 && f.gB)) bits |= EB_SEAM;
-            if (richMode) bits |= EB_CROSS; else bits |= EB_ALONG;
-            const fPal = f.palInk === undefined ? f.pal : f.palInk;
-            if (eIn[eb + 3] < 0 && fPal !== undefined && fPal >= 0) eIn[eb + 3] = fPal;
-            eIn[eb + 1]++;
-            const nc = eIn[eb + 2];
-            const fInkN = f._inkN;
-            if (nc === 0) {
-                if (fInkN) { eF[ef + 6] = fInkN[0]; eF[ef + 7] = fInkN[1]; eF[ef + 8] = fInkN[2]; bits |= EB_N0; }
-                eIn[eb + 2] = 1;
-            } else if (nc === 1) {
-                if (fInkN) { eF[ef + 9] = fInkN[0]; eF[ef + 10] = fInkN[1]; eF[ef + 11] = fInkN[2]; bits |= EB_N1; }
-                eIn[eb + 2] = 2;
-            }
-            eIn[eb + 4] = bits;
+    }
+    if (typeof window !== 'undefined' && window.__scProbe) {
+        const kinds = new Map();
+        for (const f of faces) {
+            if (f._fkey === undefined || !f._fkey) continue;
+            let e = kinds.get(f._fkey);
+            if (!e) kinds.set(f._fkey, e = { a: 0, b: 0 });
+            if (f.sc) e.a++; else e.b++;
         }
+        let welds = 0; let mixed = 0;
+        for (const e of kinds.values()) {
+            if (e.a + e.b < 2) continue;
+            welds++;
+            if (e.a && e.b) mixed++;
+        }
+        const P = window.__scProbe;
+        P.welds = (P.welds || 0) + welds;
+        P.mixedWelds = (P.mixedWelds || 0) + mixed;
+        P.scFaces = (P.scFaces || 0) + faces.filter((f) => f.sc).length;
+        P.stickFaces = (P.stickFaces || 0) + faces.filter((f) => f.stick).length;
+        P.faces = (P.faces || 0) + faces.length;
+    }
+    return { nInterior, nCaps, nRibs };
+}
 
-        mark('table');
-        // ---- the edge instance buffer: p0, p1, n0, n1, always = 13 floats ----
-        if (window.__scProbe) {
-            let both = 0;
-            for (const k of Object.keys(eSc)) if (eOther[k]) both++;
-            const P = window.__scProbe;
-            P.edgesBothKinds = (P.edgesBothKinds || 0) + both;
-            P.edges = (P.edges || 0) + eN;
-        }
-        const creaseDeg = P0.creaseDeg;
-        const creaseCos = Math.cos(creaseDeg * Math.PI / 180);
-        // the fully-outlined surfaces' own threshold
-        const richDeg = RICH_CREASE_DEG;
-        const richCos = RICH_CREASE_COS;
-        // WHICH PRESET THIS MESH WAS BUILT UNDER. The rich crease rule applies
-        // to a strand and only in the Richardson preset; the preset cannot
-        // change without a rebuild, the letter can, so this is baked and the
-        // letter is not.
-        edgeRichPreset = !!P0.rich;
-        const edgeTotal = eN;
-        const edgeFlipFirst = !!window.__edgeFlipFirst;
-        const ed = new Uint32Array((edgeTotal + contactEdges.length * 2) * ED_FLOATS);
-        const edBuf = ed.buffer;
-        const ef32 = new Float32Array(edBuf);
-        const ei32 = new Int32Array(edBuf);
-        const ei16 = new Int16Array(edBuf);
-        const eu8 = new Uint8Array(edBuf);
-        // ...and its provenance, four integers a row. Only the surface edges
-        // have one: a contact is an annotation with its own endpoints and no
-        // station behind it, so those rows are left at -1 and the refresh skips
-        // them rather than inventing a source.
-        // Six a row: the two endpoint corners, the two faces whose normals it
-        // holds, how many faces are incident (which decides boundary against
-        // crease), and the crease cosine this edge was judged by, in millionths,
-        // or -1 where the rule is off. Enough to redo the classification as
-        // well as the geometry.
-        // 🔴 ONLY WHEN THE STATION PATH IS ON. Six integer writes an edge and an
-        // Int32Array the size of the edge table, on every rebuild - and a still
-        // structure, which never steps and so never arms the table, would pay
-        // all of it for nothing. Measured at 3-5% of a rebuild step, which is
-        // exactly the tax a feature has no business levying on people not
-        // using it.
-        //
-        // 🔴 AND THE GATE IS stationDraw. This once named a button instead,
-        // which was the wrong switch: the table is
-        // the machinery and the pin is a separate promise about the data - see
-        // wantStationTable in parts/ui.js, which turns exactly one of the two
-        // on. The table arms itself on any trajectory, pinned or not.
-        // SEVEN a row now, not six: the last is whether the letter decides
-        // this edge - see the note where it is written.
-        const edgeSrc = stationDraw
-            ? new Int32Array((edgeTotal + contactEdges.length * 2) * ED_SRC).fill(-1)
-            : null;
-        let so = 0;
-        let ei = 0;
-        let nBoundary = 0;
-        let nCrease = 0;
-        let nNonManifold = 0;
-        let nGhostOnly = 0;
-        // THE MAP'S OWN ORDER, still: it yields edges grouped by their first
-        // endpoint, the ink pass draws with the depth mask off so a later
-        // stroke paints over an earlier one, and emitting them in index order
-        // instead would be a picture change hiding inside a memory change.
-        const eA = [0, 0, 0]; const eB = [0, 0, 0];
-        for (let g = 0; g < gN; g++) for (let e = gHead[g]; e >= 0; e = eNext[e]) {
-            const eb = e * E_I;
-            const ef = e * E_F;
-            const bits = eIn[eb + 4];
-            // no face is allowed to ink here - a mid-strip cross edge, or the
-            // ring around a side chain's base, which is vetoed outright
-            // 🔴 A CROSS EDGE GETS A ROW EITHER WAY, and which frames draw it
-            // is decided per frame. It is the one edge whose existence follows
-            // the letter - a Richardson strand draws its creases, a loop does
-            // not - and an edge SET that follows the letter is a rebuild every
-            // time a strand appears. On a beta protein that is most steps of a
-            // trajectory: 4 of 5 on _traj_3ptb.pdb, 9.00 ms a step against
-            // 6.30 on the fast path.
-            //
-            // The rows cost what an extra instance costs and no more: a row
-            // that must not draw carries `always` -1 and the vertex shader
-            // clips it before it makes a fragment. Measured as an upper bound
-            // by drawing them all - 6.90 ms against 6.30 - against the 2.7 ms
-            // a rebuild costs on the same trajectory.
-            const byLetter = (bits & EB_CROSS) && !(bits & EB_ALONG);
-            const revive = !eIn[eb] && byLetter && stationDraw
-                && !(bits & EB_NOINK) && !(bits & EB_SEAM) && eIn[eb + 5] >= 0;
-            if (!revive && (!eIn[eb] || (bits & EB_NOINK) || (bits & EB_SEAM))) {
-                nGhostOnly++; continue;
-            }
+function _bmPrepEdgeState(nFaces, edgeFactor, retainScratch, scProbeOn) {
+    let gCap = Math.max(1024, (nFaces * edgeFactor) | 0);
+    _bm_retain = retainScratch;
+    _bm_E_I = stationDraw ? 10 : 6;
+    _bm_E_RES = stationDraw ? 9 : 5;
+    let gHead = _bmGHead.length >= gCap ? _bmGHead : new Int32Array(gCap);
+    let gTail = _bmGTail.length >= gCap ? _bmGTail : new Int32Array(gCap);
+    if (gHead.length > gCap && gTail.length > gCap) {
+        gCap = Math.min(gHead.length, gTail.length);
+    }
+    if (retainScratch) {
+        if (gHead !== _bmGHead) _bmGHead = gHead;
+        if (gTail !== _bmGTail) _bmGTail = gTail;
+    }
+    const emCap = _bmPow2(gCap * 2);
+    const emKey = _bmEmKey.length >= emCap ? _bmEmKey : new Uint32Array(emCap);
+    const emVal = _bmEmVal.length >= emCap ? _bmEmVal : new Int32Array(emCap);
+    if (retainScratch && emCap <= 262144) {
+        if (emKey !== _bmEmKey) _bmEmKey = emKey;
+        if (emVal !== _bmEmVal) _bmEmVal = emVal;
+    }
+    emVal.fill(-1, 0, emCap);
+    let eCap = gCap;
+    const needEF = eCap * _BM_E_F;
+    const needEI = eCap * _bm_E_I;
+    const eF = _bmEF.length >= needEF ? _bmEF : new Float32Array(needEF);
+    const eCol = _bmECol.length >= eCap ? _bmECol : new Uint32Array(eCap);
+    const eIn = _bmEIn.length >= needEI ? _bmEIn : new Int32Array(needEI);
+    const eHi = _bmEHi.length >= eCap ? _bmEHi : new Uint32Array(eCap);
+    const eNext = _bmENext.length >= eCap ? _bmENext : new Int32Array(eCap);
+    const minSharedE = Math.min(
+        Math.floor(eF.length / _BM_E_F),
+        eCol.length,
+        Math.floor(eIn.length / _bm_E_I),
+        eHi.length,
+        eNext.length
+    );
+    if (minSharedE > eCap) eCap = minSharedE;
+    if (retainScratch) {
+        if (eF !== _bmEF) _bmEF = eF;
+        if (eCol !== _bmECol) _bmECol = eCol;
+        if (eIn !== _bmEIn) _bmEIn = eIn;
+        if (eHi !== _bmEHi) _bmEHi = eHi;
+        if (eNext !== _bmENext) _bmENext = eNext;
+    }
+    _bm_gCap = gCap; _bm_gN = 0; _bm_gHead = gHead; _bm_gTail = gTail;
+    _bm_emCap = emCap; _bm_emMask = emCap - 1; _bm_emKey = emKey; _bm_emVal = emVal;
+    _bm_eCap = eCap; _bm_eN = 0; _bm_eF = eF; _bm_eCol = eCol; _bm_eIn = eIn; _bm_eHi = eHi; _bm_eNext = eNext;
+    _bm_eSc = scProbeOn ? {} : null;
+    _bm_eOther = scProbeOn ? {} : null;
+}
 
-            if (bits & EB_N0) {
-                eA[0] = eF[ef + 6]; eA[1] = eF[ef + 7]; eA[2] = eF[ef + 8];
-            } else { eA[0] = 0; eA[1] = 0; eA[2] = 1; }
-            if (bits & EB_N1) {
-                eB[0] = eF[ef + 9]; eB[1] = eF[ef + 10]; eB[2] = eF[ef + 11];
-            } else { eB[0] = eA[0]; eB[1] = eA[1]; eB[2] = eA[2]; }
-            const a2 = eA; const b2 = eB;
-            // NON-MANIFOLD EDGES ARE JUNCTION INTERIOR, and the silhouette rule is
-            // not merely wrong there, it is undefined: "exactly one of the TWO
-            // faces meeting along it faces the eye" needs there to be two. Where
-            // three side-chain bonds meet, 9 of 33 edges of the fixture have three
-            // or four incident faces, and keeping an arbitrary pair of them ran the
-            // test on a pair that bounds nothing - which drew a closed triangle
-            // around every three-way junction that the reference does not have.
-            //
-            // Geometrically the count IS the answer: material fills all the way
-            // around such an edge, so it cannot lie on the outline. Two faces means
-            // a real surface edge, one means an open boundary, three or more means
-            // inside the join. The reference reaches the same place from the other
-            // side, by testing each edge against the hull of its own box's
-            // projected corners and rejecting any that lands inside.
-            if (eIn[eb + 1] > 2) { nNonManifold++; continue; }
-            // A FLAT STICK'S SHARED EDGE IS A STATION, NOT AN OUTLINE.
-            //
-            // Ribbon mode asks for zero thickness, so a side-chain bond is a
-            // single double-sided quad and consecutive pieces of one run share
-            // their cross edge. The 2D pass never inks that edge, and the rule
-            // it uses says why in one line: a stick's end edges are stroked only
-            // at a FREE end (`if (e.end === 0 && !prim.free0) continue`), and an
-            // edge two pieces share is by definition not one.
-            //
-            // Here the same edge arrives with two real faces, so it fell through
-            // to the crease test below - and wherever the run bends or twists,
-            // which is most side chains with a branch or a ring, the two quads
-            // are not coplanar, the test fires, and the edge is promoted to
-            // "always draw". That is the line ACROSS the middle of a side chain.
-            // Coplanar runs got away with it, which is why only some residues
-            // showed it.
-            //
-            // The silhouette rule is no better here: both faces are oriented at
-            // the eye per frame, so the captured normals' signs are arbitrary
-            // and `f0 != f1` is a coin toss. There is nothing to test, because
-            // the edge is interior - two pieces of one solid meeting flush.
-            if ((bits & EB_STICK) && (bits & EB_TWO) && eIn[eb] > 1) { continue; }
-            let always = 0;
-            // A BOUNDARY EDGE OF A DOUBLE-SIDED FACE IS ALWAYS DRAWN, and that
-            // is not a special case but the same eye-orient rule followed one
-            // step further: the face is turned toward the eye every frame, so
-            // "draw this edge while its face faces the eye" is a tautology.
-            // Left as an ordinary boundary it tested the normal the CAPTURE
-            // baked, and every flat side chain kept its fill but lost its
-            // outline the moment the model turned past that view.
-            if (eIn[eb + 2] < 2) { always = (bits & EB_TWO) ? 5 : 2; nBoundary++; }
-            // ...and the harness's second falsification: ONE float of ONE row.
-            // The quantum above moves every endpoint and changes the edge SET;
-            // this changes a single classification and leaves the set alone,
-            // which is what proves the diff is element by element rather than
-            // a length or a count comparison. Off in every build but the
-            // probe's - see tests/station_edges.py.
-            if (edgeFlipFirst && ei === 0) always = always === 2 ? 5 : 2;
-            else {
-                // |dot| because the two winding normals of a closed pair point
-                // opposite ways by construction; the ANGLE between the surfaces is
-                // what a crease is, and it is the same either way round.
-                const d2 = Math.abs(a2[0] * b2[0] + a2[1] * b2[1] + a2[2] * b2[2]);
-                // THE CREASE RULE IS OFF EVERYWHERE EXCEPT A FULLY-OUTLINED
-                // SURFACE. Globally it has to be: on a smooth ribbon a crease
-                // threshold inks a line wherever the surface bends, which is a
-                // line the reference does not draw, so this renderer keeps to
-                // the silhouette and nothing else.
-                //
-                // A richardson strand is the exception, and it is why its
-                // "inner" outline was missing. The slab shows a coloured broad
-                // face and a pale side face at the same time, and the edge
-                // between them is a 90 degree CREASE - both faces turned toward
-                // the eye, so the silhouette test says nothing and the two
-                // colours met with no line. 60 degrees catches that corner and
-                // still ignores the few degrees a ribbon bends between
-                // stations.
-                const cDeg = (bits & EB_FULL) ? richDeg : creaseDeg;
-                const cCos = (bits & EB_FULL) ? richCos : creaseCos;
-                if (cDeg < 180 && d2 < cCos) { always = 2; nCrease++; }
-            }
-            // WHERE THIS INSTANCE CAME FROM, in the same order it is written.
-            // Four integers a row: the two endpoint corners, and the two faces
-            // whose normals it carries. Enough to rebuild the twelve floats
-            // above from a station table without running the hash again.
-            // 🔴 AND A REVIVED CROSS EDGE IS OFF UNTIL A FRAME SAYS OTHERWISE.
-            // No face inked it at build, so whatever the crease rule just said
-            // about it is an answer to a question nobody asked: -1 is the row
-            // saying "not this frame", and the vertex shader clips it.
-            if (revive) always = -1;
-            if (edgeSrc) {
-                edgeSrc[so++] = eIn[eb + 5]; edgeSrc[so++] = eIn[eb + 6];
-                edgeSrc[so++] = eIn[eb + 7]; edgeSrc[so++] = eIn[eb + 8];
-                edgeSrc[so++] = eIn[eb + 2];
-                // ...and the crease threshold this edge is judged by, WITHOUT
-                // the letter in it.
-                //
-                // 🔴 THIS USED TO BAKE `(bits & EB_FULL) || byLetter`, and
-                // EB_FULL is `rich && ss === 'E'` - a LETTER, decided at build
-                // and then frozen. So a residue that was a strand kept the rich
-                // 60-degree crease rule for the life of the mesh: it went on
-                // drawing a strand's creases after it stopped being a strand,
-                // while a fresh build turned the rule off and drew nothing.
-                // That is 80 of the 107 outline rows a stepped frame of
-                // _traj_3ptb.pdb draws that a rebuild of it does not - the
-                // biggest single source of the lines left on a merged sheet.
-                //
-                // The PLAIN threshold is the look's and does not move; the rich
-                // one is a constant. So only the plain one is recorded, and
-                // refreshEdgesFromStations picks between them from the letter
-                // THIS frame.
-                edgeSrc[so++] = creaseDeg < 180 ? Math.round(creaseCos * 1e6) : -1;
-                edgeSrc[so++] = byLetter ? 1 : 0;
-            }
-            const ew = ei * EDGE_WORDS, eh = ei * EDGE_I16S, ebu = ei * EDGE_BYTES;
-            ef32[ew] = eF[ef]; ef32[ew + 1] = eF[ef + 1]; ef32[ew + 2] = eF[ef + 2];
-            ef32[ew + 3] = eF[ef + 3]; ef32[ew + 4] = eF[ef + 4]; ef32[ew + 5] = eF[ef + 5];
-            ei16[eh + 12] = _q15(a2[0]); ei16[eh + 13] = _q15(a2[1]); ei16[eh + 14] = _q15(a2[2]);
-            ei16[eh + 16] = _q15(b2[0]); ei16[eh + 17] = _q15(b2[1]); ei16[eh + 18] = _q15(b2[2]);
-            ef32[ew + 10] = eIn[eb + E_RES];
-            ef32[ew + 11] = eIn[eb + 3];
-            const hasCol = (bits & EB_COL) !== 0;
-            eu8[ebu + 48] = hasCol ? _u8(eF[ef + 12]) : 0;
-            eu8[ebu + 49] = hasCol ? _u8(eF[ef + 13]) : 0;
-            eu8[ebu + 50] = hasCol ? _u8(eF[ef + 14]) : 0;
-            eu8[ebu + 51] = ((always + 1) & 7) | ((bits & EB_STICK) ? 8 : 0) | ((bits & EB_OUTER) ? 16 : 0);
-            ef32[ew + 13] = 0;
-            ei++;
+function _bmPushFaceEdge(M, lo, other, oa, ob, addBits, fInkN, fRes, fPal, fCol) {
+    let slot = (Math.imul(lo, 2654435761) >>> 0) & _bm_emMask;
+    let g = _bm_emVal[slot];
+    while (g >= 0 && _bm_emKey[slot] !== lo) {
+        slot = (slot + 1) & _bm_emMask;
+        g = _bm_emVal[slot];
+    }
+    if (g < 0) {
+        g = _bm_gN++;
+        if (_bm_gN > _bm_gCap) _bmGGrow();
+        _bm_gHead[g] = -1; _bm_gTail[g] = -1;
+        _bm_emKey[slot] = lo; _bm_emVal[slot] = g;
+        if (_bm_gN * 2 >= _bm_emCap) _bmEmGrow();
+    }
+    let e = -1;
+    const eHi = _bm_eHi; const eNext = _bm_eNext;
+    for (let x = _bm_gHead[g]; x >= 0; x = eNext[x]) {
+        if (eHi[x] === other) { e = x; break; }
+    }
+    if (e < 0) {
+        e = _bm_eN++;
+        if (_bm_eN > _bm_eCap) _bmEGrow();
+        const f0 = e * _BM_E_F;
+        const eF0 = _bm_eF;
+        eF0[f0] = M[oa]; eF0[f0 + 1] = M[oa + 1]; eF0[f0 + 2] = M[oa + 2];
+        eF0[f0 + 3] = M[ob]; eF0[f0 + 4] = M[ob + 1]; eF0[f0 + 5] = M[ob + 2];
+        const i0 = e * _bm_E_I;
+        const eIn0 = _bm_eIn;
+        eIn0[i0] = 0; eIn0[i0 + 1] = 0; eIn0[i0 + 2] = 0;
+        eIn0[i0 + 3] = -1; eIn0[i0 + 4] = 0;
+        eIn0[i0 + _bm_E_RES] = fRes;
+        if (stationDraw) {
+            eIn0[i0 + 5] = oa; eIn0[i0 + 6] = ob;
+            eIn0[i0 + 7] = -1; eIn0[i0 + 8] = -1;
         }
-        const putContact = (c, always, col, w) => {
-            const ew = ei * EDGE_WORDS, eh = ei * EDGE_I16S, ebu = ei * EDGE_BYTES;
-            ef32[ew] = c.p0[0]; ef32[ew + 1] = c.p0[1]; ef32[ew + 2] = c.p0[2];
-            ef32[ew + 3] = c.p1[0]; ef32[ew + 4] = c.p1[1]; ef32[ew + 5] = c.p1[2];
-            ei16[eh + 12] = 0; ei16[eh + 13] = 0; ei16[eh + 14] = 32767;
-            ei16[eh + 16] = 0; ei16[eh + 17] = 0; ei16[eh + 18] = 32767;
-            ef32[ew + 10] = -1;
-            ef32[ew + 11] = -1;
-            eu8[ebu + 48] = _u8(col[0]); eu8[ebu + 49] = _u8(col[1]); eu8[ebu + 50] = _u8(col[2]);
-            eu8[ebu + 51] = (always + 1) & 7;
-            ef32[ew + 13] = w;
-            ei++;
+        _bm_eHi[e] = other; _bm_eNext[e] = -1;
+        if (_bm_gTail[g] < 0) _bm_gHead[g] = e; else _bm_eNext[_bm_gTail[g]] = e;
+        _bm_gTail[g] = e;
+    }
+    const eb = e * _bm_E_I;
+    const ef = e * _BM_E_F;
+    const eIn = _bm_eIn;
+    const eF = _bm_eF;
+    const ghost = (addBits & _BM_AB_GHOST) !== 0;
+    let bits = eIn[eb + 4];
+    if (!ghost) eIn[eb]++;
+    bits |= (addBits & 2047);
+    if (_bm_eSc) { if (addBits & _BM_AB_SC) _bm_eSc[e] = 1; else _bm_eOther[e] = 1; }
+    if (eIn[eb + 3] < 0 && fPal !== undefined && fPal >= 0) eIn[eb + 3] = fPal;
+    if (!(bits & _BM_EB_COL) && fCol && !ghost) {
+        bits |= _BM_EB_COL;
+        _bm_eCol[e] = (_u8(fCol.r) | (_u8(fCol.g) << 8) | (_u8(fCol.b) << 16)) >>> 0;
+    }
+    eIn[eb + 1]++;
+    const nc = eIn[eb + 2];
+    if (nc === 0) {
+        if (fInkN) {
+            eF[ef + 6] = fInkN[0]; eF[ef + 7] = fInkN[1]; eF[ef + 8] = fInkN[2];
+            bits |= _BM_EB_N0;
+        }
+        if (stationDraw) eIn[eb + 7] = (oa / 12) | 0;
+        eIn[eb + 2] = 1;
+    } else if (nc === 1) {
+        if (fInkN) {
+            eF[ef + 9] = fInkN[0]; eF[ef + 10] = fInkN[1]; eF[ef + 11] = fInkN[2];
+            bits |= _BM_EB_N1;
+        }
+        if (stationDraw) eIn[eb + 8] = (oa / 12) | 0;
+        eIn[eb + 2] = 2;
+    }
+    eIn[eb + 4] = bits;
+}
+
+function _bmCollectActiveEdges(faces, M, hasM, H, hasH, nLenOf, nRibs, richMode, hashQ, deferGhost, retainScratch) {
+    let ghLo = null; let ghHi = null; let ghFi = null;
+    let ghCap = 0; let ghN = 0;
+    if (deferGhost && nRibs > 0) {
+        ghCap = Math.max(64, nRibs * 2);
+        ghLo = _bmGhLo.length >= ghCap ? _bmGhLo : new Uint32Array(ghCap);
+        ghHi = _bmGhHi.length >= ghCap ? _bmGhHi : new Uint32Array(ghCap);
+        ghFi = _bmGhFi.length >= ghCap ? _bmGhFi : new Uint32Array(ghCap);
+        if (retainScratch) {
+            if (ghLo !== _bmGhLo) _bmGhLo = ghLo;
+            if (ghHi !== _bmGhHi) _bmGhHi = ghHi;
+            if (ghFi !== _bmGhFi) _bmGhFi = ghFi;
+        }
+    }
+    const ownLo = _bmOwnLo; const ownHi = _bmOwnHi;
+    for (let fi = 0; fi < faces.length; fi++) {
+        const f = faces[fi];
+        if (!hasM[fi] || f._interior) continue;
+        const stepQuad = !!(f.gA && f.gB);
+        const mBase = fi * 12;
+        if ((f.surf === undefined || f.surf >= 2) && nLenOf[fi] < 1e-6) continue;
+        const alongOnly = !f.stick && f.surf !== undefined && f.surf < 4 && !f.fullOutline;
+        const fInkN = f._inkN; const fStick = !!f.stick;
+        const fPal = f.palInk === undefined ? f.pal : f.palInk;
+        const fCol = f.c || null;
+        const fRes = f.res || 0;
+        const baseBits = (f.noInk ? _BM_EB_NOINK : 0)
+            | (fStick ? _BM_EB_STICK : 0)
+            | (f.sc ? _BM_AB_SC : 0);
+        const realBits = baseBits
+            | (f.two ? _BM_EB_TWO : 0)
+            | (f.fullOutline ? _BM_EB_FULL : 0)
+            | (f.outerOnly ? _BM_EB_OUTER : 0);
+        const ribCross = !fStick && richMode && f.surf !== undefined && f.surf < 4;
+        let h0, h1, h2, h3;
+        if (hasH && hasH[fi]) {
+            const hb = fi * 4;
+            h0 = H[hb]; h1 = H[hb + 1]; h2 = H[hb + 2]; h3 = H[hb + 3];
+        } else {
+            h0 = _bmHashAt(M, mBase, hashQ); h1 = _bmHashAt(M, mBase + 3, hashQ);
+            h2 = _bmHashAt(M, mBase + 6, hashQ); h3 = _bmHashAt(M, mBase + 9, hashQ);
+        }
+        const allDistinct = (h0 !== h1 && h1 !== h2 && h2 !== h3 && h3 !== h0
+            && h0 !== h2 && h1 !== h3);
+        let ownN = 0;
+        for (let i2 = 0; i2 < 4; i2++) {
+            if (stepQuad && (i2 === 0 || i2 === 2)) continue;
+            const ka = i2 === 0 ? h0 : i2 === 1 ? h1 : i2 === 2 ? h2 : h3;
+            const kb = i2 === 0 ? h1 : i2 === 1 ? h2 : i2 === 2 ? h3 : h0;
+            if (ka === kb) continue;
+            const lo = ka < kb ? ka : kb;
+            const other = ka < kb ? kb : ka;
+            if (!allDistinct) {
+                let dup = false;
+                for (let k2 = 0; k2 < ownN; k2++) {
+                    if (ownLo[k2] === lo && ownHi[k2] === other) { dup = true; break; }
+                }
+                if (dup) continue;
+                if (ownN < 4) { ownLo[ownN] = lo; ownHi[ownN] = other; ownN++; }
+            }
+            const ghost = alongOnly && (i2 === 0 || i2 === 2);
+            if (ghost && deferGhost) {
+                if (ghN >= ghCap) {
+                    ghCap = Math.max(ghCap * 2, ghN + 64);
+                    const l2 = new Uint32Array(ghCap); l2.set(ghLo.subarray(0, ghN)); ghLo = l2;
+                    const h2b = new Uint32Array(ghCap); h2b.set(ghHi.subarray(0, ghN)); ghHi = h2b;
+                    const f2b = new Uint32Array(ghCap); f2b.set(ghFi.subarray(0, ghN)); ghFi = f2b;
+                    if (retainScratch) { _bmGhLo = ghLo; _bmGhHi = ghHi; _bmGhFi = ghFi; }
+                }
+                ghLo[ghN] = lo; ghHi[ghN] = other; ghFi[ghN] = (fi << 2) | i2; ghN++;
+                continue;
+            }
+            const oa = mBase + i2 * 3;
+            const ob = mBase + ((i2 + 1) & 3) * 3;
+            const seamCross = (i2 === 0 && f.gA) || (i2 === 2 && f.gB);
+            const crossEdge = ribCross && (i2 === 0 || i2 === 2);
+            const addBits = (ghost ? (baseBits | _BM_AB_GHOST) : realBits)
+                | (seamCross ? _BM_EB_SEAM : 0)
+                | (crossEdge ? _BM_EB_CROSS : _BM_EB_ALONG);
+            _bmPushFaceEdge(M, lo, other, oa, ob, addBits, fInkN, fRes, fPal, fCol);
+        }
+    }
+    return { ghLo, ghHi, ghFi, ghN };
+}
+
+function _bmResolveDeferredGhosts(faces, ghLo, ghHi, ghFi, ghN, richMode) {
+    const emMask = _bm_emMask;
+    const emKey = _bm_emKey;
+    const emVal = _bm_emVal;
+    const gHead = _bm_gHead;
+    const eHi = _bm_eHi;
+    const eNext = _bm_eNext;
+    const eIn = _bm_eIn;
+    const eF = _bm_eF;
+    const E_I = _bm_E_I;
+    const E_F = _BM_E_F;
+    for (let gi = 0; gi < ghN; gi++) {
+        const lo = ghLo[gi];
+        let slot = (Math.imul(lo, 2654435761) >>> 0) & emMask;
+        let g = emVal[slot];
+        while (g >= 0 && emKey[slot] !== lo) {
+            slot = (slot + 1) & emMask;
+            g = emVal[slot];
+        }
+        if (g < 0) continue;
+        const other = ghHi[gi];
+        let e = -1;
+        for (let x = gHead[g]; x >= 0; x = eNext[x]) {
+            if (eHi[x] === other) { e = x; break; }
+        }
+        if (e < 0) continue;
+        const pack = ghFi[gi];
+        const f = faces[pack >>> 2];
+        const i2 = pack & 3;
+        const eb = e * E_I;
+        const ef = e * E_F;
+        let bits = eIn[eb + 4];
+        if (f.noInk) bits |= _BM_EB_NOINK;
+        if ((i2 === 0 && f.gA) || (i2 === 2 && f.gB)) bits |= _BM_EB_SEAM;
+        if (richMode) bits |= _BM_EB_CROSS; else bits |= _BM_EB_ALONG;
+        const fPal = f.palInk === undefined ? f.pal : f.palInk;
+        if (eIn[eb + 3] < 0 && fPal !== undefined && fPal >= 0) eIn[eb + 3] = fPal;
+        eIn[eb + 1]++;
+        const nc = eIn[eb + 2];
+        const fInkN = f._inkN;
+        if (nc === 0) {
+            if (fInkN) { eF[ef + 6] = fInkN[0]; eF[ef + 7] = fInkN[1]; eF[ef + 8] = fInkN[2]; bits |= _BM_EB_N0; }
+            eIn[eb + 2] = 1;
+        } else if (nc === 1) {
+            if (fInkN) { eF[ef + 9] = fInkN[0]; eF[ef + 10] = fInkN[1]; eF[ef + 11] = fInkN[2]; bits |= _BM_EB_N1; }
+            eIn[eb + 2] = 2;
+        }
+        eIn[eb + 4] = bits;
+    }
+}
+
+function _bmPutContactEdge(c, always, col, w, ed, ef32, ei16, eu8, ei) {
+    const ew = ei * EDGE_WORDS, eh = ei * EDGE_I16S, ebu = ei * EDGE_BYTES;
+    ef32[ew] = c.p0[0]; ef32[ew + 1] = c.p0[1]; ef32[ew + 2] = c.p0[2];
+    ef32[ew + 3] = c.p1[0]; ef32[ew + 4] = c.p1[1]; ef32[ew + 5] = c.p1[2];
+    ei16[eh + 12] = 0; ei16[eh + 13] = 0; ei16[eh + 14] = 32767;
+    ei16[eh + 16] = 0; ei16[eh + 17] = 0; ei16[eh + 18] = 32767;
+    ef32[ew + 10] = -1;
+    ef32[ew + 11] = -1;
+    if (_IS_LE) {
+        ed[ew + 12] = ((_u8(col[0]) | (_u8(col[1]) << 8) | (_u8(col[2]) << 16)) >>> 0)
+            | (((always + 1) & 7) << 24);
+    } else {
+        eu8[ebu + 48] = _u8(col[0]); eu8[ebu + 49] = _u8(col[1]); eu8[ebu + 50] = _u8(col[2]);
+        eu8[ebu + 51] = (always + 1) & 7;
+    }
+    ef32[ew + 13] = w;
+    return ei + 1;
+}
+
+function _bmEmitEdgeRows(P0, wantOutline, contactEdges, nFaces, nInterior, nCaps, nRibs) {
+    if (typeof window !== 'undefined' && window.__scProbe) {
+        let both = 0;
+        for (const k of Object.keys(_bm_eSc)) if (_bm_eOther[k]) both++;
+        const P = window.__scProbe;
+        P.edgesBothKinds = (P.edgesBothKinds || 0) + both;
+        P.edges = (P.edges || 0) + _bm_eN;
+    }
+    const creaseDeg = P0.creaseDeg;
+    const creaseCos = Math.cos(creaseDeg * Math.PI / 180);
+    const richDeg = RICH_CREASE_DEG;
+    const richCos = RICH_CREASE_COS;
+    edgeRichPreset = !!P0.rich;
+    const edgeTotal = _bm_eN;
+    const edgeFlipFirst = typeof window !== 'undefined' && !!window.__edgeFlipFirst;
+    const ed = new Uint32Array((edgeTotal + contactEdges.length * 2) * ED_FLOATS);
+    const edBuf = ed.buffer;
+    const ef32 = new Float32Array(edBuf);
+    const ei16 = new Int16Array(edBuf);
+    const eu8 = new Uint8Array(edBuf);
+    const edgeSrc = stationDraw
+        ? new Int32Array((edgeTotal + contactEdges.length * 2) * ED_SRC).fill(-1)
+        : null;
+    const eF = _bm_eF; const eCol = _bm_eCol; const eIn = _bm_eIn;
+    const gHead = _bm_gHead; const eNext = _bm_eNext;
+    const gN = _bm_gN; const E_I = _bm_E_I; const E_RES = _bm_E_RES; const E_F = _BM_E_F;
+    const eA = _bmEA; const eB = _bmEB;
+    const creaseCosM = creaseDeg < 180 ? Math.round(creaseCos * 1e6) : -1;
+    let so = 0;
+    let ei = 0;
+    let nBoundary = 0;
+    let nCrease = 0;
+    let nNonManifold = 0;
+    let nGhostOnly = 0;
+    for (let g = 0; g < gN; g++) for (let e = gHead[g]; e >= 0; e = eNext[e]) {
+        const eb = e * E_I;
+        const ef = e * E_F;
+        const bits = eIn[eb + 4];
+        const byLetter = (bits & _BM_EB_CROSS) && !(bits & _BM_EB_ALONG);
+        const revive = !eIn[eb] && byLetter && stationDraw
+            && !(bits & _BM_EB_NOINK) && !(bits & _BM_EB_SEAM) && eIn[eb + 5] >= 0;
+        if (!revive && (!eIn[eb] || (bits & _BM_EB_NOINK) || (bits & _BM_EB_SEAM))) {
+            nGhostOnly++; continue;
+        }
+        if (bits & _BM_EB_N0) {
+            eA[0] = eF[ef + 6]; eA[1] = eF[ef + 7]; eA[2] = eF[ef + 8];
+        } else { eA[0] = 0; eA[1] = 0; eA[2] = 1; }
+        if (bits & _BM_EB_N1) {
+            eB[0] = eF[ef + 9]; eB[1] = eF[ef + 10]; eB[2] = eF[ef + 11];
+        } else { eB[0] = eA[0]; eB[1] = eA[1]; eB[2] = eA[2]; }
+        if (eIn[eb + 1] > 2) { nNonManifold++; continue; }
+        if ((bits & _BM_EB_STICK) && (bits & _BM_EB_TWO) && eIn[eb] > 1) { continue; }
+        let always = 0;
+        if (eIn[eb + 2] < 2) { always = (bits & _BM_EB_TWO) ? 5 : 2; nBoundary++; }
+        if (edgeFlipFirst && ei === 0) always = always === 2 ? 5 : 2;
+        else {
+            const d2 = Math.abs(eA[0] * eB[0] + eA[1] * eB[1] + eA[2] * eB[2]);
+            const cDeg = (bits & _BM_EB_FULL) ? richDeg : creaseDeg;
+            const cCos = (bits & _BM_EB_FULL) ? richCos : creaseCos;
+            if (cDeg < 180 && d2 < cCos) { always = 2; nCrease++; }
+        }
+        if (revive) always = -1;
+        if (edgeSrc) {
+            edgeSrc[so++] = eIn[eb + 5]; edgeSrc[so++] = eIn[eb + 6];
+            edgeSrc[so++] = eIn[eb + 7]; edgeSrc[so++] = eIn[eb + 8];
+            edgeSrc[so++] = eIn[eb + 2];
+            edgeSrc[so++] = creaseCosM;
+            edgeSrc[so++] = byLetter ? 1 : 0;
+        }
+        const ew = ei * EDGE_WORDS, eh = ei * EDGE_I16S, ebu = ei * EDGE_BYTES;
+        ef32[ew] = eF[ef]; ef32[ew + 1] = eF[ef + 1]; ef32[ew + 2] = eF[ef + 2];
+        ef32[ew + 3] = eF[ef + 3]; ef32[ew + 4] = eF[ef + 4]; ef32[ew + 5] = eF[ef + 5];
+        ei16[eh + 12] = _q15(eA[0]); ei16[eh + 13] = _q15(eA[1]); ei16[eh + 14] = _q15(eA[2]);
+        ei16[eh + 16] = _q15(eB[0]); ei16[eh + 17] = _q15(eB[1]); ei16[eh + 18] = _q15(eB[2]);
+        ef32[ew + 10] = eIn[eb + E_RES];
+        ef32[ew + 11] = eIn[eb + 3];
+        const hasCol = (bits & _BM_EB_COL) !== 0;
+        const col24 = hasCol ? eCol[e] : 0;
+        const fByte = ((always + 1) & 7) | ((bits & _BM_EB_STICK) ? 8 : 0) | ((bits & _BM_EB_OUTER) ? 16 : 0);
+        if (_IS_LE) {
+            ed[ew + 12] = (col24 | (fByte << 24)) >>> 0;
+        } else {
+            eu8[ebu + 48] = col24 & 255; eu8[ebu + 49] = (col24 >>> 8) & 255; eu8[ebu + 50] = (col24 >>> 16) & 255;
+            eu8[ebu + 51] = fByte;
+        }
+        ef32[ew + 13] = 0;
+        ei++;
+    }
+    if (wantOutline) {
+        for (let ci = 0; ci < contactEdges.length; ci++) {
+            const c = contactEdges[ci];
+            if (!c.noInk) ei = _bmPutContactEdge(c, 4, c.c, c.wA, ed, ef32, ei16, eu8, ei);
+        }
+    }
+    for (let ci = 0; ci < contactEdges.length; ci++) {
+        const c = contactEdges[ci];
+        ei = _bmPutContactEdge(c, 3, c.c, c.wA, ed, ef32, ei16, eu8, ei);
+    }
+    if (typeof window !== 'undefined') {
+        window.__edgeStats = {
+            edges: ei, boundary: nBoundary, crease: nCrease,
+            faces: nFaces, interiorDropped: nInterior, nonManifoldDropped: nNonManifold,
+            ghostOnly: nGhostOnly, tableEdges: edgeTotal, groups: gN, caps: nCaps, ribs: nRibs,
         };
-        if (wantOutline) for (const c of contactEdges) if (!c.noInk) putContact(c, 4, c.c, c.wA);
-        for (const c of contactEdges) putContact(c, 3, c.c, c.wA);
-        partEdges = ei;
-        hasContacts = contactEdges.length > 0;
-        edUp = ed.subarray(0, ei * ED_FLOATS);
-        edSrcUp = edgeSrc ? edgeSrc.subarray(0, so) : null;
-        window.__edgeStats = { edges: partEdges, boundary: nBoundary, crease: nCrease,
-            faces: faces.length, interiorDropped: nInterior, nonManifoldDropped: nNonManifold,
-            ghostOnly: nGhostOnly,
-            // ...and what the TABLE held to produce them, which is where a
-            // ribbon build's time actually goes. Free to keep: every one of
-            // these is a counter the pass already maintained.
-            tableEdges: edgeTotal, groups: gN, caps: nCaps, ribs: nRibs };
     }
-    mark('edges');
-    // OUTSIDE THE GUARD. The depth range and the diagnostic face list are not
-    // the outline's business, and leaving them inside it meant a build with the
-    // outline off produced no radius at all - `rad is not defined`, and nothing
-    // rendered. Cheap mistake to make when a guard is wrapped around a span
-    // rather than around a function.
-    //
-    // REUSE THE CORNERS ALREADY UNPROJECTED, rather than unprojecting every one
-    // a second time just to find the model radius.
-    let rad = 0;
-    for (let fi = 0; fi < faces.length; fi++) {
-        if (!hasM[fi]) continue;
-        const b = fi * 12;
-        for (let k = 0; k < 4; k++) {
-            const o = b + k * 3;
-            const d = M[o] * M[o] + M[o + 1] * M[o + 1] + M[o + 2] * M[o + 2];
-            if (d > rad) rad = d;          // compare squared, root once
-        }
-    }
-    rad = Math.sqrt(rad);
-    // ...AND A PLUGIN'S STROKES, which have no faces to be counted among. This
-    // radius is what the depth range (resident.zMin/zMax, uZRange) is built
-    // from, and it reaches the ribbon's own shading too - see installParts and
-    // the station refresh, which carry it as the tail's radius.
-    if (lineRad2 > 0) rad = Math.max(rad, Math.sqrt(lineRad2));
-    // DIAGNOSTICS ONLY, AND OFF BY DEFAULT. This held the entire face array -
-    // every face's model-space corners, outward normal and interior flag - on
-    // a global for the lifetime of the page, which is a rebuild's whole
-    // geometry pinned after it has been uploaded and is no longer needed.
-    // Nothing read it. Set window.__gpuDiag before a rebuild to get it back.
-    if (window.__gpuDiag) window.__faces = faces;
-    mark('buffers');
-    // MODEL-SPACE FACE CENTROIDS, for the shading range above. Kept as a flat
-    // Float32Array rather than an array of triples: the per-frame loop over it
-    // is the only thing in the draw path that is O(faces).
-    const cen = new Float32Array(faces.length * 3);
+    return {
+        edUp: ed.subarray(0, ei * ED_FLOATS),
+        edSrcUp: edgeSrc ? edgeSrc.subarray(0, so) : null,
+        partEdges: ei,
+        hasContacts: contactEdges.length > 0,
+    };
+}
+
+function _bmComputeRadAndCentroids(M, hasM, nFaces, lineRad2) {
+    const cen = new Float32Array(nFaces * 3);
+    let rad2 = 0;
     let ci2 = 0;
-    for (let fi = 0; fi < faces.length; fi++) {
+    for (let fi = 0; fi < nFaces; fi++) {
         if (!hasM[fi]) { ci2 += 3; continue; }
         const b = fi * 12;
         let ax = 0; let ay = 0; let az = 0;
         for (let k = 0; k < 4; k++) {
             const o = b + k * 3;
-            ax += M[o]; ay += M[o + 1]; az += M[o + 2];
+            const x = M[o], y = M[o + 1], z = M[o + 2];
+            ax += x; ay += y; az += z;
+            const d = x * x + y * y + z * z;
+            if (d > rad2) rad2 = d;
         }
         cen[ci2++] = ax * 0.25; cen[ci2++] = ay * 0.25; cen[ci2++] = az * 0.25;
     }
-    // the last stage needs an end as much as the others need a start
+    let rad = Math.sqrt(rad2);
+    if (lineRad2 > 0) rad = Math.max(rad, Math.sqrt(lineRad2));
+    return { rad, cen };
+}
+
+function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKeepHdr) {
+    const P0 = prm || defaultParams();
+    if (P0.ortho !== undefined) setOrtho(P0.ortho);
+    const MP = (typeof window !== 'undefined')
+        ? (window.__mrPhase = { t0: performance.now(), faces: faces.length })
+        : { t0: 0, faces: faces.length };
+    const heapProbeOn = typeof window !== 'undefined' && !!window.__heapProbe;
+    const mark = (k) => {
+        MP[k] = +(performance.now() - MP.t0).toFixed(1);
+        if (heapProbeOn) {
+            if (window.gc) { window.gc(); window.gc(); }
+            MP[k + 'MB'] = Math.round(((performance.memory || {}).usedJSHeapSize || 0) / 1e6);
+        }
+    };
+    const nFaces = faces.length;
+    if (nFaces === 0 && (!lines || !lines.length)) {
+        const wantEdgesEmpty = !!P0.ink;
+        if (typeof window !== 'undefined') {
+            window.__edgeStats = { edges: 0, faces: 0, skipped: !wantEdgesEmpty };
+        }
+        mark('end');
+        return {
+            count: 0, rad: 0, scale, centroids: EMPTY_FILL,
+            fill: EMPTY_FILL, edges: null, edgeSrc: null, edgeCount: 0,
+            hasContacts: false, bytes: 0,
+        };
+    }
+    const VR = currentRot();
+    const inv = matT(VR);
+    const fl0 = focalLength();
+    const persp0 = isPersp();
+    const w2 = capW * 0.5;
+    const h2 = capH * 0.5;
+    const invScale = 1 / scale;
+    const i00 = inv[0][0]; const i01 = inv[0][1]; const i02 = inv[0][2];
+    const i10 = inv[1][0]; const i11 = inv[1][1]; const i12 = inv[1][2];
+    const i20 = inv[2][0]; const i21 = inv[2][1]; const i22 = inv[2][2];
+    const dMx = currentCapCentre[0] - currentModelCenter[0];
+    const dMy = currentCapCentre[1] - currentModelCenter[1];
+    const dMz = currentCapCentre[2] - currentModelCenter[2];
+
+    let contactEdges = _BM_EMPTY_ARR;
+    let lineRad2 = 0;
+    if (lines && lines.length > 0) {
+        const cr = _bmExtractContacts(lines, scale, invScale, persp0, fl0, w2, h2,
+            i00, i01, i02, i10, i11, i12, i20, i21, i22, dMx, dMy, dMz);
+        contactEdges = cr.contactEdges;
+        lineRad2 = cr.lineRad2;
+    }
+
+    const data = rowsUnused ? EMPTY_FILL : new Uint32Array(nFaces * FILL_WORDS);
+    const smOff = smOffset || 0;
+    const SM = (rowsUnused && stationCoverMesh
+        && stationCoverMesh.faceCount >= smOff + nFaces
+        && !(typeof window !== 'undefined' && window.__stationNormalCheck))
+        ? stationCoverMesh : null;
+
+    const needM = nFaces * 12;
+    const M = _bmM.length >= needM ? _bmM : new Float64Array(needM);
+    if (nFaces <= 65536 && M !== _bmM) _bmM = M;
+    const hasM = _bmHasM.length >= nFaces ? _bmHasM : new Uint8Array(nFaces);
+    if (nFaces <= 65536 && hasM !== _bmHasM) _bmHasM = hasM;
+    hasM.fill(0, 0, nFaces);
+    const nLenOf = _bmNLen.length >= nFaces ? _bmNLen : new Float64Array(nFaces);
+    if (nFaces <= 65536 && nLenOf !== _bmNLen) _bmNLen = nLenOf;
+
+    const pieceFrame = _bmCollectPieceFrames(faces, M, hasM, scale, invScale, persp0, fl0, w2, h2,
+        i00, i01, i02, i10, i11, i12, i20, i21, i22, dMx, dMy, dMz, SM, mark);
+
+    mark('pieceFrames');
+    _bmAssignFaceNormals(faces, M, hasM, nLenOf, pieceFrame, scale, VR, inv, invScale, persp0, fl0, w2, h2,
+        i00, i01, i02, i10, i11, i12, i20, i21, i22, dMx, dMy, dMz, SM, smOff, rowsUnused);
+
+    mark('normals');
+    _bmEmitFillRows(faces, M, rowsUnused, data);
+    mark('facesAndEmit');
+
+    const wantOutline = !!P0.ink;
+    const wantEdges = wantOutline || contactEdges.length > 0;
+    let partEdges = 0;
+    let edUp = null;
+    let edSrcUp = null;
+    let hasContacts = false;
+    if (typeof window !== 'undefined') {
+        window.__edgeStats = { edges: 0, faces: nFaces, skipped: !wantEdges };
+    }
+    if (wantEdges) {
+        const hashQ = (typeof window !== 'undefined' && window.__edgeQuantum) || 1000;
+        const retainScratch = nFaces <= 65536;
+        const scProbeOn = typeof window !== 'undefined' && !!window.__scProbe;
+        let H = null;
+        let hasH = null;
+        if (scProbeOn) {
+            const needH = nFaces * 4;
+            H = _bmH.length >= needH ? _bmH : new Uint32Array(needH);
+            hasH = _bmHasH.length >= nFaces ? _bmHasH : new Uint8Array(nFaces);
+            if (retainScratch) {
+                if (H !== _bmH) _bmH = H;
+                if (hasH !== _bmHasH) _bmHasH = hasH;
+            }
+            hasH.fill(0, 0, nFaces);
+        }
+        const deferGhost = !stationDraw && !scProbeOn;
+        const edgeFactor = deferGhost ? (nFaces > 4096 ? 1.65 : 2.5) : 2.5;
+        _bmPrepEdgeState(nFaces, edgeFactor, retainScratch, scProbeOn);
+        const wres = _bmWeldInterior(faces, M, hasM, nFaces, scProbeOn, wantOutline, hashQ, retainScratch, H, hasH);
+        mark('weld');
+        if (wantOutline) {
+            const gr = _bmCollectActiveEdges(faces, M, hasM, H, hasH, nLenOf, wres.nRibs, !!P0.rich, hashQ, deferGhost, retainScratch);
+            if (gr.ghN > 0) _bmResolveDeferredGhosts(faces, gr.ghLo, gr.ghHi, gr.ghFi, gr.ghN, !!P0.rich);
+        }
+        mark('table');
+        const er = _bmEmitEdgeRows(P0, wantOutline, contactEdges, nFaces, wres.nInterior, wres.nCaps, wres.nRibs);
+        partEdges = er.partEdges;
+        edUp = er.edUp;
+        edSrcUp = er.edSrcUp;
+        hasContacts = er.hasContacts;
+    }
+    mark('edges');
+
+    const rc = _bmComputeRadAndCentroids(M, hasM, nFaces, lineRad2);
+    if (typeof window !== 'undefined' && window.__gpuDiag) window.__faces = faces;
+    mark('buffers');
     const partBytes = data.byteLength + (edUp ? edUp.byteLength : 0);
     const _ribHash = (computeKeepHdr !== undefined && partBytes <= MESH_KEEP_MAX_BYTES)
         ? _ribbonHashFromM(M, faces, computeKeepHdr) : 0;
     mark('end');
-    return { count: faces.length, rad, scale, centroids: cen,
-        fill: data, edges: edUp, edgeSrc: edSrcUp, edgeCount: partEdges, hasContacts,
-        bytes: partBytes, _ribHash };
+    return {
+        count: nFaces, rad: rc.rad, scale, centroids: rc.cen,
+        fill: data, edges: edUp, edgeSrc: edSrcUp, edgeCount: partEdges,
+        hasContacts, bytes: partBytes, _ribHash,
+    };
 }
 
 /**
@@ -7879,9 +7678,25 @@ function makeResident(faces, scale, prm, lines, ribCap) {
         if (!part) {
             if (hasRibCap) {
                 const ribPart0 = buildRibbonMeshFromCollector(ribCap, scale, P0, (canKeep && face.length === 0) ? hdrHash : undefined);
-                part = face.length > 0
-                    ? _mergeMeshParts(ribPart0, buildMeshPart(face, scale, P0, ln, false, 0, undefined))
-                    : ribPart0;
+                if (face.length > 0) {
+                    const arrowPart = buildMeshPart(face, scale, P0, ln, false, 0, undefined);
+                    part = {
+                        subparts: [ribPart0, arrowPart],
+                        count: ribPart0.count + arrowPart.count,
+                        rad: Math.max(ribPart0.rad, arrowPart.rad),
+                        scale: ribPart0.scale,
+                        centroids: EMPTY_FILL,
+                        fill: EMPTY_FILL,
+                        edges: null,
+                        edgeSrc: null,
+                        edgeCount: ribPart0.edgeCount + arrowPart.edgeCount,
+                        hasContacts: !!(ribPart0.hasContacts || arrowPart.hasContacts),
+                        bytes: ribPart0.bytes + arrowPart.bytes,
+                        _ribHash: 0,
+                    };
+                } else {
+                    part = ribPart0;
+                }
             } else {
                 part = buildMeshPart(face, scale, P0, ln, rowsUnused, 0, canKeep ? hdrHash : undefined);
             }
@@ -7956,46 +7771,82 @@ function patchPalette(part, face, RB) {
  * at a tie was already arbitrary. See docs/SELECTION_MARK.md's neighbour, the
  * mesh notes in CLAUDE.md.
  */
+function _appendPartEdgeSrc(src, edSrc, so, faceBase) {
+    for (let i = 0; i < src.length; i += ED_SRC) {
+        const oa = src[i]; const ob = src[i + 1];
+        const fa = src[i + 2]; const fb = src[i + 3];
+        edSrc[so++] = oa < 0 ? -1 : oa + faceBase * 12;
+        edSrc[so++] = ob < 0 ? -1 : ob + faceBase * 12;
+        edSrc[so++] = fa < 0 ? -1 : fa + faceBase;
+        edSrc[so++] = fb < 0 ? -1 : fb + faceBase;
+        edSrc[so++] = src[i + 4];
+        edSrc[so++] = src[i + 5];
+        edSrc[so++] = src[i + 6];
+    }
+    return so;
+}
+
 function installParts(parts, scale) {
     let nFill = 0; let nEdge = 0; let nCen = 0; let count = 0;
     let rad = 0; let hasContacts = false; let edges = 0;
     let tailRadius = 0;
-    let fillParts = 0, onlyFillIdx = -1;
-    let cenParts = 0, onlyCenIdx = -1;
+    let fillParts = 0; let onlyFillPart = null;
+    let cenParts = 0; let onlyCenPart = null;
     for (let gi = 0; gi < parts.length; gi += 1) {
         const p = parts[gi];
-        if (p.fill.length > 0) { fillParts++; onlyFillIdx = gi; }
-        if (p.centroids.length > 0) { cenParts++; onlyCenIdx = gi; }
-        nFill += p.fill.length;
-        nEdge += p.edges ? p.edges.length : 0;
-        nCen += p.centroids.length;
         count += p.count;
         edges += p.edgeCount;
         if (p.rad > rad) rad = p.rad;
         if (gi > 0 && p.rad > tailRadius) tailRadius = p.rad;
         if (p.hasContacts) hasContacts = true;
+        const sp = p.subparts;
+        if (sp) {
+            for (let si = 0; si < sp.length; si += 1) {
+                const q = sp[si];
+                if (q.fill.length > 0) { fillParts++; onlyFillPart = q; nFill += q.fill.length; }
+                if (q.centroids.length > 0) { cenParts++; onlyCenPart = q; nCen += q.centroids.length; }
+                if (q.edges && q.edges.length > 0) nEdge += q.edges.length;
+            }
+        } else {
+            if (p.fill.length > 0) { fillParts++; onlyFillPart = p; nFill += p.fill.length; }
+            if (p.centroids.length > 0) { cenParts++; onlyCenPart = p; nCen += p.centroids.length; }
+            if (p.edges && p.edges.length > 0) nEdge += p.edges.length;
+        }
     }
     const singleFill = (fillParts === 1);
     const singleCen = (cenParts === 1 && !stationDraw);
-    const fill = singleFill ? parts[onlyFillIdx].fill : new Uint32Array(nFill);
-    const cen = singleCen ? parts[onlyCenIdx].centroids : new Float32Array(nCen);
+    const fill = singleFill ? onlyFillPart.fill : new Uint32Array(nFill);
+    const cen = singleCen ? onlyCenPart.centroids : new Float32Array(nCen);
     let fo = 0; let co = 0;
     residentPartSpans = [];
     let eSpan = 0; let fBase = 0;
     for (let gi = 0; gi < parts.length; gi++) {
         const p = parts[gi];
+        const fo0 = fo; const co0 = co; const eo0 = eSpan;
+        const sp = p.subparts;
+        if (sp) {
+            for (let si = 0; si < sp.length; si += 1) {
+                const q = sp[si];
+                if (!singleFill && q.fill.length) fill.set(q.fill, fo);
+                fo += q.fill.length;
+                if (!singleCen && q.centroids.length) cen.set(q.centroids, co);
+                co += q.centroids.length;
+                eSpan += q.edges ? q.edges.length : 0;
+            }
+        } else {
+            if (!singleFill && p.fill.length) fill.set(p.fill, fo);
+            fo += p.fill.length;
+            if (!singleCen && p.centroids.length) cen.set(p.centroids, co);
+            co += p.centroids.length;
+            eSpan += p.edges ? p.edges.length : 0;
+        }
         residentPartSpans.push({
-            fillAt: fo, fillLen: p.fill.length,
-            cenAt: co, cenLen: p.centroids.length,
-            edgeAt: eSpan, edgeLen: p.edges ? p.edges.length : 0,
+            fillAt: fo0, fillLen: fo - fo0,
+            cenAt: co0, cenLen: co - co0,
+            edgeAt: eo0, edgeLen: eSpan - eo0,
             count: p.count, faceBase: fBase,
         });
-        eSpan += p.edges ? p.edges.length : 0;
         fBase += p.count;
-        if (!singleFill && p.fill.length) fill.set(p.fill, fo);
-        fo += p.fill.length;
-        if (!singleCen && p.centroids.length) cen.set(p.centroids, co);
-        co += p.centroids.length;
     }
     // Allocate fresh GL handles whenever the previous live buffers are retained in meshCache.
     activeCacheEntry = null;
@@ -8033,45 +7884,56 @@ function installParts(parts, scale) {
     // structure with side chains, and the table refusing on anything with a
     // tail at all. An empty array here now means exactly what it should - the
     // ribbon's rows were never built.
-    stationFillRows = stationDraw ? (parts[0] ? parts[0].fill : fill) : null;
+    stationFillRows = stationDraw ? (parts[0] ? (parts[0].subparts ? fill.subarray(0, residentPartSpans[0].fillLen) : parts[0].fill) : fill) : null;
 
     let ed = null;
     let edSrc = null;
     if (nEdge) {
-        let edgeParts = 0, onlyEdgeIdx = -1, anyEdgeSrc = false;
+        let edgeParts = 0; let onlyEdgePart = null; let anyEdgeSrc = false;
         for (let gi = 0; gi < parts.length; gi++) {
             const p = parts[gi];
-            if (p && p.edges && p.edges.length) { edgeParts++; onlyEdgeIdx = gi; }
-            if (p && p.edgeSrc) anyEdgeSrc = true;
+            if (!p) continue;
+            const sp = p.subparts;
+            if (sp) {
+                for (let si = 0; si < sp.length; si += 1) {
+                    const q = sp[si];
+                    if (q && q.edges && q.edges.length) { edgeParts++; onlyEdgePart = q; }
+                    if (q && q.edgeSrc) anyEdgeSrc = true;
+                }
+            } else {
+                if (p.edges && p.edges.length) { edgeParts++; onlyEdgePart = p; }
+                if (p.edgeSrc) anyEdgeSrc = true;
+            }
         }
         if (edgeParts === 1 && !anyEdgeSrc) {
-            ed = parts[onlyEdgeIdx].edges;
+            ed = onlyEdgePart.edges;
         } else {
             ed = new Uint32Array(nEdge);
             edSrc = anyEdgeSrc ? new Int32Array(nEdge / ED_FLOATS * ED_SRC).fill(-1) : null;
             let eo = 0;
             let so = 0;
             let faceBase = 0;
-            for (const p of parts) {
-                if (p.edges) {
-                    ed.set(p.edges, eo); eo += p.edges.length;
-                    if (edSrc && p.edgeSrc) {
-                        for (let i = 0; i < p.edgeSrc.length; i += ED_SRC) {
-                            const oa = p.edgeSrc[i]; const ob = p.edgeSrc[i + 1];
-                            const fa = p.edgeSrc[i + 2]; const fb = p.edgeSrc[i + 3];
-                            edSrc[so++] = oa < 0 ? -1 : oa + faceBase * 12;
-                            edSrc[so++] = ob < 0 ? -1 : ob + faceBase * 12;
-                            edSrc[so++] = fa < 0 ? -1 : fa + faceBase;
-                            edSrc[so++] = fb < 0 ? -1 : fb + faceBase;
-                            edSrc[so++] = p.edgeSrc[i + 4];
-                            edSrc[so++] = p.edgeSrc[i + 5];
-                            edSrc[so++] = p.edgeSrc[i + 6];
+            for (let gi = 0; gi < parts.length; gi++) {
+                const p = parts[gi];
+                const sp = p.subparts;
+                if (sp) {
+                    for (let si = 0; si < sp.length; si += 1) {
+                        const q = sp[si];
+                        if (q.edges) {
+                            ed.set(q.edges, eo); eo += q.edges.length;
+                            if (edSrc && q.edgeSrc) so = _appendPartEdgeSrc(q.edgeSrc, edSrc, so, faceBase);
+                            else if (edSrc) so += (q.edges.length / ED_FLOATS) * ED_SRC;
                         }
-                    } else if (edSrc) {
-                        so += (p.edges.length / ED_FLOATS) * ED_SRC;
+                        faceBase += q.count;
                     }
+                } else {
+                    if (p.edges) {
+                        ed.set(p.edges, eo); eo += p.edges.length;
+                        if (edSrc && p.edgeSrc) so = _appendPartEdgeSrc(p.edgeSrc, edSrc, so, faceBase);
+                        else if (edSrc) so += (p.edges.length / ED_FLOATS) * ED_SRC;
+                    }
+                    faceBase += p.count;
                 }
-                faceBase += p.count;
             }
         }
         if (!bufInk || isCachedHandle('glEdgeBuf', bufInk)) bufInk = trackGL(gl.createBuffer());
