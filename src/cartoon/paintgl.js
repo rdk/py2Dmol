@@ -2691,8 +2691,9 @@ let lastEdges = null;            // ...and its outline, when there is one
 // commonest page there is - one structure in a notebook cell - a full rebuild
 // on every toggle.
 let keepArrays = false;
-let meshCacheMaxEntries = 16;
-let meshCacheMaxBytes = 256 * 1024 * 1024;
+let meshCacheMaxEntries = 64;
+let meshCacheUserCap = false;
+let meshCacheMaxBytes = 512 * 1024 * 1024;
 let lastFillBytes = 0;
 let lastEdgeBytes = 0;
 let appOwner = null;
@@ -2752,7 +2753,57 @@ function isCachedHandle(field, handle) {
     for (const entry of meshCache.values()) {
         if (entry && entry[field] === handle) return true;
     }
+    if (field === 'glVisTex') {
+        for (const entry of tubeCache.values()) {
+            if (entry && entry.glVisTex === handle) return true;
+        }
+    }
     return false;
+}
+
+function isCachedTubeHandle(field, handle) {
+    if (!handle) return false;
+    for (const entry of tubeCache.values()) {
+        if (entry && entry[field] === handle) return true;
+    }
+    return false;
+}
+
+function freeTubeGL(t) {
+    if (!t) return;
+    if (gl) {
+        if (t.glTubeBuf && t.glTubeBuf !== bufTube && !isCachedTubeHandle('glTubeBuf', t.glTubeBuf)) {
+            dropGLBuf(t.glTubeBuf);
+        }
+        if (t.glVisTex && t.glVisTex !== visTex && !isCachedHandle('glVisTex', t.glVisTex)) {
+            dropGLTex(t.glVisTex);
+        }
+    }
+    t.glTubeBuf = null;
+    t.glVisTex = null;
+    t.glVisW = 0;
+    t.glVisH = 0;
+    t.glVisData = null;
+    t.glVisStamp = '';
+    t.glVisStateStamp = '';
+}
+
+function clearTubeCache() {
+    for (const entry of tubeCache.values()) freeTubeGL(entry);
+    if (spareTube && !tubeCache.has(spareTube.cacheKey || spareTube.sig)) freeTubeGL(spareTube);
+    spareTube = null;
+    tubeCache.clear();
+    tubeLive = null;
+    tubeSig = null;
+    tubeOwner = null;
+    tubeCount = 0;
+    if (typeof window !== 'undefined' && window.__spareTube) window.__spareTube = null;
+}
+
+function effectiveMeshCacheMaxEntries() {
+    if (meshCacheUserCap) return meshCacheMaxEntries;
+    const nLive = collectLiveOwners().size;
+    return nLive > 0 ? Math.max(meshCacheMaxEntries, nLive * 2) : meshCacheMaxEntries;
 }
 
 function freeMeshGL(m) {
@@ -2808,7 +2859,21 @@ function meshCacheStats() {
         if (entry.fill) cpuBytes += entry.fill.byteLength;
         if (entry.edges) cpuBytes += entry.edges.byteLength;
     }
-    return { entries: meshCache.size, bytes, cpuBytes, maxEntries: meshCacheMaxEntries, maxBytes: meshCacheMaxBytes };
+    let tubeBytes = 0;
+    for (const entry of tubeCache.values()) {
+        if (!entry) continue;
+        tubeBytes += entry.bytes || 0;
+        if (entry.data) cpuBytes += entry.data.byteLength;
+    }
+    return {
+        entries: meshCache.size,
+        tubeEntries: tubeCache.size,
+        bytes,
+        tubeBytes,
+        cpuBytes,
+        maxEntries: effectiveMeshCacheMaxEntries(),
+        maxBytes: meshCacheMaxBytes,
+    };
 }
 
 function setMeshCacheConfig(opts) {
@@ -2819,14 +2884,15 @@ function setMeshCacheConfig(opts) {
     };
     if (typeof opts === 'number') {
         const cap = parseCap(opts, true);
-        if (cap !== undefined) meshCacheMaxEntries = cap;
+        if (cap !== undefined) { meshCacheMaxEntries = cap; meshCacheUserCap = true; }
     } else if (opts && typeof opts === 'object') {
         const cap = parseCap(opts.maxEntries, true);
-        if (cap !== undefined) meshCacheMaxEntries = cap;
+        if (cap !== undefined) { meshCacheMaxEntries = cap; meshCacheUserCap = true; }
         const maxB = parseCap(opts.maxBytes, false);
         if (maxB !== undefined) meshCacheMaxBytes = maxB;
     }
     evictMeshCache(appSig);
+    evictTubeCache(tubeSig);
     return meshCacheStats();
 }
 
@@ -2890,6 +2956,8 @@ let composeKeepFrame = false;   // do not clear: something is already drawn
 let composeZ = null;            // the shared depth range, in view space
 let tubeLive = null;            // the value currently in bufTube
 let spareTube = null;           // ...and the one an eye can come back to
+const tubeCache = new Map();    // cacheKey -> tube entry for multi-owner reuse
+let tubeOwner = null;           // renderer currently owning bufTube
 let tubeTouch = null;           // per-position count of drawn segments, reused
 let tubeClaim = null;           // ...and which segment owns each joint's cap
 let tubeData = null;            // the instance staging array, reused
@@ -3421,6 +3489,7 @@ function initGL(cv) {
     visTex = null; visW = 0; visH = 0; visData = null; visStamp = ''; visStateStamp = '';
     palTex = null; palW = 0; palH = 0;
     spareMesh = null; meshCache.clear(); lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false;
+    spareTube = null; tubeCache.clear(); tubeLive = null; tubeSig = null; tubeOwner = null;
     edgeCount = 0;
     residentHasContacts = false;
     residentPluginKey = '';
@@ -3439,7 +3508,7 @@ function initGL(cv) {
     attach(progTube, gl.VERTEX_SHADER, VSTUBE);
     attach(progTube, gl.FRAGMENT_SHADER, fsTube);
     gl.linkProgram(progTube); later('progTube', progTube);
-    bufTube = gl.createBuffer();
+    bufTube = trackGL(gl.createBuffer());
     tubeCount = 0;
     // R32F HAS TO BE ASKED FOR. Float TEXTURES are core in WebGL2, but making
     // one a RENDER target is not - without this extension the prepass
@@ -6679,10 +6748,10 @@ function installParts(parts, scale) {
     // keep `ed` only when `edSrc` is present for station-table edge updates.
     const meshBytes = fill.byteLength + (ed ? ed.byteLength : 0);
     const hold = keepArrays && meshBytes <= MESH_KEEP_MAX_BYTES;
-    lastFillBytes = hold ? fill.byteLength : 0;
-    lastEdgeBytes = hold ? (ed ? ed.byteLength : 0) : 0;
     const glFillReady = isLiveGL(buf3);
     const glEdgeReady = !ed || isLiveGL(bufInk);
+    lastFillBytes = (hold || glFillReady) ? fill.byteLength : 0;
+    lastEdgeBytes = (hold || (ed && glEdgeReady)) ? (ed ? ed.byteLength : 0) : 0;
     lastFill = (hold && !glFillReady) ? fill : null;
     lastEdges = (hold && (!glEdgeReady || edSrc)) ? ed : null;
     edgeCount = edges;
@@ -9871,7 +9940,8 @@ function collectLiveOwners() {
 }
 
 function evictMeshCache(protectedSig) {
-    if (meshCacheMaxEntries <= 0 || meshCacheMaxBytes <= 0) {
+    const capEntries = effectiveMeshCacheMaxEntries();
+    if (capEntries <= 0 || meshCacheMaxBytes <= 0) {
         clearCacheEntries();
         return;
     }
@@ -9879,7 +9949,7 @@ function evictMeshCache(protectedSig) {
     for (const entry of meshCache.values()) {
         if (entry) totalBytes += entry.bytes || 0;
     }
-    if (meshCache.size <= meshCacheMaxEntries && totalBytes <= meshCacheMaxBytes) return;
+    if (meshCache.size <= capEntries && totalBytes <= meshCacheMaxBytes) return;
     let liveOwners = null;
     const dropEntry = (k, e) => {
         totalBytes -= (e && e.bytes) || 0;
@@ -9889,7 +9959,7 @@ function evictMeshCache(protectedSig) {
     };
     // Pass 1: evict detached or superseded entries before touching active viewers' live meshes.
     for (const [k, e] of meshCache.entries()) {
-        if (meshCache.size <= meshCacheMaxEntries && totalBytes <= meshCacheMaxBytes) break;
+        if (meshCache.size <= capEntries && totalBytes <= meshCacheMaxBytes) break;
         if (k === protectedSig || k === appSig) continue;
         if (!liveOwners) liveOwners = collectLiveOwners();
         const owner = e && e.owner;
@@ -9897,7 +9967,7 @@ function evictMeshCache(protectedSig) {
     }
     // Pass 2: enforce budget strictly by oldest LRU if active owners alone exceed caps.
     for (const [k, e] of meshCache.entries()) {
-        if (meshCache.size <= meshCacheMaxEntries && totalBytes <= meshCacheMaxBytes) break;
+        if (meshCache.size <= capEntries && totalBytes <= meshCacheMaxBytes) break;
         if (k === protectedSig || k === appSig) continue;
         dropEntry(k, e);
     }
@@ -9911,7 +9981,8 @@ function evictMeshCache(protectedSig) {
  * leaves every second toggle rebuilding.
  */
 function keepMesh(sig, protectedSig) {
-    if (appResized || meshCacheMaxEntries <= 0 || meshCacheMaxBytes <= 0) {
+    const capEntries = effectiveMeshCacheMaxEntries();
+    if (appResized || capEntries <= 0 || meshCacheMaxBytes <= 0) {
         spareMesh = null;
         return;
     }
@@ -9992,6 +10063,25 @@ function releaseOwner(renderer) {
         freeMeshGL(spareMesh);
         spareMesh = null;
     }
+    for (const [k, e] of [...tubeCache.entries()]) {
+        if (e && e.owner === renderer) {
+            tubeCache.delete(k);
+            if (spareTube === e) spareTube = null;
+            freeTubeGL(e);
+        }
+    }
+    if (spareTube && spareTube.owner === renderer) {
+        freeTubeGL(spareTube);
+        spareTube = null;
+    }
+    if (tubeOwner === renderer) {
+        if (bufTube && !isCachedTubeHandle('glTubeBuf', bufTube)) dropGLBuf(bufTube);
+        bufTube = gl ? trackGL(gl.createBuffer()) : null;
+        tubeOwner = null;
+        tubeSig = null;
+        tubeLive = null;
+        tubeCount = 0;
+    }
     if (appOwner === renderer) {
         releaseUnsharedLiveGL(null, null, null, null);
         buf3 = null; bufInk = null;
@@ -10011,20 +10101,11 @@ function releaseOwner(renderer) {
 function invalidate() {
     setAppState(null); appColourKey = ''; appPalComplete = true; appPalSig = '';
     tubeSig = null; tubeTriKey = null;
-    // ...AND THE SPARE WITH IT. invalidate() means the geometry is no longer
-    // what any mesh was built for - a structure edited, a frame replaced - so
-    // a mesh kept under a signature that happens to come round again would be
-    // the old shape.
     clearMeshCache();
+    clearTubeCache();
     lastFill = null; lastEdges = null;
-    // THE RIBBON HALF TOO. Its cache is keyed by a hash of its own faces, so
-    // reusing it after this would in fact be correct - but invalidate() is
-    // also what a probe calls to force a real rebuild, and holding a megabyte
-    // of fills for geometry the page has been told to forget is not what
-    // "invalidate" means.
     ribbonPart = null;
     otherPart = null;
-    spareTube = null; tubeLive = null; tubeCount = 0;
     clearResident();
 }
 
@@ -11354,40 +11435,137 @@ function tubeKeyOf(renderer, S) {
  * The scratch array is REUSED between builds, so a captured value has to own a
  * copy - which is also what makes the spare slot honest.
  */
+function tubeCacheKeyOf(renderer, sig) {
+    return (renderer ? objIdOf(renderer) : '0') + '|' + sig;
+}
+
 function captureTube(sig) {
-    if (!tubeLive) return null;
-    return Object.assign({}, tubeLive, { sig });
+    if (!tubeLive || !sig) return null;
+    const ck = tubeCacheKeyOf(tubeOwner, sig);
+    return Object.assign({}, tubeLive, {
+        sig,
+        cacheKey: ck,
+        owner: tubeOwner,
+        glTubeBuf: isLiveGL(bufTube) ? bufTube : null,
+        glVisTex: isLiveGL(visTex) ? visTex : null,
+        glVisW: visW,
+        glVisH: visH,
+        glVisData: visData,
+        glVisStamp: visStamp,
+        glVisStateStamp: visStateStamp,
+    });
+}
+
+function evictTubeCache(protectedKey) {
+    const capEntries = effectiveMeshCacheMaxEntries();
+    if (capEntries <= 0 || meshCacheMaxBytes <= 0) {
+        for (const entry of tubeCache.values()) freeTubeGL(entry);
+        if (spareTube && !tubeCache.has(spareTube.cacheKey || spareTube.sig)) freeTubeGL(spareTube);
+        spareTube = null;
+        tubeCache.clear();
+        return;
+    }
+    let totalBytes = 0;
+    for (const entry of tubeCache.values()) {
+        if (entry) totalBytes += entry.bytes || 0;
+    }
+    if (tubeCache.size <= capEntries && totalBytes <= meshCacheMaxBytes) return;
+    let liveOwners = null;
+    const dropEntry = (k, e) => {
+        totalBytes -= (e && e.bytes) || 0;
+        tubeCache.delete(k);
+        if (spareTube === e) spareTube = null;
+        freeTubeGL(e);
+    };
+    for (const [k, e] of tubeCache.entries()) {
+        if (tubeCache.size <= capEntries && totalBytes <= meshCacheMaxBytes) break;
+        if (k === protectedKey) continue;
+        if (!liveOwners) liveOwners = collectLiveOwners();
+        const owner = e && e.owner;
+        if (!(owner && liveOwners.has(owner) && owner._lastTubeCacheKey === k)) dropEntry(k, e);
+    }
+    for (const [k, e] of tubeCache.entries()) {
+        if (tubeCache.size <= capEntries && totalBytes <= meshCacheMaxBytes) break;
+        if (k === protectedKey) continue;
+        dropEntry(k, e);
+    }
 }
 
 function activateTube(m) {
-    if (!m || !gl || !bufTube) return false;
+    if (!m || !gl) return false;
+    const reuseBuf = isLiveGL(m.glTubeBuf);
+    if (reuseBuf) {
+        if (bufTube && bufTube !== m.glTubeBuf && !isCachedTubeHandle('glTubeBuf', bufTube)) {
+            dropGLBuf(bufTube);
+        }
+        bufTube = m.glTubeBuf;
+    } else if (m.data) {
+        if (!bufTube || isCachedTubeHandle('glTubeBuf', bufTube)) {
+            bufTube = trackGL(gl.createBuffer());
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER, bufTube);
+        gl.bufferData(gl.ARRAY_BUFFER, m.data, gl.STATIC_DRAW);
+        m.glTubeBuf = bufTube;
+    } else {
+        return false;
+    }
+    if (isLiveGL(m.glVisTex) && m.glVisData && m.glVisW > 0 && m.glVisH > 0) {
+        if (visTex && visTex !== m.glVisTex && !isCachedHandle('glVisTex', visTex)) {
+            dropGLTex(visTex);
+        }
+        visTex = m.glVisTex;
+        visW = m.glVisW;
+        visH = m.glVisH;
+        visData = m.glVisData;
+        visStamp = m.glVisStamp || '';
+        visStateStamp = m.glVisStateStamp || '';
+    } else if (visTex && isCachedHandle('glVisTex', visTex)) {
+        visTex = null; visW = 0; visH = 0; visData = null; visStamp = ''; visStateStamp = '';
+    }
     tubeLive = m;
     tubeCount = m.count;
     tubeCentre = m.centre;
     tubeRange = m.range;
     tubeDensity = m.density;
-    gl.bindBuffer(gl.ARRAY_BUFFER, bufTube);
-    gl.bufferData(gl.ARRAY_BUFFER, m.data, gl.DYNAMIC_DRAW);
     return m.count > 0;
 }
 
-// The same exchange the cartoon's spare slot makes, and for the same reason:
-// alternating between two pictures is what an eye is for, so the value coming
-// out takes the place of the one going in.
-function keepTube(sig) {
+function keepTube(sig, protectedKey) {
+    const capEntries = effectiveMeshCacheMaxEntries();
+    if (capEntries <= 0 || meshCacheMaxBytes <= 0) {
+        spareTube = null;
+        return;
+    }
     const m = captureTube(sig);
-    spareTube = (m && sig && m.bytes <= meshCacheMaxBytes) ? m : null;
+    if (!m || m.bytes > meshCacheMaxBytes) {
+        spareTube = null;
+        return;
+    }
+    const ck = m.cacheKey;
+    if (tubeCache.has(ck)) {
+        const prev = tubeCache.get(ck);
+        if (prev !== m) freeTubeGL(prev);
+        tubeCache.delete(ck);
+    }
+    spareTube = m;
+    tubeCache.set(ck, m);
+    evictTubeCache(protectedKey);
     if (typeof window !== 'undefined') {
         window.__spareTube = spareTube
             ? { sig: spareTube.sig, bytes: spareTube.bytes } : null;
     }
 }
 
-function restoreTube(sig) {
-    if (!spareTube || spareTube.sig !== sig) return false;
-    const m = spareTube;
-    keepTube(tubeSig);
-    return activateTube(m);
+function restoreTube(sig, renderer) {
+    const ck = tubeCacheKeyOf(renderer, sig);
+    let m = (spareTube && spareTube.cacheKey === ck) ? spareTube : null;
+    if (!m && tubeCache.has(ck)) m = tubeCache.get(ck);
+    if (!m) return false;
+    if (tubeCache.has(ck)) tubeCache.delete(ck);
+    keepTube(tubeSig, ck);
+    const ok = activateTube(m);
+    spareTube = ok ? m : null;
+    return ok;
 }
 
 // ...the two before the residues are the ends' ball colours, and the two after
@@ -11650,16 +11828,21 @@ function buildTube(renderer, S, plug) {
     // scratch array and is written over by the next build, so the value takes
     // a copy of exactly the bytes it uses.
     const bytes = data.slice(0, o);
+    if (!bufTube || isCachedTubeHandle('glTubeBuf', bufTube)) {
+        bufTube = trackGL(gl.createBuffer());
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, bufTube);
+    gl.bufferData(gl.ARRAY_BUFFER, bytes, gl.STATIC_DRAW);
+    if (visTex && isCachedHandle('glVisTex', visTex)) {
+        visTex = null; visW = 0; visH = 0; visData = null; visStamp = ''; visStateStamp = '';
+    }
+    const cpuKeep = (bytes.byteLength <= MESH_KEEP_MAX_BYTES) ? bytes : null;
     return activateTube({
-        data: bytes, count, centre: [cx, cy, cz],
-        // THE DEPTH RANGE IS A BUILD PRODUCT TOO - it is the scene's own
-        // radius, and the capsules are mapped through it. Left out of the
-        // value at first, and a restored buffer was then drawn through the
-        // range of whatever was built last: same instances, different picture.
-        // The probe caught it; the cartoon's version of this exact omission
-        // (the visibility texture) reached the app.
+        data: cpuKeep, count, centre: [cx, cy, cz],
         range: [-rad, rad],
         density: TUBE_AO_DENSITY, bytes: bytes.byteLength,
+        glTubeBuf: bufTube,
+        owner: renderer,
     });
 }
 
@@ -12071,27 +12254,24 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
         // the buffer that was already there.
         const key = tubeKeyOf(renderer, S);
         if (key === tubeTriKey) return false;
-        if (key !== tubeSig || !tubeCount) {
-            // the way back to a picture already built is an upload; only worth
-            // holding one where an eye can switch something off and on again
-            if (Object.keys(renderer.objectsData || {}).length > 1) {
-                if (!restoreTube(key)) { keepTube(tubeSig); }
-            } else { spareTube = null; }
-            if (!tubeLive || tubeLive.sig !== key) {
-                // THE PLUGINS, as capsules - unless this tube is one half of a
-                // composed frame, whose cartoon half draws them. A plugin that
-                // emits TRIANGLES has nothing to be here: the frame goes to the
-                // 2D tube, which draws all three kinds, and the refusal is
-                // remembered against the plugins' own key so a turning model
-                // does not ask again every frame.
+        if (key !== tubeSig || tubeOwner !== renderer || !tubeCount) {
+            const ck = tubeCacheKeyOf(renderer, key);
+            if (!restoreTube(key, renderer)) {
+                keepTube(tubeSig, ck);
                 const PL = (typeof window !== 'undefined') ? window.py2dmolPlugins : null;
                 const plug = (!compose && PL && PL.collectModel)
                     ? PL.collectModel(renderer, S.object || null) : null;
-                if (plug && plug.tris) { tubeTriKey = key; tubeSig = null; return false; }
-                if (!buildTube(renderer, S, plug)) { tubeSig = null; return false; }
+                if (plug && plug.tris) { tubeTriKey = key; tubeSig = null; tubeOwner = null; return false; }
+                if (!buildTube(renderer, S, plug)) { tubeSig = null; tubeOwner = null; return false; }
             }
             tubeSig = key;
-            tubeLive.sig = key;
+            tubeOwner = renderer;
+            if (tubeLive) {
+                tubeLive.sig = key;
+                tubeLive.cacheKey = ck;
+                tubeLive.owner = renderer;
+            }
+            if (renderer) renderer._lastTubeCacheKey = ck;
         }
         if (!tubeCount) return false;
         // THE COVERAGE TEXTURE IS THE CARTOON PATH'S AND THIS PATH NEVER
@@ -12768,6 +12948,7 @@ function hasGL() { return !!gl; }
 function clearGL() {
     liveGLHandles.clear();
     gl = null; spareMesh = null; meshCache.clear();
+    spareTube = null; tubeCache.clear(); tubeLive = null; tubeSig = null; tubeOwner = null; tubeCount = 0;
     lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false; visStamp = ''; visStateStamp = '';
     ownerHandoffTimes = []; directSuppressUntil = 0; lastRenderOwner = null; directRadius = '';
     occTexW = 0; occTexH = 0; activeVX = 0; activeVY = 0; activeW = 0; activeH = 0; maxBackingCache = 0;
