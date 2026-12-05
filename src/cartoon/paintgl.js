@@ -11650,7 +11650,7 @@ function bufferFits(w, h) {
     return gl.drawingBufferWidth >= w && gl.drawingBufferHeight >= h;
 }
 
-function createAppCanvas(w, h, compose, forceVO) {
+function createAppCanvas(w, h, compose, forceVO, renderer, ctx) {
     const cv = document.createElement('canvas');
     if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         let useVO = !!(viewportOverlayOn || forceVO);
@@ -11673,8 +11673,14 @@ function createAppCanvas(w, h, compose, forceVO) {
             cv.width = Math.max(1, Math.round(vwCss * dpr * scaleMul));
             cv.height = Math.max(1, Math.round(vhCss * dpr * scaleMul));
         } else if (w > 0 && h > 0) {
-            cv.width = bucketDim(w);
-            cv.height = bucketDim(h);
+            // Single direct-present viewer uses exact canvas size w x h immediately so ANGLE doesn't resize the GL swapchain on frame 0.
+            if (renderer && ctx && canPresent(renderer, ctx, compose)) {
+                cv.width = w;
+                cv.height = h;
+            } else {
+                cv.width = bucketDim(w);
+                cv.height = bucketDim(h);
+            }
         }
     }
     cv.addEventListener('webglcontextlost', (e) => {
@@ -11693,8 +11699,8 @@ function prewarmVO() {
     return initGL(appCv);
 }
 
-function ensureAppCanvasAndGL(w, h, compose) {
-    if (!appCv) appCv = createAppCanvas(w, h, compose);
+function ensureAppCanvasAndGL(renderer, ctx, w, h, compose) {
+    if (!appCv) appCv = createAppCanvas(w, h, compose, false, renderer, ctx);
     if (gl) return true;
     if (!initGL(appCv)) return false;
     return true;
@@ -11711,7 +11717,7 @@ function checkDeferredSoftwareGL(renderer, ctx, w, h, compose) {
         } catch (_) {}
         if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
         clearGL();
-        appCv = createAppCanvas(w, h, compose);
+        appCv = createAppCanvas(w, h, compose, false, renderer, ctx);
         const nextInfo = prepareRenderTarget(renderer, ctx, w, h, compose);
         if (!nextInfo) return false;
         if (!initGL(appCv, { antialias: false })) {
@@ -11897,7 +11903,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
     if (ctx.canvas.__viewportProvisional && !compose) return false;
     try {
         let hadGl = !!gl;
-        if (!ensureAppCanvasAndGL(w, h, compose)) { availCache = false; return false; }
+        if (!ensureAppCanvasAndGL(renderer, ctx, w, h, compose)) { availCache = false; return false; }
         let targetInfo = prepareRenderTarget(renderer, ctx, w, h, compose);
         if (!targetInfo) return false;
         const swTarget = checkDeferredSoftwareGL(renderer, ctx, w, h, compose);
@@ -13703,7 +13709,7 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
     if (!(w > 0 && h > 0)) return false;
     try {
         let hadGl = !!gl;
-        if (!ensureAppCanvasAndGL(w, h, compose)) { availCache = false; return false; }
+        if (!ensureAppCanvasAndGL(renderer, ctx, w, h, compose)) { availCache = false; return false; }
         let targetInfo = prepareRenderTarget(renderer, ctx, w, h, compose);
         if (!targetInfo) return false;
         const swTarget = checkDeferredSoftwareGL(renderer, ctx, w, h, compose);

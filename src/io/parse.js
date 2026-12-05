@@ -262,8 +262,9 @@ const _PRE_S = new Int32Array(32);
 const _PRE_E = new Int32Array(32);
 const _POW10 = [1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000];
 const _ASCII1 = Array.from({ length: 128 }, (_, i) => String.fromCharCode(i));
-const _INTERN2 = new Map();
-const _INTERN3 = new Map();
+const _I2 = new Array(9216);
+const _I3_K = new Int32Array(4096);
+const _I3_V = new Array(4096);
 
 function _parseNumSpan(s, a, b) {
     let i = a;
@@ -311,12 +312,12 @@ function _readStrTok(s, a, b, isQuoted, col, idxRecord) {
     }
     if (len === 2) {
         const c1 = s.charCodeAt(a + 1);
-        if (c0 < 128 && c1 < 128) {
-            const k2 = (c0 << 8) | c1;
-            let st = _INTERN2.get(k2);
+        if (c0 >= 32 && c0 < 128 && c1 >= 32 && c1 < 128) {
+            const idx2 = (c0 - 32) * 96 + (c1 - 32);
+            let st = _I2[idx2];
             if (st === undefined) {
                 st = s.slice(a, b);
-                if (_INTERN2.size < 512) _INTERN2.set(k2, st);
+                _I2[idx2] = st;
             }
             return st;
         }
@@ -324,107 +325,84 @@ function _readStrTok(s, a, b, isQuoted, col, idxRecord) {
         const c1 = s.charCodeAt(a + 1), c2 = s.charCodeAt(a + 2);
         if (c0 < 128 && c1 < 128 && c2 < 128) {
             const k3 = (c0 << 16) | (c1 << 8) | c2;
-            let st = _INTERN3.get(k3);
-            if (st === undefined) {
-                st = s.slice(a, b);
-                if (_INTERN3.size < 1024) _INTERN3.set(k3, st);
+            if (k3 > 0) {
+                const slot = Math.imul(k3, 2654435761) >>> 20;
+                if (_I3_K[slot] === k3) return _I3_V[slot];
+                const st = s.slice(a, b);
+                if (_I3_K[slot] === 0) {
+                    _I3_K[slot] = k3;
+                    _I3_V[slot] = st;
+                }
+                return st;
             }
-            return st;
         }
     }
     return s.slice(a, b);
 }
 
-// Scan one _atom_site row into `out`/`numOut`, deferring token extraction until col === dropAfter passes so dropped N/C/O/HOH rows allocate 0 strings/numbers.
+// Phase-split _atom_site row parser: Phase 1 filters water/backbone N/C/O up to dropAfter; Phase 2 extracts remaining wanted columns directly without deferSlices bookkeeping.
 function _readCIFAtomFast(
     s, from, n, wantMask, out, numOut,
-    dropAfter, idxRecord, idxAtomName, idxResName, idxEntity, smallEntities
+    dropAfter, idxRecord, idxAtomName, idxResName, idxEntity, smallEntities, st
 ) {
     const maxCol = wantMask.length;
     const hasSmall = !!(smallEntities && smallEntities.size > 0);
+    const dropLimit = (dropAfter >= 0 && dropAfter <= 32) ? (dropAfter < maxCol ? dropAfter : maxCol) : 0;
     let i = from;
     let col = 0;
-    let deferSlices = dropAfter >= 0 && dropAfter <= 32;
     let dropMask = 0;
     let resCode3 = 0;
+    st._authA = 0;
+    st._authB = 0;
 
-    while (i < n && col < maxCol) {
-        if (deferSlices && col === dropAfter) {
-            if (resCode3 === _CODE_HOH) return -1;
-            if (dropMask !== 0 && resCode3 !== 0 && _STD_AA_3CODE.has(resCode3) && !(dropMask === 1 && resCode3 === _CODE_PRO)) {
-                if (idxEntity < 0 || !hasSmall) return -1;
-                const eb = _PRE_E[idxEntity];
-                const q = eb < 0;
-                const ent = _readStrTok(s, _PRE_S[idxEntity], q ? (-eb - 1) : eb, q, idxEntity, idxRecord);
-                if (!smallEntities.has(ent)) return -1;
-            }
-            for (let k = 0; k < col; k++) {
-                const wm = wantMask[k];
-                if (wm === 0) continue;
-                const a = _PRE_S[k], eb = _PRE_E[k];
-                const q = eb < 0;
-                const b = q ? (-eb - 1) : eb;
-                if (wm === 1) out[k] = _readStrTok(s, a, b, q, k, idxRecord);
-                else if (wm === 2) numOut[k] = _parseNumSpan(s, a, b);
-            }
-            deferSlices = false;
-        }
+    while (i < n && col < dropLimit) {
         let c = 0;
         while (i < n && ((c = s.charCodeAt(i)) === 32 || c === 9)) i++;
         if (i >= n) break;
         if (c === 39 || c === 34) {
             let j = ++i;
             while (j < n && s.charCodeAt(j) !== c) j++;
-            if (deferSlices) {
-                if (col === idxAtomName) {
-                    const al = j - i;
-                    if (al === 1) {
-                        const ac = s.charCodeAt(i);
-                        if (ac === 78) dropMask = 1;
-                        else if (ac === 67 || ac === 79) dropMask = 2;
-                    } else if (al === 3 && s.charCodeAt(i) === 79 && s.charCodeAt(i + 1) === 88 && s.charCodeAt(i + 2) === 84) {
-                        dropMask = 2;
-                    }
-                } else if (col === idxResName && j - i === 3) {
-                    resCode3 = (s.charCodeAt(i) << 16) | (s.charCodeAt(i + 1) << 8) | s.charCodeAt(i + 2);
+            if (col === idxAtomName) {
+                const al = j - i;
+                if (al === 1) {
+                    const ac = s.charCodeAt(i);
+                    if (ac === 78) dropMask = 1;
+                    else if (ac === 67 || ac === 79) dropMask = 2;
+                } else if (al === 3 && s.charCodeAt(i) === 79 && s.charCodeAt(i + 1) === 88 && s.charCodeAt(i + 2) === 84) {
+                    dropMask = 2;
                 }
-                _PRE_S[col] = i;
-                _PRE_E[col] = -j - 1;
-            } else {
-                const wm = wantMask[col];
-                if (wm === 1) out[col] = _readStrTok(s, i, j, true, col, idxRecord);
-                else if (wm === 2) numOut[col] = _parseNumSpan(s, i, j);
+            } else if (col === idxResName && j - i === 3) {
+                resCode3 = (s.charCodeAt(i) << 16) | (s.charCodeAt(i + 1) << 8) | s.charCodeAt(i + 2);
+                if (resCode3 === _CODE_HOH) return -1;
             }
+            _PRE_S[col] = i;
+            _PRE_E[col] = -j - 1;
             i = j < n ? j + 1 : n;
         } else {
             let j = i;
             let d = 0;
             while (j < n && (d = s.charCodeAt(j)) !== 32 && d !== 9) j++;
-            if (deferSlices) {
-                if (col === idxAtomName) {
-                    const al = j - i;
-                    if (al === 1) {
-                        const ac = s.charCodeAt(i);
-                        if (ac === 78) dropMask = 1;
-                        else if (ac === 67 || ac === 79) dropMask = 2;
-                    } else if (al === 3 && s.charCodeAt(i) === 79 && s.charCodeAt(i + 1) === 88 && s.charCodeAt(i + 2) === 84) {
-                        dropMask = 2;
-                    }
-                } else if (col === idxResName && j - i === 3) {
-                    resCode3 = (s.charCodeAt(i) << 16) | (s.charCodeAt(i + 1) << 8) | s.charCodeAt(i + 2);
+            if (col === idxAtomName) {
+                const al = j - i;
+                if (al === 1) {
+                    const ac = s.charCodeAt(i);
+                    if (ac === 78) dropMask = 1;
+                    else if (ac === 67 || ac === 79) dropMask = 2;
+                } else if (al === 3 && s.charCodeAt(i) === 79 && s.charCodeAt(i + 1) === 88 && s.charCodeAt(i + 2) === 84) {
+                    dropMask = 2;
                 }
-                _PRE_S[col] = i;
-                _PRE_E[col] = j;
-            } else {
-                const wm = wantMask[col];
-                if (wm === 1) out[col] = _readStrTok(s, i, j, false, col, idxRecord);
-                else if (wm === 2) numOut[col] = _parseNumSpan(s, i, j);
+            } else if (col === idxResName && j - i === 3) {
+                resCode3 = (s.charCodeAt(i) << 16) | (s.charCodeAt(i + 1) << 8) | s.charCodeAt(i + 2);
+                if (resCode3 === _CODE_HOH) return -1;
             }
+            _PRE_S[col] = i;
+            _PRE_E[col] = j;
             i = j;
         }
         col++;
     }
-    if (deferSlices) {
+
+    if (dropLimit > 0) {
         if (col === dropAfter) {
             if (resCode3 === _CODE_HOH) return -1;
             if (dropMask !== 0 && resCode3 !== 0 && _STD_AA_3CODE.has(resCode3) && !(dropMask === 1 && resCode3 === _CODE_PRO)) {
@@ -443,7 +421,32 @@ function _readCIFAtomFast(
             const b = q ? (-eb - 1) : eb;
             if (wm === 1) out[k] = _readStrTok(s, a, b, q, k, idxRecord);
             else if (wm === 2) numOut[k] = _parseNumSpan(s, a, b);
+            else if (wm === 3) { st._authA = a; st._authB = b; }
         }
+    }
+
+    while (i < n && col < maxCol) {
+        let c = 0;
+        while (i < n && ((c = s.charCodeAt(i)) === 32 || c === 9)) i++;
+        if (i >= n) break;
+        const wm = wantMask[col];
+        if (c === 39 || c === 34) {
+            let j = ++i;
+            while (j < n && s.charCodeAt(j) !== c) j++;
+            if (wm === 1) out[col] = _readStrTok(s, i, j, true, col, idxRecord);
+            else if (wm === 2) numOut[col] = _parseNumSpan(s, i, j);
+            else if (wm === 3) { st._authA = i; st._authB = j; }
+            i = j < n ? j + 1 : n;
+        } else {
+            let j = i;
+            let d = 0;
+            while (j < n && (d = s.charCodeAt(j)) !== 32 && d !== 9) j++;
+            if (wm === 1) out[col] = _readStrTok(s, i, j, false, col, idxRecord);
+            else if (wm === 2) numOut[col] = _parseNumSpan(s, i, j);
+            else if (wm === 3) { st._authA = i; st._authB = j; }
+            i = j;
+        }
+        col++;
     }
     return col;
 }
@@ -659,9 +662,10 @@ function _initCIFParserState(text) {
             ? headerMap['_atom_site.label_entity_id'] : -1) : -1;
 
     const minReqLen = Math.max(idxX, idxY, idxZ, idxChain, idxResSeq, idxResName, idxAtomName) + 1;
+    const lazyAuthIdx = (idxResSeq >= 0 && idxAuthSeq >= 0 && idxAuthSeq !== idxResSeq) ? idxAuthSeq : -1;
     const strIdx = [idxRecord, idxAtomName, idxResName, idxChain, idxElement, idxEntity];
-    const numIdx = [idxResSeq, idxAuthSeq, idxX, idxY, idxZ, idxB, idxModelID];
-    let maxWanted = -1;
+    const numIdx = [idxResSeq, lazyAuthIdx >= 0 ? -1 : idxAuthSeq, idxX, idxY, idxZ, idxB, idxModelID];
+    let maxWanted = lazyAuthIdx;
     for (const w of strIdx) if (w >= 0 && w > maxWanted) maxWanted = w;
     for (const w of numIdx) if (w >= 0 && w > maxWanted) maxWanted = w;
     const canDrop = (idxAtomName >= 0 && idxResName >= 0);
@@ -669,6 +673,7 @@ function _initCIFParserState(text) {
     const wantMask = new Uint8Array(maxWanted + 1);
     for (const w of strIdx) if (w >= 0) wantMask[w] = 1;
     for (const w of numIdx) if (w >= 0) wantMask[w] = 2;
+    if (lazyAuthIdx >= 0) wantMask[lazyAuthIdx] = 3;
 
     return {
         text, textLen, loops, chemCompMap, structConn, chemCompBondMap, smallEntities,
@@ -679,6 +684,7 @@ function _initCIFParserState(text) {
         idxChain: idxChain >= 0 ? idxChain : -1,
         idxResSeq: idxResSeq >= 0 ? idxResSeq : -1,
         idxAuthSeq: idxAuthSeq >= 0 ? idxAuthSeq : -1,
+        lazyAuthIdx, _authA: 0, _authB: 0,
         idxX: idxX >= 0 ? idxX : -1,
         idxY: idxY >= 0 ? idxY : -1,
         idxZ: idxZ >= 0 ? idxZ : -1,
@@ -696,7 +702,7 @@ function _initCIFParserState(text) {
 function _stepCIFParser(st, limitPos) {
     const {
         text, textLen, loops, chemCompMap, structConn, chemCompBondMap, smallEntities,
-        modelMap, idxRecord, idxAtomName, idxResName, idxChain, idxResSeq, idxAuthSeq,
+        modelMap, idxRecord, idxAtomName, idxResName, idxChain, idxResSeq, idxAuthSeq, lazyAuthIdx,
         idxX, idxY, idxZ, idxB, idxElement, idxModelID, idxEntity,
         minReqLen, dropAfter, wantMask, values, numValues,
     } = st;
@@ -745,7 +751,7 @@ function _stepCIFParser(st, limitPos) {
 
         const nCols = _readCIFAtomFast(
             text, lineStart, end, wantMask, values, numValues,
-            dropAfter, idxRecord, idxAtomName, idxResName, idxEntity, smallEntities
+            dropAfter, idxRecord, idxAtomName, idxResName, idxEntity, smallEntities, st
         );
         if (nCols === -1) continue;
         if (nCols < minReqLen) continue;
@@ -776,7 +782,10 @@ function _stepCIFParser(st, limitPos) {
             const v = numValues[idxResSeq];
             if (v === v) {
                 resSeqVal = v || 0;
-            } else if (hasAuthSeq && idxAuthSeq < nCols) {
+            } else if (lazyAuthIdx >= 0 && lazyAuthIdx < nCols && st._authB > st._authA) {
+                const va = _parseNumSpan(text, st._authA, st._authB);
+                resSeqVal = (va === va) ? (va || 0) : 0;
+            } else if (hasAuthSeq && idxAuthSeq < nCols && lazyAuthIdx < 0) {
                 const va = numValues[idxAuthSeq];
                 resSeqVal = (va === va) ? (va || 0) : 0;
             }
