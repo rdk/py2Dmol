@@ -12666,6 +12666,7 @@ let voHasClipOrPinned = false;
 let voNeedsClear = true;
 let voTickMeasured = false;
 let voW = 0, voH = 0, voCssW = 0, voCssH = 0, voDprX = 1, voDprY = 1;
+let voScratchW = 0, voScratchH = 0;
 let voLastSX = 0, voLastSY = 0, voLastIW = 0, voLastIH = 0, voLastDPR = 1;
 let voLastAppCss = '';
 let voListenersAttached = false;
@@ -13182,6 +13183,7 @@ function releaseViewportOverlay() {
     voTickMeasured = false;
     voLastAppCss = '';
     voW = 0; voH = 0; voCssW = 0; voCssH = 0;
+    voScratchW = 0; voScratchH = 0;
 }
 
 function countConnectedVoKnown() {
@@ -13363,8 +13365,10 @@ function measureViewportOverlay(ensureRenderer) {
     const effDprY = dprY * scaleMul;
     const nextW = Math.max(1, Math.round(vwCss * effDprX));
     const nextH = Math.max(1, Math.round(vhCss * effDprY));
+    const totalW = Math.max(nextW, voScratchW);
+    const totalH = nextH + voScratchH;
 
-    let moved = (nextW !== voW || nextH !== voH);
+    let moved = (nextW !== voW || nextH !== voH || appCv.width !== totalW || appCv.height !== totalH);
     const newlyVisible = [];
     for (let i = 0; i < measured.length; i++) {
         const { v, cv, cr, ancRects } = measured[i];
@@ -13386,11 +13390,11 @@ function measureViewportOverlay(ensureRenderer) {
         const cB = Math.min(vhCss, ancB);
         const vx = Math.round(left * effDprX);
         const topPx = Math.round(top * effDprY);
-        const vy = nextH - (topPx + h);
+        const vy = totalH - (topPx + h);
         const scX0 = Math.max(0, Math.round(cL * effDprX));
         const scX1 = Math.min(nextW, Math.round(cR * effDprX));
-        const scY0 = Math.max(0, nextH - Math.round(cB * effDprY));
-        const scY1 = Math.min(nextH, nextH - Math.round(cT * effDprY));
+        const scY0 = Math.max(voScratchH, totalH - Math.round(cB * effDprY));
+        const scY1 = Math.min(totalH, totalH - Math.round(cT * effDprY));
         const scW = Math.max(0, scX1 - scX0);
         const scH = Math.max(0, scY1 - scY0);
         const visible = (scW > 0 && scH > 0 && w <= nextW && h <= nextH && cr.width > 0 && cr.height > 0);
@@ -13417,9 +13421,9 @@ function measureViewportOverlay(ensureRenderer) {
     voHasClipOrPinned = anyClipOrPinned;
 
     // 2. Batched write phase: apply canvas backing resize and CSS cleanly.
-    if (appCv.width !== voW || appCv.height !== voH) {
-        appCv.width = voW;
-        appCv.height = voH;
+    if (appCv.width !== totalW || appCv.height !== totalH) {
+        appCv.width = totalW;
+        appCv.height = totalH;
         appResizes++;
         moved = true;
     }
@@ -13427,8 +13431,14 @@ function measureViewportOverlay(ensureRenderer) {
     if (!appCv.hasAttribute('data-py2dmol-viewport-overlay')) {
         appCv.setAttribute('data-py2dmol-viewport-overlay', '');
     }
-    const appCss = 'position:fixed;left:0;top:0;width:' + voCssW + 'px;height:'
-        + voCssH + 'px;pointer-events:none;z-index:1;display:block;';
+    const cssTotalW = totalW / effDprX;
+    const cssTotalH = totalH / effDprY;
+    const clipR = Math.max(0, cssTotalW - voCssW);
+    const clipB = Math.max(0, cssTotalH - voCssH);
+    const clipCss = (clipR > 0 || clipB > 0)
+        ? ('clip-path:inset(0 ' + clipR + 'px ' + clipB + 'px 0);') : '';
+    const appCss = 'position:fixed;left:0;top:0;width:' + cssTotalW + 'px;height:'
+        + cssTotalH + 'px;' + clipCss + 'pointer-events:none;z-index:1;display:block;';
     if (voLastAppCss !== appCss) {
         appCv.style.cssText = appCss;
         voLastAppCss = appCss;
@@ -13565,8 +13575,37 @@ function prepareRenderTarget(renderer, ctx, w, h, compose) {
             appResizes++;
         }
     } else if (viewportOverlayShown) {
-        // An offscreen/blit/scratch frame reuses appCv temporarily without resizing down below voW/voH.
-        growCanvasBucket(appCv, Math.max(w, voW), Math.max(h, voH));
+        // Reserve a clipped offscreen scratch strip below voH so scratch/blit viewers never clobber visible grid pixels.
+        const nextSW = Math.max(w, voScratchW);
+        const nextSH = Math.max(h, voScratchH);
+        const needW = Math.max(voW, nextSW);
+        const needH = voH + nextSH;
+        const resized = (appCv.width !== needW || appCv.height !== needH
+            || nextSW !== voScratchW || nextSH !== voScratchH);
+        voScratchW = nextSW;
+        voScratchH = nextSH;
+        if (resized) {
+            if (appCv.width !== needW) appCv.width = needW;
+            if (appCv.height !== needH) appCv.height = needH;
+            appResizes++;
+            const dprX = voDprX || 1;
+            const dprY = voDprY || 1;
+            const cssW = needW / dprX;
+            const cssH = needH / dprY;
+            const cR = Math.max(0, cssW - voCssW);
+            const cB = Math.max(0, cssH - voCssH);
+            const appCss = 'position:fixed;left:0;top:0;width:' + cssW + 'px;height:' + cssH
+                + 'px;clip-path:inset(0 ' + cR + 'px ' + cB + 'px 0);pointer-events:none;z-index:1;display:block;';
+            if (voLastAppCss !== appCss) {
+                appCv.style.cssText = appCss;
+                voLastAppCss = appCss;
+            }
+            voDirty = true;
+            voGeomDirty = true;
+            voNeedsClear = true;
+            wakeViewportOverlayViewers(renderer);
+        }
+        return { mode: 'scratch', grew: resized, needsClearGroup: false };
     } else {
         growCanvasBucket(appCv, w, h);
     }
@@ -13656,7 +13695,7 @@ function finishRenderTarget(renderer, ctx, compose, info) {
     } else if (!compose || compose.blit !== false) {
         blitApp(ctx, activeVX, activeVY, activeW, activeH);
         if (renderer && renderer.ctx === ctx) renderer._overlay2dDirty = true;
-        if (viewportOverlayShown) { voNeedsClear = true; voDirty = true; voGeomDirty = true; }
+        if (viewportOverlayShown && m !== 'scratch') { voNeedsClear = true; voDirty = true; voGeomDirty = true; }
         if (m === 'scratch') scratchBlits++;
         else plainBlits++;
     }
