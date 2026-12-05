@@ -194,6 +194,10 @@ function show(target, text, options) {
     const entry = (window.py2dmol_viewers || {})[id];
     if (!entry) throw new Error('py2Dmol.show: the viewer did not start');
     const renderer = entry.renderer;
+    if (opts.backend === 'webgpu') {
+        renderer._wantWebGPU = true;
+        if (window.py2dmolCartoonWGPU) window.py2dmolCartoonWGPU.init();
+    }
     attach(renderer);
     // ...the Style panel only when asked; the play strip is part of the shell
     // and the renderer hides it itself when there is nothing to play.
@@ -1060,11 +1064,15 @@ function paeFromJSON(json) {
     return extractPaeFromJSON(json);
 }
 
-/** Configure page-wide py2Dmol GPU options (gpuMeshCacheMax, gpuMeshCacheMaxBytes, gpuDirect). */
+/** Configure page-wide py2Dmol GPU options (gpuMeshCacheMax, gpuMeshCacheMaxBytes, gpuDirect, backend). */
 function configure(opts) {
     const G = window.py2dmolCartoonGPU;
+    const W = window.py2dmolCartoonWGPU;
     if (!opts || typeof opts !== 'object') {
         return G && typeof G.meshCacheStats === 'function' ? G.meshCacheStats() : null;
+    }
+    if (typeof opts.backend === 'string' && W && typeof W.configure === 'function') {
+        W.configure(opts.backend);
     }
     if (!G) return null;
     if (typeof opts.gpuDirect === 'boolean' && typeof G.setDirectPresent === 'function') {

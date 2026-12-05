@@ -2027,6 +2027,9 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             if (this._aoSettleTimer) { clearTimeout(this._aoSettleTimer); this._aoSettleTimer = null; }
             if (this._unseenRO) { this._unseenRO.disconnect(); this._unseenRO = null; }
             this.setDirectGroup(null);
+            if (window.py2dmolCartoonWGPU && typeof window.py2dmolCartoonWGPU.release === 'function') {
+                window.py2dmolCartoonWGPU.release(this);
+            }
             py2dmolScheduler.unregister(this);
         }
 

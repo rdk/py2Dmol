@@ -128,6 +128,7 @@ MODULES = [
     Mod('mol',        'src/core/mol.js',        ['web']),
     Mod('geom',       'src/cartoon/geom.js',    ['web']),
     Mod('paint2d',    'src/cartoon/paint2d.js', ['web']),
+    Mod('paintwgpu',  'src/cartoon/paintwgpu.js', ['web']),
     Mod('paintgl',    'src/cartoon/paintgl.js', ['web']),
     Mod('heatmap',    'src/panels/heatmap.js',  ['web']),
     Mod('plddt',      'src/panels/plddt.js',    ['web']),
@@ -197,7 +198,7 @@ BUNDLES = {
     # neither of which could serve the other.
     'web': ['math', 'sidechains', 'bonds', 'parse', 'gif', 'svg', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
             'mol-sidechains', 'capture', 'savepanel', 'mol-align', 'multi', 'panel', 'selpanel', 'orient', 'slots', 'ui', 'plugins', 'mol',
-            'geom', 'paint2d', 'paintgl', 'heatmap', 'plddt', 'scatter', 'seq', 'msa',
+            'geom', 'paint2d', 'paintwgpu', 'paintgl', 'heatmap', 'plddt', 'scatter', 'seq', 'msa',
             'app', 'app-objects', 'app-fetch', 'app-scatter',
             'app-session'],
     # ONE PAINTER PER BUNDLE, AND OUTSIDE THE WEBSITE IT IS THE GPU.
@@ -249,7 +250,7 @@ BUNDLES = {
     # does nothing at all until a host page provides #heatmapContainer.
     'embed': ['math', 'sidechains', 'bonds', 'parse', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
               'mol-sidechains', 'capture', 'savepanel', 'multi', 'panel', 'selpanel',
-              'orient', 'slots', 'ui', 'embed', 'plugins', 'mol', 'geom', 'paintgl', 'heatmap', 'plddt'],
+              'orient', 'slots', 'ui', 'embed', 'plugins', 'mol', 'geom', 'paintwgpu', 'paintgl', 'heatmap', 'plddt'],
     # ...and the same embed drawn on the CPU. THE SECOND ARTEFACT THAT EARNS ITS
     # KEEP, where embed-tube did not: it draws the same picture from the same
     # geometry - one geometry, two painters - so nothing is given up but speed on
@@ -306,7 +307,7 @@ BUNDLES = {
     # index.html has.
     'full': ['math', 'sidechains', 'bonds', 'parse', 'gif', 'svg', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
              'mol-sidechains', 'capture', 'savepanel', 'mol-align', 'multi', 'panel', 'selpanel', 'orient', 'slots', 'ui', 'embed', 'plugins', 'mol',
-             'geom', 'paint2d', 'paintgl', 'heatmap', 'plddt', 'scatter', 'seq', 'msa',
+             'geom', 'paint2d', 'paintwgpu', 'paintgl', 'heatmap', 'plddt', 'scatter', 'seq', 'msa',
              'app', 'app-objects', 'app-fetch', 'app-scatter',
              'app-session'],
 }

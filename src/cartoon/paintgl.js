@@ -3140,6 +3140,9 @@ let groupPresents = 0, scratchBlits = 0, singlePresents = 0, plainBlits = 0;
 let activeVX = 0, activeVY = 0, activeW = 0, activeH = 0;
 let maxBackingCache = 0;
 let maxTexSizeCache = 0;
+let wgpuSkipGL = null;
+let wgpuBuiltFill = null;
+let wgpuBuiltTube = null;
 
 function isMotionCoarse(renderer, ctx, compose) {
     if (compose || !renderer) return false;
@@ -3875,6 +3878,12 @@ function detachCachedVisTex(preserveContents) {
 function ensureVisTexture(n) {
     const w = Math.min(4096, Math.max(1, n));
     const h = Math.ceil(n / w) || 1;
+    if (wgpuSkipGL) {
+        visW = w; visH = h;
+        if (!visData || visData.length !== w * h * 2) visData = makeDefaultVisData(w * h, 255);
+        visStamp = ''; visStateStamp = '';
+        return;
+    }
     const shared = isCachedHandle('glVisTex', visTex);
     if (visTex && !shared && visW === w && visH === h) return;
     visW = w; visH = h;
@@ -3925,7 +3934,7 @@ let visStamp = '';
 let visStateStamp = '';
 let visStateUploads = 0;
 function applyResidueOpacity(renderer) {
-    if (!gl || !visData || !visTex) return;
+    if ((!gl && !wgpuSkipGL) || !visData || (!visTex && !wgpuSkipGL)) return;
     const map = (renderer && typeof renderer.drawnOpacity === 'function')
         ? renderer.drawnOpacity() : null;
     const ver = (renderer && renderer._opacityVersion) || 0;
@@ -3989,9 +3998,11 @@ function applyResidueOpacity(renderer) {
         }
         visStateUploads++;
     }
-    gl.bindTexture(gl.TEXTURE_2D, visTex);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, visW, visH, gl.RG, gl.UNSIGNED_BYTE, visData);
+    if (gl && visTex && !wgpuSkipGL) {
+        gl.bindTexture(gl.TEXTURE_2D, visTex);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, visW, visH, gl.RG, gl.UNSIGNED_BYTE, visData);
+    }
 }
 
 function uploadStateUniforms(prg, renderer, norm255) {
@@ -6534,17 +6545,18 @@ function installParts(parts, scale) {
         fo += p.fill.length;
         co += p.centroids.length;
     }
-    // Allocate fresh GL handles whenever the previous live buffers are retained in meshCache.
-    if (!buf3 || isCachedHandle('glFillBuf', buf3)) buf3 = gl.createBuffer();
-    if (!nEdge && isCachedHandle('glEdgeBuf', bufInk)) bufInk = null;
-    if (palTex && isCachedHandle('glPalTex', palTex)) {
-        palTex = null; palW = 0; palH = 0; appPalSig = '';
+    if (gl && !wgpuSkipGL) {
+        if (!buf3 || isCachedHandle('glFillBuf', buf3)) buf3 = gl.createBuffer();
+        if (!nEdge && isCachedHandle('glEdgeBuf', bufInk)) bufInk = null;
+        if (palTex && isCachedHandle('glPalTex', palTex)) {
+            palTex = null; palW = 0; palH = 0; appPalSig = '';
+        }
+        if (visTex && isCachedHandle('glVisTex', visTex)) {
+            visTex = null; visW = 0; visH = 0; visData = null; visStamp = ''; visStateStamp = '';
+        }
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf3);
+        gl.bufferData(gl.ARRAY_BUFFER, fill, gl.STATIC_DRAW);
     }
-    if (visTex && isCachedHandle('glVisTex', visTex)) {
-        visTex = null; visW = 0; visH = 0; visData = null; visStamp = ''; visStateStamp = '';
-    }
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf3);
-    gl.bufferData(gl.ARRAY_BUFFER, fill, gl.STATIC_DRAW);
     // THE INSTANCE ROWS, FOR A CONSUMER THAT WANTS TO CHECK THEM. Behind the
     // same flag as __faces, because it is the whole mesh - 1.3 MB on a
     // mid-sized protein - and pinning that for the life of the page is what
@@ -6606,9 +6618,11 @@ function installParts(parts, scale) {
                 faceBase += p.count;
             }
         }
-        if (!bufInk || isCachedHandle('glEdgeBuf', bufInk)) bufInk = gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, bufInk);
-        gl.bufferData(gl.ARRAY_BUFFER, ed, gl.STATIC_DRAW);
+        if (gl && !wgpuSkipGL) {
+            if (!bufInk || isCachedHandle('glEdgeBuf', bufInk)) bufInk = gl.createBuffer();
+            gl.bindBuffer(gl.ARRAY_BUFFER, bufInk);
+            gl.bufferData(gl.ARRAY_BUFFER, ed, gl.STATIC_DRAW);
+        }
     }
     // ...kept, so the station path can rewrite the outline without rebuilding
     // the adjacency. Nothing else reads them.
@@ -6761,14 +6775,14 @@ function buildHullCentroids(cen) {
     return kept.length >= 12 ? new Float32Array(kept) : cen;
 }
 
-    if (paletteSource) setPalette(paletteSource());
+    if (paletteSource && !wgpuSkipGL) setPalette(paletteSource());
     srCache = null; srKey = '';
-    resident = { count, zMin: -rad, zMax: rad, scale, centroids: cen, hullCentroids: buildHullCentroids(cen) };
-    // ...and what of that radius is NOT the ribbon, kept for the correction
-    // that follows installStations. The station table describes the ribbon
-    // alone, and the depth range still has to hold a side chain that reaches
-    // further out than the backbone.
+    const hullCentroids = buildHullCentroids(cen);
+    resident = { count, zMin: -rad, zMax: rad, scale, centroids: cen, hullCentroids };
     resident.tailRad = tailRadius;
+    if (wgpuSkipGL) {
+        wgpuBuiltFill = { fill, ed, count, edgeCount: edges, rad, cen, hull: hullCentroids, scale, hasContacts };
+    }
     return resident;
 }
 
@@ -10551,8 +10565,230 @@ function renderAppSw(renderer, ctx, displayWidth, displayHeight, colors, prm, ta
     return true;
 }
 
+function buildWgpuFrameHelpers(WGPU, renderer, we) {
+    const bgStr = renderer.backgroundColor || '#ffffff';
+    const dark = bgStr === '#000000';
+    const paper = dark ? [0, 0, 0] : [255, 255, 255];
+    let bgRgb = paper;
+    if (typeof bgStr === 'string' && /^#?[0-9a-f]{6}$/i.test(bgStr.trim())) {
+        const hn = parseInt(bgStr.trim().replace('#', ''), 16);
+        bgRgb = [(hn >> 16) & 255, (hn >> 8) & 255, hn & 255];
+    }
+    const nBase = renderer.coords ? renderer.coords.length : 1;
+    const hs = renderer._highlightState || null;
+    const stateOn = !!(hs && (hs.dimUnmarked || hs.dimmed || hs.selected || hs.hovered));
+    const map = (renderer && typeof renderer.drawnOpacity === 'function') ? renderer.drawnOpacity() : null;
+    const hasFade = !!(map && map.size > 0);
+    const visStampNow = ((renderer._opacityVersion || 0) + '|' + (renderer._highlightStateVersion || 0)
+        + '|' + (map ? map.size : 0) + '|' + nBase);
+    if (visStampNow !== we.lastVisStamp) {
+        we.lastVisStamp = visStampNow;
+        const vArr = new Uint8Array(nBase * 2);
+        const dimUnm = !!(stateOn && hs.dimUnmarked);
+        const dimCov = (stateOn && typeof hs.dimCover === 'number')
+            ? Math.round(Math.max(0, Math.min(1, hs.dimCover)) * 255) : 255;
+        const bCov = dimUnm ? dimCov : 255;
+        const bSt = dimUnm ? 1 : 0;
+        for (let i = 0; i < nBase; i++) { vArr[i * 2] = bCov; vArr[i * 2 + 1] = bSt; }
+        if (map && map.size) {
+            for (const [idx, a] of map) {
+                if (idx >= 0 && idx < nBase) vArr[idx * 2] = Math.round(Math.max(0, Math.min(1, +a)) * 255);
+            }
+        }
+        if (stateOn) {
+            if (hs.dimmed) for (const idx of hs.dimmed) {
+                if (idx >= 0 && idx < nBase) {
+                    vArr[idx * 2 + 1] |= 1;
+                    if (typeof hs.dimCover === 'number' && (!map || !map.has(idx))) vArr[idx * 2] = dimCov;
+                }
+            }
+            if (hs.selected) for (const idx of hs.selected) {
+                if (idx >= 0 && idx < nBase) {
+                    vArr[idx * 2 + 1] = (vArr[idx * 2 + 1] & ~1) | 2;
+                    if (!map || !map.has(idx)) vArr[idx * 2] = 255;
+                }
+            }
+            if (hs.hovered) for (const idx of hs.hovered) {
+                if (idx >= 0 && idx < nBase) {
+                    vArr[idx * 2 + 1] = (vArr[idx * 2 + 1] & ~1) | 4;
+                    if (!map || !map.has(idx)) vArr[idx * 2] = 255;
+                }
+            }
+        }
+        WGPU.syncState(renderer, vArr, nBase, { active: stateOn, hasFade });
+    }
+    const isSpin = !!(renderer.autoRotate || renderer.isSpinning || renderer.isDragging
+        || renderer.isZooming || renderer.isOrientAnimating
+        || Math.abs(renderer.spinVelocityX || 0) > 1e-4
+        || Math.abs(renderer.spinVelocityY || 0) > 1e-4);
+    const hv = (hs && hs.hoverColor) || [245, 194, 66, 0.92];
+    const sv = (hs && hs.selectColor) || [96, 178, 255, 0.85];
+    const dv = (hs && hs.dimColor) || [120, 128, 142, 0.52];
+    return {
+        paper, bgRgb, inkBase: dark ? 255 : 0, stateOn, isSpin,
+        hoverTint: [hv[0], hv[1], hv[2], typeof hv[3] === 'number' ? hv[3] : 0.92],
+        selectTint: [sv[0], sv[1], sv[2], typeof sv[3] === 'number' ? sv[3] : 0.85],
+        dimTint: [dv[0], dv[1], dv[2], typeof dv[3] === 'number' ? dv[3] : 0.52],
+    };
+}
+
+function renderAppWgpu(WGPU, renderer, ctx, displayWidth, displayHeight, colors) {
+    if (!ctx || !ctx.canvas || ctx.getSerializedSvg) return false;
+    const w = ctx.canvas.width;
+    const h = ctx.canvas.height;
+    if (!(w > 0 && h > 0)) return false;
+    if (WGPU.mode() === 'off') WGPU.init();
+
+    const rot = (renderer.viewerState && renderer.viewerState.rotation) || [[1,0,0],[0,1,0],[0,0,1]];
+    setRot(rot);
+    setOrtho(renderer.viewerState && renderer.viewerState.ortho);
+    setZoomExact((renderer.viewerState && renderer.viewerState.zoom) || 1);
+    const pxRatio = displayWidth > 0 ? w / displayWidth : 1;
+    setPixelRatio(pxRatio);
+    setClearAlpha(renderer.isTransparent ? 0 : 1);
+    setFocalLength(renderer.viewerState && renderer.viewerState.focalLength);
+    const cOn = !!(renderer.clipSlabOn && renderer.clipSlabOn());
+    const cNear = cOn ? renderer.clipNear : 0;
+    const cFar = cOn ? renderer.clipFar : 0;
+    const cFade = renderer.clipFadeWidth ? renderer.clipFadeWidth() : 0;
+    const prm = paramsFromRenderer(renderer);
+
+    const sigBody = signatureOf(renderer, 0, 0, colors);
+    const we = WGPU.getEntry(renderer);
+    const fh = buildWgpuFrameHelpers(WGPU, renderer, we);
+    setPaper(fh.paper, fh.inkBase);
+
+    if (we.kind !== 'fill' || we.sigBody !== sigBody) {
+        if (typeof renderer._ensureRotated === 'function') renderer._ensureRotated();
+        currentModelCenter = modelCenterOf(renderer);
+        currentCapCentre = viewSpanOf(renderer).centre;
+        setResidueMap({ nBase: renderer.coords.length, sidechainMap: renderer.sidechainMap || null });
+        setSize(displayWidth, displayHeight);
+        setPaletteSource(() => {
+            const C = window.py2dmolCartoon;
+            const live = (C && C.resolveSegmentColors) ? C.resolveSegmentColors(renderer, colors) : null;
+            return live || colors;
+        });
+        setDefaultParams(() => paramsFromRenderer(renderer));
+        appColors = colors;
+        appColourKey = colourKeyOf(colors);
+
+        const co = renderer.rotatedCoords;
+        let cx = 0, cy = 0, cz = 0;
+        const n = renderer.coords.length;
+        for (let i = 0; i < n; i++) { cx += co[i].x; cy += co[i].y; cz += co[i].z; }
+        if (n > 0) { cx /= n; cy /= n; cz /= n; }
+        let sq = 0;
+        for (let i = 0; i < n; i++) {
+            const dx = co[i].x - cx, dy = co[i].y - cy, dz = co[i].z - cz;
+            sq += dx * dx + dy * dy + dz * dz;
+        }
+        setStdDev(n > 0 ? Math.sqrt(sq / n) : 30);
+
+        const { prims, scale, pos, trace } = captureFrom(renderer, displayWidth, displayHeight, colors);
+        if (trace && renderer._storeRibbonTrace) renderer._storeRibbonTrace(trace);
+        if (!prims.length) return false;
+        const { faces, lines, paletteComplete } = facesOf(prims, prm, true);
+        if (typeof window !== 'undefined') window.__faceBuilds = (window.__faceBuilds || 0) + 1;
+        prims.length = 0;
+
+        wgpuSkipGL = renderer;
+        wgpuBuiltFill = null;
+        try {
+            makeResident(faces, scale, prm, lines);
+        } finally {
+            wgpuSkipGL = null;
+        }
+        if (!wgpuBuiltFill) return false;
+        const capFr = viewSpanOf(renderer);
+        WGPU.installFill(renderer, {
+            sigBody,
+            sig: sigBody + '|wh' + w + 'x' + h,
+            fill: wgpuBuiltFill.fill,
+            ed: wgpuBuiltFill.ed,
+            count: wgpuBuiltFill.count,
+            edgeCount: wgpuBuiltFill.edgeCount,
+            rad: wgpuBuiltFill.rad,
+            cen: wgpuBuiltFill.cen,
+            hull: wgpuBuiltFill.hull,
+            scale: wgpuBuiltFill.scale,
+            hasContacts: wgpuBuiltFill.hasContacts,
+            capCentre: currentModelCenter,
+            capHalf: capFr.half,
+            capW: displayWidth,
+            capH: displayHeight,
+            zMin: -wgpuBuiltFill.rad,
+            zMax: wgpuBuiltFill.rad,
+            palComplete: paletteComplete,
+        });
+        we.fl = focalLength();
+        we.modelPos = modelPositions(pos);
+        we.lastPalStamp = '';
+        we.lastVisStamp = '';
+        buildWgpuFrameHelpers(WGPU, renderer, we);
+    }
+
+    if (we.palComplete) {
+        const palStamp = palSigOf(renderer, colors);
+        if (palStamp !== we.lastPalStamp) {
+            we.lastPalStamp = palStamp;
+            const C = window.py2dmolCartoon;
+            const live = (C && C.resolveSegmentColors) ? C.resolveSegmentColors(renderer, colors) : null;
+            WGPU.syncPalette(renderer, live || colors);
+        }
+    }
+
+    const fr = viewSpanOf(renderer);
+    const capC = we.capCentre || currentModelCenter;
+    const capHalf = we.capHalf || fr.half;
+    const capW0 = we.capW || displayWidth;
+    const capH0 = we.capH || displayHeight;
+    const vScale = spanFit(displayWidth, displayHeight, fr.half) / spanFit(capW0, capH0, capHalf);
+    const sh = [capC[0] - fr.centre[0], capC[1] - fr.centre[1], capC[2] - fr.centre[2]];
+    const scaleDev = (we.scale || 1) * vScale * pxRatio;
+    const dz = rot[2][0] * sh[0] + rot[2][1] * sh[1] + rot[2][2] * sh[2];
+    const zMin = (we.zMin !== undefined ? we.zMin : -we.rad) + dz;
+    const zMax = (we.zMax !== undefined ? we.zMax : we.rad) + dz;
+    let sLo = Infinity, sHi = -Infinity;
+    const hc = we.hull || we.cen;
+    if (hc) {
+        const a = rot[2][0], b = rot[2][1], d = rot[2][2];
+        for (let i = 0; i < hc.length; i += 3) {
+            const z = a * hc[i] + b * hc[i + 1] + d * hc[i + 2];
+            if (z < sLo) sLo = z;
+            if (z > sHi) sHi = z;
+        }
+    }
+    if (!(sHi > sLo)) { sLo = we.zMin; sHi = we.zMax; }
+    const shadeMin = sLo + dz, shadeMax = sHi + dz;
+    renderer._viewScale = (we.scale || 1) * vScale;
+    WGPU.queueDraw(renderer, {
+        isSpin: fh.isSpin,
+        w, h, dpr: pxRatio,
+        rot, shift: sh, scaleDev,
+        fl: we.fl || focalLength(),
+        zMin, zMax, shadeMin, shadeMax,
+        persp: isPersp(),
+        prm,
+        paper: fh.paper, bgRgb: fh.bgRgb, inkBase: fh.inkBase,
+        inkFloor: 1 - (1 - (prm.depthFloor === undefined ? 1 : prm.depthFloor)) * 0.35,
+        showRibbon, showSticks,
+        clearAlpha: renderer.isTransparent ? 0 : 1,
+        clipNear: cNear, clipFar: cFar, clipFade: cFade, clipActive: cOn,
+        stateOn: fh.stateOn,
+        hoverTint: fh.hoverTint,
+        selectTint: fh.selectTint,
+        dimTint: fh.dimTint,
+    });
+    return true;
+}
+
 function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) {
     if (!window.py2dmolCartoon || typeof document === 'undefined') return false;
+    const WGPU = window.py2dmolCartoonWGPU;
+    if (WGPU && WGPU.wants(renderer) && !compose && WGPU.mode() !== 'unavailable') {
+        if (renderAppWgpu(WGPU, renderer, ctx, displayWidth, displayHeight, colors)) return true;
+    }
     // ONE PAINTER OF A COMPOSED FRAME, when the caller says so: do not clear
     // what the other one drew, share its depth range, and leave the blit to
     // whoever goes last. See composeKeepFrame.
@@ -11738,7 +11974,9 @@ function evictTubeCache(protectedSig) {
 }
 
 function activateTube(m) {
-    if (!m || !gl) return false;
+    if (!m) return false;
+    if (wgpuSkipGL) { wgpuBuiltTube = m; return m.count > 0; }
+    if (!gl) return false;
     tubeLive = m;
     tubeCount = m.count;
     tubeCentre = m.centre;
@@ -12421,8 +12659,108 @@ function drawTubeInstances() {
  * gesture settles, so during a drag the digest is unchanged and the frame is one
  * uniform and two draw calls.
  */
+function renderTubeAppWgpu(WGPU, renderer, ctx, displayWidth, displayHeight, S) {
+    if (!ctx || !ctx.canvas || ctx.getSerializedSvg) return false;
+    const w = ctx.canvas.width, h = ctx.canvas.height;
+    if (!(w > 0 && h > 0)) return false;
+    if (WGPU.mode() === 'off') WGPU.init();
+
+    const rot = (renderer.viewerState && renderer.viewerState.rotation) || [[1,0,0],[0,1,0],[0,0,1]];
+    setRot(rot);
+    setOrtho(renderer.viewerState && renderer.viewerState.ortho);
+    setFocalLength(renderer.viewerState && renderer.viewerState.focalLength);
+    setClearAlpha(renderer.isTransparent ? 0 : 1);
+    const pxRatio = displayWidth > 0 ? w / displayWidth : 1;
+    const cOn = !!(renderer.clipSlabOn && renderer.clipSlabOn());
+    const cNear = cOn ? renderer.clipNear : 0;
+    const cFar = cOn ? renderer.clipFar : 0;
+    const cFade = renderer.clipFadeWidth ? renderer.clipFadeWidth() : 0;
+
+    const key = tubeKeyOf(renderer, S);
+    if (key === tubeTriKey) return false;
+    const we = WGPU.getEntry(renderer);
+    const fh = buildWgpuFrameHelpers(WGPU, renderer, we);
+    setPaper(fh.paper, fh.inkBase);
+
+    if (we.kind !== 'tube' || we.tubeKey !== key) {
+        const PL = (typeof window !== 'undefined') ? window.py2dmolPlugins : null;
+        const plug = (PL && PL.collectModel) ? PL.collectModel(renderer, S.object || null) : null;
+        if (plug && plug.tris) { tubeTriKey = key; return false; }
+        wgpuSkipGL = renderer;
+        wgpuBuiltTube = null;
+        let ok = false;
+        try {
+            ok = buildTube(renderer, S, plug);
+        } finally {
+            wgpuSkipGL = null;
+        }
+        if (!ok || !wgpuBuiltTube) return false;
+        WGPU.installTube(renderer, {
+            key,
+            data: wgpuBuiltTube.data,
+            count: wgpuBuiltTube.count,
+            centre: wgpuBuiltTube.centre,
+            range: wgpuBuiltTube.range,
+            density: wgpuBuiltTube.density,
+        });
+        we.lastVisStamp = '';
+        buildWgpuFrameHelpers(WGPU, renderer, we);
+    }
+
+    const fr = viewSpanOf(renderer);
+    const tc = we.tubeCentre || [0, 0, 0];
+    const sh = [tc[0] - fr.centre[0], tc[1] - fr.centre[1], tc[2] - fr.centre[2]];
+    const dz = rot[2][0] * sh[0] + rot[2][1] * sh[1] + rot[2][2] * sh[2];
+    const rg = we.tubeRange || [-10, 10];
+    const obj = (renderer.drawnStats && renderer.drawnStats()) || (renderer.objectsData && renderer.objectsData[renderer.currentObjectName]);
+    const scaleCss = renderer._viewportScale ? renderer._viewportScale(displayWidth, displayHeight, obj) : 1;
+    renderer._viewScale = scaleCss;
+    const scaleDev = scaleCss * pxRatio;
+    const dw = displayWidth > 0 ? displayWidth : w;
+    const ratio = dw > 0 ? w / dw : pxRatio;
+    const prm = paramsFromRenderer(renderer);
+    const useAO = !!(renderer.shadowEnabled !== false && !isMotionCoarse(renderer, ctx, null));
+    WGPU.queueDraw(renderer, {
+        isSpin: fh.isSpin,
+        w, h, dpr: pxRatio, ratio,
+        rot, shift: sh, scaleDev,
+        fl: focalLength(),
+        zMin: rg[0] + dz, zMax: rg[1] + dz,
+        shadeMin: rg[0] + dz, shadeMax: rg[1] + dz,
+        persp: isPersp(),
+        prm,
+        paper: fh.paper, bgRgb: fh.bgRgb, inkBase: fh.inkBase,
+        inkFloor: 0.2,
+        showRibbon: true, showSticks: true,
+        clearAlpha: renderer.isTransparent ? 0 : 1,
+        clipNear: cNear, clipFar: cFar, clipFade: cFade, clipActive: cOn,
+        growPx: ((S.outlineWidthPx || 0) > 0) ? (S.outlineWidthPx || 0) * 0.5 : 0,
+        pushZ: 0.0008,
+        skirtZ: typeof renderer.cartoonSkirtZ === 'number' ? renderer.cartoonSkirtZ : SKIRT_Z,
+        capZ: typeof renderer.cartoonCapZ === 'number' ? renderer.cartoonCapZ : CAP_Z,
+        endCaps: renderer.outlineMode !== 'partial',
+        depthCue: renderer.cartoonTubeDepthCue === true && !useAO,
+        useAO,
+        aoStrength: typeof renderer.shadowStrength === 'number' ? renderer.shadowStrength : 0.5,
+        aoIntensity: typeof renderer.shadowIntensity === 'number' ? renderer.shadowIntensity : 0.95,
+        aoRadius: 12.0,
+        aoMaxW: 16.0,
+        aoSelfBias: Math.max(0.6, (renderer.lineWidth || 3) * 0.5 * 1.1),
+        stateOn: fh.stateOn,
+        hoverTint: fh.hoverTint,
+        selectTint: fh.selectTint,
+        dimTint: fh.dimTint,
+    });
+    return true;
+}
+
 function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
     if (typeof document === 'undefined') return false;
+    const WGPU = window.py2dmolCartoonWGPU;
+    const cmp = S && S.compose;
+    if (WGPU && WGPU.wants(renderer) && !cmp && WGPU.mode() !== 'unavailable') {
+        if (renderTubeAppWgpu(WGPU, renderer, ctx, displayWidth, displayHeight, S)) return true;
+    }
     const compose = S && S.compose;
     composeKeepFrame = !!(compose && compose.keep);
     composeZ = (compose && compose.z) || null;
