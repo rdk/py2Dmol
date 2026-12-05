@@ -4851,36 +4851,138 @@ function _ribHashFromCollector(col, scale, hdrHash) {
     return h >>> 0;
 }
 
-// Fast direct mesh builder for ribbon pieces captured into _gpuRibCap without intermediate JS face/corner objects.
-function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
-    const P0 = prm || defaultParams();
-    if (P0.ortho !== undefined) setOrtho(P0.ortho);
-    const nFaces = col.faceCount;
-    const MP = (window.__mrPhase = { t0: performance.now(), faces: nFaces });
-    const mark = (k) => { MP[k] = +(performance.now() - MP.t0).toFixed(1); };
-    if (!nFaces) {
-        const wantEdgesEmpty = !!P0.ink;
-        window.__edgeStats = { edges: 0, faces: 0, skipped: !wantEdgesEmpty };
-        mark('end');
-        return { count: 0, rad: 0, scale, centroids: EMPTY_FILL, fill: EMPTY_FILL, edges: null, edgeSrc: null, edgeCount: 0, hasContacts: false, bytes: 0, _ribHash: 0 };
+const _RC_E_F = 15, _RC_E_I = 6, _RC_E_RES = 5;
+const _RC_EB_NOINK = 2, _RC_EB_FULL = 8, _RC_EB_SEAM = 16, _RC_EB_OUTER = 32;
+const _RC_EB_COL = 64, _RC_EB_N0 = 128, _RC_EB_N1 = 256, _RC_EB_CROSS = 512, _RC_EB_ALONG = 1024;
+let _rc_retain = false;
+let _rc_gCap = 0, _rc_gN = 0, _rc_eCap = 0, _rc_eN = 0, _rc_emCap = 0, _rc_emMask = 0;
+let _rc_gHead = null, _rc_gTail = null, _rc_emKey = null, _rc_emVal = null;
+let _rc_eF = null, _rc_eIn = null, _rc_eHi = null, _rc_eNext = null;
+let _rc_ghCap = 0, _rc_ghN = 0, _rc_ghLo = null, _rc_ghHi = null, _rc_ghFi = null, _rc_ghMeta = null;
+
+function _rcEmGrow() {
+    const oldK = _rc_emKey, oldV = _rc_emVal, oldCap = _rc_emCap;
+    const nCap = oldCap * 2;
+    _rc_emCap = nCap;
+    _rc_emMask = nCap - 1;
+    const nk = _bmEmKey.length >= nCap ? _bmEmKey : new Uint32Array(nCap);
+    const nv = _bmEmVal.length >= nCap ? _bmEmVal : new Int32Array(nCap);
+    if (_rc_retain && nCap <= 262144) { _bmEmKey = nk; _bmEmVal = nv; }
+    nv.fill(-1, 0, nCap);
+    const mask = _rc_emMask;
+    for (let i = 0; i < oldCap; i++) {
+        const v = oldV[i];
+        if (v < 0) continue;
+        const k = oldK[i];
+        let s = (Math.imul(k, 2654435761) >>> 0) & mask;
+        while (nv[s] >= 0) s = (s + 1) & mask;
+        nk[s] = k; nv[s] = v;
     }
-    const VR = currentRot();
-    const inv = matT(VR);
-    const vr00 = VR[0][0], vr01 = VR[0][1], vr02 = VR[0][2];
-    const vr10 = VR[1][0], vr11 = VR[1][1], vr12 = VR[1][2];
-    const vr20 = VR[2][0], vr21 = VR[2][1], vr22 = VR[2][2];
-    const i00 = inv[0][0], i01 = inv[0][1], i02 = inv[0][2];
-    const i10 = inv[1][0], i11 = inv[1][1], i12 = inv[1][2];
-    const i20 = inv[2][0], i21 = inv[2][1], i22 = inv[2][2];
-    const dMx = currentCapCentre[0] - currentModelCenter[0];
-    const dMy = currentCapCentre[1] - currentModelCenter[1];
-    const dMz = currentCapCentre[2] - currentModelCenter[2];
-    const fl0 = focalLength();
-    const persp0 = isPersp();
-    const wantOutline = !!P0.ink;
-    const hashQ = window.__edgeQuantum || 1000;
+    _rc_emKey = nk; _rc_emVal = nv;
+}
+function _rcGGrow() {
+    if (typeof window !== 'undefined') window.__gGrow = (window.__gGrow || 0) + 1;
+    const oldN = _rc_gN > 0 ? _rc_gN - 1 : 0;
+    while (_rc_gCap < _rc_gN) _rc_gCap *= 2;
+    if (_rc_gHead.length >= _rc_gCap && _rc_gTail.length >= _rc_gCap) return;
+    const h2 = new Int32Array(_rc_gCap); h2.set(_rc_gHead.subarray(0, oldN)); _rc_gHead = h2;
+    const t2 = new Int32Array(_rc_gCap); t2.set(_rc_gTail.subarray(0, oldN)); _rc_gTail = t2;
+    if (_rc_retain && _rc_gCap <= 262144) { _bmGHead = h2; _bmGTail = t2; }
+}
+function _rcEGrow() {
+    if (typeof window !== 'undefined') window.__eGrow = (window.__eGrow || 0) + 1;
+    const oldN = _rc_eN > 0 ? _rc_eN - 1 : 0;
+    while (_rc_eCap < _rc_eN) _rc_eCap *= 2;
+    const f2 = new Float32Array(_rc_eCap * _RC_E_F); f2.set(_rc_eF.subarray(0, oldN * _RC_E_F)); _rc_eF = f2;
+    const i2 = new Int32Array(_rc_eCap * _RC_E_I); i2.set(_rc_eIn.subarray(0, oldN * _RC_E_I)); _rc_eIn = i2;
+    const h2 = new Uint32Array(_rc_eCap); h2.set(_rc_eHi.subarray(0, oldN)); _rc_eHi = h2;
+    const n2 = new Int32Array(_rc_eCap); n2.set(_rc_eNext.subarray(0, oldN)); _rc_eNext = n2;
+    if (_rc_retain && _rc_eCap <= 262144) { _bmEF = f2; _bmEIn = i2; _bmEHi = h2; _bmENext = n2; }
+}
+function _rcPushGhost(lo, other, p, meta) {
+    const n = _rc_ghN;
+    if (n >= _rc_ghCap) {
+        const nc = Math.max(_rc_ghCap * 2, n + 64);
+        _rc_ghCap = nc;
+        const l2 = new Uint32Array(nc); l2.set(_rc_ghLo.subarray(0, n)); _rc_ghLo = l2;
+        const h2 = new Uint32Array(nc); h2.set(_rc_ghHi.subarray(0, n)); _rc_ghHi = h2;
+        const f2 = new Uint32Array(nc); f2.set(_rc_ghFi.subarray(0, n)); _rc_ghFi = f2;
+        const m2 = new Int32Array(nc); m2.set(_rc_ghMeta.subarray(0, n)); _rc_ghMeta = m2;
+        if (_rc_retain) { _bmGhLo = l2; _bmGhHi = h2; _bmGhFi = f2; _rcGhMeta = m2; }
+    }
+    _rc_ghLo[n] = lo;
+    _rc_ghHi[n] = other;
+    _rc_ghFi[n] = p;
+    _rc_ghMeta[n] = meta;
+    _rc_ghN = n + 1;
+}
+function _rcPushEdge(lo, other, ax, ay, az, bx, by, bz, inx, iny, inz, noInk, fFull, seamCross, crossEdge, fOuter, fPal, r, g2, b, res) {
+    let slot = (Math.imul(lo, 2654435761) >>> 0) & _rc_emMask;
+    let g = _rc_emVal[slot];
+    while (g >= 0 && _rc_emKey[slot] !== lo) {
+        slot = (slot + 1) & _rc_emMask;
+        g = _rc_emVal[slot];
+    }
+    if (g < 0) {
+        g = _rc_gN++;
+        if (_rc_gN > _rc_gCap) _rcGGrow();
+        _rc_gHead[g] = -1; _rc_gTail[g] = -1;
+        _rc_emKey[slot] = lo; _rc_emVal[slot] = g;
+        if (_rc_gN * 2 >= _rc_emCap) _rcEmGrow();
+    }
+    let e = -1;
+    for (let x = _rc_gHead[g]; x >= 0; x = _rc_eNext[x]) {
+        if (_rc_eHi[x] === other) { e = x; break; }
+    }
+    if (e < 0) {
+        e = _rc_eN++;
+        if (_rc_eN > _rc_eCap) _rcEGrow();
+        const f0 = e * _RC_E_F;
+        const eF = _rc_eF;
+        eF[f0] = ax; eF[f0 + 1] = ay; eF[f0 + 2] = az;
+        eF[f0 + 3] = bx; eF[f0 + 4] = by; eF[f0 + 5] = bz;
+        const i0 = e * _RC_E_I;
+        const eIn = _rc_eIn;
+        eIn[i0] = 0; eIn[i0 + 1] = 0; eIn[i0 + 2] = 0;
+        eIn[i0 + 3] = -1; eIn[i0 + 4] = 0;
+        eIn[i0 + _RC_E_RES] = res;
+        _rc_eHi[e] = other; _rc_eNext[e] = -1;
+        if (_rc_gTail[g] < 0) _rc_gHead[g] = e; else _rc_eNext[_rc_gTail[g]] = e;
+        _rc_gTail[g] = e;
+    } else {
+        _rc_eIn[e * _RC_E_I + _RC_E_RES] = res;
+    }
+    const eb = e * _RC_E_I, ef = e * _RC_E_F;
+    const eIn = _rc_eIn, eF = _rc_eF;
+    let bits = eIn[eb + 4];
+    eIn[eb]++;
+    if (noInk) bits |= _RC_EB_NOINK;
+    if (fFull) bits |= _RC_EB_FULL;
+    if (seamCross) bits |= _RC_EB_SEAM;
+    if (crossEdge) bits |= _RC_EB_CROSS; else bits |= _RC_EB_ALONG;
+    if (fOuter) bits |= _RC_EB_OUTER;
+    if (eIn[eb + 3] < 0 && fPal >= 0) eIn[eb + 3] = fPal;
+    if (!(bits & _RC_EB_COL)) {
+        bits |= _RC_EB_COL;
+        eF[ef + 12] = r; eF[ef + 13] = g2; eF[ef + 14] = b;
+    }
+    eIn[eb + 1]++;
+    const nc = eIn[eb + 2];
+    if (nc === 0) {
+        eF[ef + 6] = inx; eF[ef + 7] = iny; eF[ef + 8] = inz;
+        bits |= _RC_EB_N0;
+        eIn[eb + 2] = 1;
+    } else if (nc === 1) {
+        eF[ef + 9] = inx; eF[ef + 10] = iny; eF[ef + 11] = inz;
+        bits |= _RC_EB_N1;
+        eIn[eb + 2] = 2;
+    }
+    eIn[eb + 4] = bits;
+    return e;
+}
+
+function _rcUnprojectStations(col, i00, i01, i02, i10, i11, i12, i20, i21, i22, dMx, dMy, dMz, wantOutline, hashQ) {
     const stCount = col.stCount;
-    const retainScratch = nFaces <= 65536;
     if (_rcM.length < stCount * 12) _rcM = new Float64Array(stCount * 12);
     if (_rcN.length < stCount * 3) _rcN = new Float64Array(stCount * 3);
     if (_rcT.length < stCount * 3) _rcT = new Float64Array(stCount * 3);
@@ -4895,10 +4997,9 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
     if (wantOutline && _rcH.length < stCount * 4) _rcH = new Uint32Array(stCount * 4);
     const stM = _rcM, stN = _rcN, stT = _rcT, stW = _rcW, stH = _rcH;
     const stNOct = _rcNOct, stNNOct = _rcNNOct, stWPOct = _rcWPOct, stWNOct = _rcWNOct, stTOct = _rcTOct;
-    const stRot = col.stRot, stFr = col.stFr, stDots = col.stDots, stThin = col.stThin;
+    const stRot = col.stRot, stFr = col.stFr;
 
     let rad2 = 0;
-    mark('unprojectFrames');
     for (let s = 0; s < stCount; s++) {
         const rb = s * 12;
         for (let c = 0; c < 4; c++) {
@@ -4948,261 +5049,167 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
         stWPOct[s] = _octPack(swx, swy, swz);
         stWNOct[s] = _octPack(-swx, -swy, -swz);
     }
-    const rad = Math.sqrt(rad2);
-    mark('rails');
-    mark('pieceFrames');
-    mark('normals');
+    return Math.sqrt(rad2);
+}
 
-    const data = new Uint32Array(nFaces * FILL_WORDS);
-    const fillBuf = data.buffer;
-    const df32 = new Float32Array(fillBuf);
-    const di32 = new Int32Array(fillBuf);
-    const di16 = new Int16Array(fillBuf);
-    const du8 = new Uint8Array(fillBuf);
-    const cen = new Float32Array(nFaces * 3);
-    let ci2 = 0;
-
-    const nPieces = col.pieceCount;
-    const pI = col.pI, pC = col.pC;
-    const richMode = !!P0.rich;
+function _rcPrecomputeCaps(col, vr00, vr01, vr02, vr10, vr11, vr12, vr20, vr21, vr22, persp0, fl0, retainScratch) {
     const nCaps = col.capCount;
-    const nRibs = nFaces - nCaps;
-    if (wantOutline && nCaps > _rcCapInterior.length) {
+    if (nCaps > _rcCapInterior.length) {
         _rcCapInterior = new Uint8Array(Math.max(64, nCaps));
         _rcCapNrm = new Float64Array(Math.max(64, nCaps) * 4);
     }
     const capInt = _rcCapInterior;
     const capNrm = _rcCapNrm;
-    if (wantOutline && nCaps > 0) {
-        capInt.fill(0, 0, nCaps);
-        let cIdx = 0;
-        let fsVal = null, fsKeyA = null, fsKeyB = null, fsMask = 0;
-        if (nCaps > 1) {
-            const fsCap = _bmPow2(nCaps * 2, 64);
-            fsMask = fsCap - 1;
-            fsKeyA = _bmFsKeyA.length >= fsCap ? _bmFsKeyA : new Uint32Array(fsCap);
-            fsKeyB = _bmFsKeyB.length >= fsCap ? _bmFsKeyB : new Uint32Array(fsCap);
-            fsVal = _bmFsVal.length >= fsCap ? _bmFsVal : new Int32Array(fsCap);
-            if (retainScratch && fsCap <= 262144) {
-                if (fsKeyA !== _bmFsKeyA) _bmFsKeyA = fsKeyA;
-                if (fsKeyB !== _bmFsKeyB) _bmFsKeyB = fsKeyB;
-                if (fsVal !== _bmFsVal) _bmFsVal = fsVal;
-            }
-            fsVal.fill(-1, 0, fsCap);
+    capInt.fill(0, 0, nCaps);
+    let fsVal = null, fsKeyA = null, fsKeyB = null, fsMask = 0;
+    if (nCaps > 1) {
+        const fsCap = _bmPow2(nCaps * 2, 64);
+        fsMask = fsCap - 1;
+        fsKeyA = _bmFsKeyA.length >= fsCap ? _bmFsKeyA : new Uint32Array(fsCap);
+        fsKeyB = _bmFsKeyB.length >= fsCap ? _bmFsKeyB : new Uint32Array(fsCap);
+        fsVal = _bmFsVal.length >= fsCap ? _bmFsVal : new Int32Array(fsCap);
+        if (retainScratch && fsCap <= 262144) {
+            if (fsKeyA !== _bmFsKeyA) _bmFsKeyA = fsKeyA;
+            if (fsKeyB !== _bmFsKeyB) _bmFsKeyB = fsKeyB;
+            if (fsVal !== _bmFsVal) _bmFsVal = fsVal;
         }
-        for (let p = 0; p < nPieces; p++) {
-            const ib = p * 8, flags = pI[ib + 7];
-            if (!(flags & 3)) continue;
-            const st0 = pI[ib], ns = pI[ib + 1];
-            for (let which = 0; which < 2; which++) {
-                if (!(flags & (1 << which))) continue;
-                const sc = (which === 0 ? st0 : (st0 + ns - 1));
-                const mb = sc * 12;
-                const x0 = stM[mb], y0 = stM[mb + 1], z0 = stM[mb + 2];
-                const x1 = stM[mb + 3], y1 = stM[mb + 4], z1 = stM[mb + 5];
-                const x2 = stM[mb + 9], y2 = stM[mb + 10], z2 = stM[mb + 11];
-                const x3 = stM[mb + 6], y3 = stM[mb + 7], z3 = stM[mb + 8];
-                let cnx = (y0 - y1) * (z0 + z1) + (y1 - y2) * (z1 + z2) + (y2 - y3) * (z2 + z3) + (y3 - y0) * (z3 + z0);
-                let cny = (z0 - z1) * (x0 + x1) + (z1 - z2) * (x1 + x2) + (z2 - z3) * (x2 + x3) + (z3 - z0) * (x3 + x0);
-                let cnz = (x0 - x1) * (y0 + y1) + (x1 - x2) * (y1 + y2) + (x2 - x3) * (y2 + y3) + (x3 - x0) * (y3 + y0);
-                const nl = Math.hypot(cnx, cny, cnz);
-                const nlInv = 1 / (nl || 1);
-                cnx *= nlInv; cny *= nlInv; cnz *= nlInv;
-                const vx0 = vr00 * x0 + vr01 * y0 + vr02 * z0;
-                const vy0 = vr10 * x0 + vr11 * y0 + vr12 * z0;
-                const vz0 = vr20 * x0 + vr21 * y0 + vr22 * z0;
-                const rnx = vr00 * cnx + vr01 * cny + vr02 * cnz;
-                const rny = vr10 * cnx + vr11 * cny + vr12 * cnz;
-                const rnz = vr20 * cnx + vr21 * cny + vr22 * cnz;
-                let vdx = 0, vdy = 0, vdz = 1;
-                if (persp0) {
-                    const dvx = -vx0, dvy = -vy0, dvz = fl0 - vz0;
-                    const vm = Math.hypot(dvx, dvy, dvz) || 1;
-                    vdx = dvx / vm; vdy = dvy / vm; vdz = dvz / vm;
-                }
-                const nlDot = which === 0 ? -stDots[sc * 6 + 2] : stDots[sc * 6 + 2];
-                if ((rnx * vdx + rny * vdy + rnz * vdz < 0) !== (nlDot < 0)) {
-                    cnx = -cnx; cny = -cny; cnz = -cnz;
-                }
-                const cnB = cIdx * 4;
-                capNrm[cnB] = cnx; capNrm[cnB + 1] = cny; capNrm[cnB + 2] = cnz; capNrm[cnB + 3] = nl;
-                if (fsVal) {
-                    const hb = sc * 4;
-                    const k0 = stH[hb], k1 = stH[hb + 1], k2 = stH[hb + 3], k3 = stH[hb + 2];
-                    const a = (k0 + k1 + k2 + k3) >>> 0;
-                    const b = (1 ^ k0 ^ k1 ^ k2 ^ k3) >>> 0;
-                    let idx = ((Math.imul(a, 2654435761) ^ b) >>> 0) & fsMask;
-                    let prev = fsVal[idx];
-                    while (prev >= 0 && (fsKeyA[idx] !== a || fsKeyB[idx] !== b)) {
-                        idx = (idx + 1) & fsMask;
-                        prev = fsVal[idx];
-                    }
-                    if (prev < 0) {
-                        fsKeyA[idx] = a; fsKeyB[idx] = b; fsVal[idx] = cIdx;
-                    } else {
-                        capInt[prev] = 1; capInt[cIdx] = 1;
-                    }
-                }
-                cIdx++;
+        fsVal.fill(-1, 0, fsCap);
+    }
+    const nPieces = col.pieceCount, pI = col.pI;
+    const stM = _rcM, stH = _rcH, stDots = col.stDots;
+    let cIdx = 0;
+    for (let p = 0; p < nPieces; p++) {
+        const ib = p * 8, flags = pI[ib + 7];
+        if (!(flags & 3)) continue;
+        const st0 = pI[ib], ns = pI[ib + 1];
+        for (let which = 0; which < 2; which++) {
+            if (!(flags & (1 << which))) continue;
+            const sc = (which === 0 ? st0 : (st0 + ns - 1));
+            const mb = sc * 12;
+            const x0 = stM[mb], y0 = stM[mb + 1], z0 = stM[mb + 2];
+            const x1 = stM[mb + 3], y1 = stM[mb + 4], z1 = stM[mb + 5];
+            const x2 = stM[mb + 9], y2 = stM[mb + 10], z2 = stM[mb + 11];
+            const x3 = stM[mb + 6], y3 = stM[mb + 7], z3 = stM[mb + 8];
+            let cnx = (y0 - y1) * (z0 + z1) + (y1 - y2) * (z1 + z2) + (y2 - y3) * (z2 + z3) + (y3 - y0) * (z3 + z0);
+            let cny = (z0 - z1) * (x0 + x1) + (z1 - z2) * (x1 + x2) + (z2 - z3) * (x2 + x3) + (z3 - z0) * (x3 + x0);
+            let cnz = (x0 - x1) * (y0 + y1) + (x1 - x2) * (y1 + y2) + (x2 - x3) * (y2 + y3) + (x3 - x0) * (y3 + y0);
+            const nl = Math.hypot(cnx, cny, cnz);
+            const nlInv = 1 / (nl || 1);
+            cnx *= nlInv; cny *= nlInv; cnz *= nlInv;
+            const vx0 = vr00 * x0 + vr01 * y0 + vr02 * z0;
+            const vy0 = vr10 * x0 + vr11 * y0 + vr12 * z0;
+            const vz0 = vr20 * x0 + vr21 * y0 + vr22 * z0;
+            const rnx = vr00 * cnx + vr01 * cny + vr02 * cnz;
+            const rny = vr10 * cnx + vr11 * cny + vr12 * cnz;
+            const rnz = vr20 * cnx + vr21 * cny + vr22 * cnz;
+            let vdx = 0, vdy = 0, vdz = 1;
+            if (persp0) {
+                const dvx = -vx0, dvy = -vy0, dvz = fl0 - vz0;
+                const vm = Math.hypot(dvx, dvy, dvz) || 1;
+                vdx = dvx / vm; vdy = dvy / vm; vdz = dvz / vm;
             }
+            const nlDot = which === 0 ? -stDots[sc * 6 + 2] : stDots[sc * 6 + 2];
+            if ((rnx * vdx + rny * vdy + rnz * vdz < 0) !== (nlDot < 0)) {
+                cnx = -cnx; cny = -cny; cnz = -cnz;
+            }
+            const cnB = cIdx * 4;
+            capNrm[cnB] = cnx; capNrm[cnB + 1] = cny; capNrm[cnB + 2] = cnz; capNrm[cnB + 3] = nl;
+            if (fsVal) {
+                const hb = sc * 4;
+                const k0 = stH[hb], k1 = stH[hb + 1], k2 = stH[hb + 3], k3 = stH[hb + 2];
+                const a = (k0 + k1 + k2 + k3) >>> 0;
+                const b = (1 ^ k0 ^ k1 ^ k2 ^ k3) >>> 0;
+                let idx = ((Math.imul(a, 2654435761) ^ b) >>> 0) & fsMask;
+                let prev = fsVal[idx];
+                while (prev >= 0 && (fsKeyA[idx] !== a || fsKeyB[idx] !== b)) {
+                    idx = (idx + 1) & fsMask;
+                    prev = fsVal[idx];
+                }
+                if (prev < 0) {
+                    fsKeyA[idx] = a; fsKeyB[idx] = b; fsVal[idx] = cIdx;
+                } else {
+                    capInt[prev] = 1; capInt[cIdx] = 1;
+                }
+            }
+            cIdx++;
         }
     }
+}
 
-    let gCap = wantOutline ? Math.max(1024, (nFaces * (nFaces > 4096 ? 1.55 : 2.2)) | 0) : 0;
-    let gN = 0, eN = 0, emCap = 0, emMask = 0;
-    let gHead = null, gTail = null, emKey = null, emVal = null;
-    let eF = null, eIn = null, eHi = null, eNext = null;
-    const E_F = 15, E_I = 6, E_RES = 5;
-    const EB_NOINK = 2, EB_FULL = 8, EB_SEAM = 16, EB_OUTER = 32, EB_COL = 64, EB_N0 = 128, EB_N1 = 256, EB_CROSS = 512, EB_ALONG = 1024;
-    let eCap = gCap;
-    if (wantOutline) {
-        gHead = _bmGHead.length >= gCap ? _bmGHead : new Int32Array(gCap);
-        gTail = _bmGTail.length >= gCap ? _bmGTail : new Int32Array(gCap);
-        if (gHead.length > gCap && gTail.length > gCap) gCap = Math.min(gHead.length, gTail.length);
-        if (retainScratch) {
-            if (gHead !== _bmGHead) _bmGHead = gHead;
-            if (gTail !== _bmGTail) _bmGTail = gTail;
-        }
-        emCap = _bmPow2(gCap * 2);
-        emMask = emCap - 1;
-        emKey = _bmEmKey.length >= emCap ? _bmEmKey : new Uint32Array(emCap);
-        emVal = _bmEmVal.length >= emCap ? _bmEmVal : new Int32Array(emCap);
-        if (retainScratch && emCap <= 262144) {
-            if (emKey !== _bmEmKey) _bmEmKey = emKey;
-            if (emVal !== _bmEmVal) _bmEmVal = emVal;
-        }
-        emVal.fill(-1, 0, emCap);
-        const needEF = eCap * E_F, needEI = eCap * E_I;
-        eF = _bmEF.length >= needEF ? _bmEF : new Float32Array(needEF);
-        eIn = _bmEIn.length >= needEI ? _bmEIn : new Int32Array(needEI);
-        eHi = _bmEHi.length >= eCap ? _bmEHi : new Uint32Array(eCap);
-        eNext = _bmENext.length >= eCap ? _bmENext : new Int32Array(eCap);
-        const minSharedE = Math.min(Math.floor(eF.length / E_F), Math.floor(eIn.length / E_I), eHi.length, eNext.length);
-        if (minSharedE > eCap) eCap = minSharedE;
-        if (retainScratch) {
-            if (eF !== _bmEF) _bmEF = eF;
-            if (eIn !== _bmEIn) _bmEIn = eIn;
-            if (eHi !== _bmEHi) _bmEHi = eHi;
-            if (eNext !== _bmENext) _bmENext = eNext;
-        }
+function _rcPrepEdgeState(wantOutline, nFaces, nRibs, retainScratch) {
+    _rc_retain = retainScratch;
+    _rc_gN = 0; _rc_eN = 0; _rc_ghN = 0;
+    if (!wantOutline) {
+        _rc_gCap = 0; _rc_eCap = 0; _rc_emCap = 0; _rc_emMask = 0; _rc_ghCap = 0;
+        return;
     }
-    const emGrow = () => {
-        const oldK = emKey, oldV = emVal, oldCap = emCap;
-        emCap *= 2; emMask = emCap - 1;
-        const nk = _bmEmKey.length >= emCap ? _bmEmKey : new Uint32Array(emCap);
-        const nv = _bmEmVal.length >= emCap ? _bmEmVal : new Int32Array(emCap);
-        if (retainScratch && emCap <= 262144) { _bmEmKey = nk; _bmEmVal = nv; }
-        nv.fill(-1, 0, emCap);
-        for (let i = 0; i < oldCap; i++) {
-            const v = oldV[i];
-            if (v < 0) continue;
-            const k = oldK[i];
-            let s = (Math.imul(k, 2654435761) >>> 0) & emMask;
-            while (nv[s] >= 0) s = (s + 1) & emMask;
-            nk[s] = k; nv[s] = v;
-        }
-        emKey = nk; emVal = nv;
-    };
-    const gGrow = () => {
-        if (typeof window !== 'undefined') window.__gGrow = (window.__gGrow || 0) + 1;
-        const oldN = gN > 0 ? gN - 1 : 0;
-        while (gCap < gN) gCap *= 2;
-        if (gHead.length >= gCap && gTail.length >= gCap) return;
-        const h2 = new Int32Array(gCap); h2.set(gHead.subarray(0, oldN)); gHead = h2;
-        const t2 = new Int32Array(gCap); t2.set(gTail.subarray(0, oldN)); gTail = t2;
-        if (retainScratch && gCap <= 262144) { _bmGHead = h2; _bmGTail = t2; }
-    };
-    const eGrow = () => {
-        if (typeof window !== 'undefined') window.__eGrow = (window.__eGrow || 0) + 1;
-        const oldN = eN > 0 ? eN - 1 : 0;
-        while (eCap < eN) eCap *= 2;
-        const f2 = new Float32Array(eCap * E_F); f2.set(eF.subarray(0, oldN * E_F)); eF = f2;
-        const i2 = new Int32Array(eCap * E_I); i2.set(eIn.subarray(0, oldN * E_I)); eIn = i2;
-        const h2 = new Uint32Array(eCap); h2.set(eHi.subarray(0, oldN)); eHi = h2;
-        const n2 = new Int32Array(eCap); n2.set(eNext.subarray(0, oldN)); eNext = n2;
-        if (retainScratch && eCap <= 262144) { _bmEF = f2; _bmEIn = i2; _bmEHi = h2; _bmENext = n2; }
-    };
-    let ghLo = null, ghHi = null, ghFi = null, ghMeta = null;
-    let ghCap = 0, ghN = 0;
-    if (wantOutline && nRibs > 0) {
-        ghCap = Math.max(64, nRibs * 2);
-        ghLo = _bmGhLo.length >= ghCap ? _bmGhLo : new Uint32Array(ghCap);
-        ghHi = _bmGhHi.length >= ghCap ? _bmGhHi : new Uint32Array(ghCap);
-        ghFi = _bmGhFi.length >= ghCap ? _bmGhFi : new Uint32Array(ghCap);
-        ghMeta = _rcGhMeta.length >= ghCap ? _rcGhMeta : new Int32Array(ghCap);
+    let gCap = Math.max(1024, (nFaces * (nFaces > 4096 ? 1.55 : 2.2)) | 0);
+    const gHead = _bmGHead.length >= gCap ? _bmGHead : new Int32Array(gCap);
+    const gTail = _bmGTail.length >= gCap ? _bmGTail : new Int32Array(gCap);
+    if (gHead.length > gCap && gTail.length > gCap) gCap = Math.min(gHead.length, gTail.length);
+    if (retainScratch) {
+        if (gHead !== _bmGHead) _bmGHead = gHead;
+        if (gTail !== _bmGTail) _bmGTail = gTail;
+    }
+    const emCap = (gCap * 2 > 262144) ? _bmPow2(gCap * 3) : _bmPow2(gCap * 2);
+    const emKey = _bmEmKey.length >= emCap ? _bmEmKey : new Uint32Array(emCap);
+    const emVal = _bmEmVal.length >= emCap ? _bmEmVal : new Int32Array(emCap);
+    if (retainScratch && emCap <= 262144) {
+        if (emKey !== _bmEmKey) _bmEmKey = emKey;
+        if (emVal !== _bmEmVal) _bmEmVal = emVal;
+    }
+    emVal.fill(-1, 0, emCap);
+    let eCap = gCap;
+    const needEF = eCap * _RC_E_F, needEI = eCap * _RC_E_I;
+    const eF = _bmEF.length >= needEF ? _bmEF : new Float32Array(needEF);
+    const eIn = _bmEIn.length >= needEI ? _bmEIn : new Int32Array(needEI);
+    const eHi = _bmEHi.length >= eCap ? _bmEHi : new Uint32Array(eCap);
+    const eNext = _bmENext.length >= eCap ? _bmENext : new Int32Array(eCap);
+    const minSharedE = Math.min(Math.floor(eF.length / _RC_E_F), Math.floor(eIn.length / _RC_E_I), eHi.length, eNext.length);
+    if (minSharedE > eCap) eCap = minSharedE;
+    if (retainScratch) {
+        if (eF !== _bmEF) _bmEF = eF;
+        if (eIn !== _bmEIn) _bmEIn = eIn;
+        if (eHi !== _bmEHi) _bmEHi = eHi;
+        if (eNext !== _bmENext) _bmENext = eNext;
+    }
+    _rc_gCap = gCap; _rc_eCap = eCap;
+    _rc_emCap = emCap; _rc_emMask = emCap - 1;
+    _rc_gHead = gHead; _rc_gTail = gTail;
+    _rc_emKey = emKey; _rc_emVal = emVal;
+    _rc_eF = eF; _rc_eIn = eIn; _rc_eHi = eHi; _rc_eNext = eNext;
+
+    if (nRibs > 0) {
+        const ghCap = Math.max(64, nRibs * 2);
+        const ghLo = _bmGhLo.length >= ghCap ? _bmGhLo : new Uint32Array(ghCap);
+        const ghHi = _bmGhHi.length >= ghCap ? _bmGhHi : new Uint32Array(ghCap);
+        const ghFi = _bmGhFi.length >= ghCap ? _bmGhFi : new Uint32Array(ghCap);
+        const ghMeta = _rcGhMeta.length >= ghCap ? _rcGhMeta : new Int32Array(ghCap);
         if (retainScratch) {
             if (ghLo !== _bmGhLo) _bmGhLo = ghLo;
             if (ghHi !== _bmGhHi) _bmGhHi = ghHi;
             if (ghFi !== _bmGhFi) _bmGhFi = ghFi;
             if (ghMeta !== _rcGhMeta) _rcGhMeta = ghMeta;
         }
+        _rc_ghCap = ghCap;
+        _rc_ghLo = ghLo; _rc_ghHi = ghHi; _rc_ghFi = ghFi; _rc_ghMeta = ghMeta;
+    } else {
+        _rc_ghCap = 0; _rc_ghLo = null; _rc_ghHi = null; _rc_ghFi = null; _rc_ghMeta = null;
     }
-    const pushEdge = (lo, other, ax, ay, az, bx, by, bz, inx, iny, inz, noInk, fFull, seamCross, crossEdge, fOuter, fPal, r, g2, b) => {
-        let slot = (Math.imul(lo, 2654435761) >>> 0) & emMask;
-        let g = emVal[slot];
-        while (g >= 0 && emKey[slot] !== lo) {
-            slot = (slot + 1) & emMask;
-            g = emVal[slot];
-        }
-        if (g < 0) {
-            g = gN++;
-            if (gN > gCap) gGrow();
-            gHead[g] = -1; gTail[g] = -1;
-            emKey[slot] = lo; emVal[slot] = g;
-            if (gN * 2 >= emCap) emGrow();
-        }
-        let e = -1;
-        for (let x = gHead[g]; x >= 0; x = eNext[x]) {
-            if (eHi[x] === other) { e = x; break; }
-        }
-        if (e < 0) {
-            e = eN++;
-            if (eN > eCap) eGrow();
-            const f0 = e * E_F;
-            eF[f0] = ax; eF[f0 + 1] = ay; eF[f0 + 2] = az;
-            eF[f0 + 3] = bx; eF[f0 + 4] = by; eF[f0 + 5] = bz;
-            const i0 = e * E_I;
-            eIn[i0] = 0; eIn[i0 + 1] = 0; eIn[i0 + 2] = 0;
-            eIn[i0 + 3] = -1; eIn[i0 + 4] = 0;
-            eIn[i0 + E_RES] = 0; // written below
-            eHi[e] = other; eNext[e] = -1;
-            if (gTail[g] < 0) gHead[g] = e; else eNext[gTail[g]] = e;
-            gTail[g] = e;
-        }
-        const eb = e * E_I, ef = e * E_F;
-        let bits = eIn[eb + 4];
-        eIn[eb]++;
-        if (noInk) bits |= EB_NOINK;
-        if (fFull) bits |= EB_FULL;
-        if (seamCross) bits |= EB_SEAM;
-        if (crossEdge) bits |= EB_CROSS; else bits |= EB_ALONG;
-        if (fOuter) bits |= EB_OUTER;
-        if (eIn[eb + 3] < 0 && fPal >= 0) eIn[eb + 3] = fPal;
-        if (!(bits & EB_COL)) {
-            bits |= EB_COL;
-            eF[ef + 12] = r; eF[ef + 13] = g2; eF[ef + 14] = b;
-        }
-        eIn[eb + 1]++;
-        const nc = eIn[eb + 2];
-        if (nc === 0) {
-            eF[ef + 6] = inx; eF[ef + 7] = iny; eF[ef + 8] = inz;
-            bits |= EB_N0;
-            eIn[eb + 2] = 1;
-        } else if (nc === 1) {
-            eF[ef + 9] = inx; eF[ef + 10] = iny; eF[ef + 11] = inz;
-            bits |= EB_N1;
-            eIn[eb + 2] = 2;
-        }
-        eIn[eb + 4] = bits;
-        return e;
-    };
+}
 
+function _rcFillAndCollectEdges(col, vr00, vr01, vr02, vr10, vr11, vr12, vr20, vr21, vr22, persp0, fl0, wantOutline, richMode, nFaces, data, df32, di32, di16, du8, cen, computeKeepHdr) {
+    const nPieces = col.pieceCount;
+    const pI = col.pI, pC = col.pC, stDots = col.stDots, stThin = col.stThin;
+    const stM = _rcM, stN = _rcN, stW = _rcW, stH = _rcH;
+    const stNOct = _rcNOct, stNNOct = _rcNNOct, stWPOct = _rcWPOct, stWNOct = _rcWNOct, stTOct = _rcTOct;
+    const capInt = _rcCapInterior, capNrm = _rcCapNrm;
     const ownLo = new Uint32Array(4), ownHi = new Uint32Array(4);
     const TX_OCT = _octPack(1, 0, 0);
-    let capIdx = 0;
-    let foIdx = 0;
+    let ci2 = 0, capIdx = 0, foIdx = 0;
     let kh = computeKeepHdr !== undefined ? (computeKeepHdr >>> 0) : 0;
     const doHash = computeKeepHdr !== undefined && (nFaces * FILL_BYTES <= MESH_KEEP_MAX_BYTES);
+    const isLE = _IS_LE;
 
     for (let p = 0; p < nPieces; p++) {
         const ib = p * 8, cb = p * 9;
@@ -5239,8 +5246,14 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
         const kAvgQ = _q15(kAvg);
         const oBQ = _q15(oB), oLbQ = _q15(oLb), oTQ = _q15(oT);
         const oNQ = _q15(oN), oNNegQ = _q15(-oN), oLnQ = _q15(oLn), oLnNegQ = _q15(-oLn);
+        const pQ1 = (oTQ & 0xFFFF) | (kAvgQ << 16);
+        const pBotQ0 = (oBQ & 0xFFFF) | (oLbQ << 16);
+        const pSideQ0Pos = (oNQ & 0xFFFF) | (oLnQ << 16);
+        const pSideQ0Neg = (oNNegQ & 0xFFFF) | (oLnNegQ << 16);
+        const pBaseColW = r | (g2 << 8) | (b << 16) | (bColMode << 24);
+        const pSideColW = sr | (sg << 8) | (sb2 << 16) | (sColMode << 24);
+        const pCapColW = sr | (sg << 8) | (sb2 << 16) | (capMode << 24);
 
-        // Caps first, matching facesOf ordering
         if (flags & 3) {
             for (let which = 0; which < 2; which++) {
                 if (!(flags & (1 << which))) continue;
@@ -5278,7 +5291,7 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
                     }
                 }
                 const c0 = mb, c1 = mb + 3, c2 = mb + 9, c3 = mb + 6;
-                const fw = foIdx * 24, fh = foIdx * 48, fb = foIdx * 96;
+                const fw = foIdx * 24;
                 df32[fw] = stM[c0]; df32[fw + 1] = stM[c0 + 1]; df32[fw + 2] = stM[c0 + 2];
                 df32[fw + 3] = stM[c1]; df32[fw + 4] = stM[c1 + 1]; df32[fw + 5] = stM[c1 + 2];
                 df32[fw + 6] = stM[c2]; df32[fw + 7] = stM[c2 + 1]; df32[fw + 8] = stM[c2 + 2];
@@ -5287,9 +5300,16 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
                 di32[fw + 12] = capOct; di32[fw + 13] = capOct;
                 di32[fw + 14] = TX_OCT; di32[fw + 15] = TX_OCT;
                 di32[fw + 16] = capOct; di32[fw + 17] = capOct;
-                di16[fh + 36] = 0; di16[fh + 37] = 0; di16[fh + 38] = 0; di16[fh + 39] = 0;
-                du8[fb + 80] = sr; du8[fb + 81] = sg; du8[fb + 82] = sb2; du8[fb + 83] = capMode;
-                du8[fb + 84] = 9; du8[fb + 85] = 0; du8[fb + 86] = 100; du8[fb + 87] = 0;
+                if (isLE) {
+                    di32[fw + 18] = 0; di32[fw + 19] = 0;
+                    data[fw + 20] = pCapColW;
+                    data[fw + 21] = 9 | (100 << 16);
+                } else {
+                    const fh = foIdx * 48, fb = foIdx * 96;
+                    di16[fh + 36] = 0; di16[fh + 37] = 0; di16[fh + 38] = 0; di16[fh + 39] = 0;
+                    du8[fb + 80] = sr; du8[fb + 81] = sg; du8[fb + 82] = sb2; du8[fb + 83] = capMode;
+                    du8[fb + 84] = 9; du8[fb + 85] = 0; du8[fb + 86] = 100; du8[fb + 87] = 0;
+                }
                 df32[fw + 22] = res; df32[fw + 23] = palInk;
                 cen[ci2++] = (stM[c0] + stM[c1] + stM[c2] + stM[c3]) * 0.25;
                 cen[ci2++] = (stM[c0 + 1] + stM[c1 + 1] + stM[c2 + 1] + stM[c3 + 1]) * 0.25;
@@ -5310,10 +5330,9 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
                     const allDistinct = (h0 !== h1 && h1 !== h2 && h2 !== h3 && h3 !== h0 && h0 !== h2 && h1 !== h3);
                     let ownN = 0;
                     const cNoInk = which === 0 ? ((flags & 4) ? 1 : 0) : ((flags & 8) ? 1 : 0);
-                    const csA = [c0, c1, c2, c3];
-                    const hsA = [h0, h1, h2, h3];
                     for (let i2 = 0; i2 < 4; i2++) {
-                        const ka = hsA[i2], kb = hsA[(i2 + 1) & 3];
+                        const ka = i2 === 0 ? h0 : i2 === 1 ? h1 : i2 === 2 ? h2 : h3;
+                        const kb = i2 === 0 ? h1 : i2 === 1 ? h2 : i2 === 2 ? h3 : h0;
                         if (ka === kb) continue;
                         const lo = ka < kb ? ka : kb, other = ka < kb ? kb : ka;
                         if (!allDistinct) {
@@ -5322,10 +5341,10 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
                             if (dup) continue;
                             if (ownN < 4) { ownLo[ownN] = lo; ownHi[ownN] = other; ownN++; }
                         }
-                        const ca = csA[i2], cb2 = csA[(i2 + 1) & 3];
-                        const eIdx = pushEdge(lo, other, stM[ca], stM[ca + 1], stM[ca + 2], stM[cb2], stM[cb2 + 1], stM[cb2 + 2],
-                            cnx, cny, cnz, cNoInk, 0, false, false, false, palInk, sr, sg, sb2);
-                        eIn[eIdx * E_I + E_RES] = res;
+                        const ca = i2 === 0 ? c0 : i2 === 1 ? c1 : i2 === 2 ? c2 : c3;
+                        const cb2 = i2 === 0 ? c1 : i2 === 1 ? c2 : i2 === 2 ? c3 : c0;
+                        _rcPushEdge(lo, other, stM[ca], stM[ca + 1], stM[ca + 2], stM[cb2], stM[cb2 + 1], stM[cb2 + 2],
+                            cnx, cny, cnz, cNoInk, 0, false, false, false, palInk, sr, sg, sb2, res);
                     }
                 }
                 capIdx++;
@@ -5338,12 +5357,19 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
             const gA = (seamAbs >= 0 && (a0 + k === seamAbs || a0 + k === seamAbs + 1)) ? 1 : 0;
             const gB = (seamAbs >= 0 && (a0 + k + 1 === seamAbs || a0 + k + 1 === seamAbs + 1)) ? 1 : 0;
             const stepQuad = !!(gA && gB);
-            const aB3 = sA * 3, bB3 = sB * 3;
-            const nAx = stN[aB3], nAy = stN[aB3 + 1], nAz = stN[aB3 + 2];
-            const wAx = stW[aB3], wAy = stW[aB3 + 1], wAz = stW[aB3 + 2];
             const thA = stThin[sA], thB = stThin[sB];
+            const thinBits = (thA ? 16 : 0) | (thB ? 32 : 0);
             const mA = sA * 12, mB = sB * 12;
-            const hA = sA * 4, hB = sB * 4;
+            const nOctA = stNOct[sA], nOctB = stNOct[sB], nnOctA = stNNOct[sA];
+            const wpOctA = stWPOct[sA], wpOctB = stWPOct[sB], wnOctA = stWNOct[sA], wnOctB = stWNOct[sB];
+            const tOctA = stTOct[sA], tOctB = stTOct[sB];
+            let nAx = 0, nAy = 0, nAz = 0, wAx = 0, wAy = 0, wAz = 0, hA = 0, hB = 0;
+            if (wantOutline) {
+                const aB3 = sA * 3;
+                nAx = stN[aB3]; nAy = stN[aB3 + 1]; nAz = stN[aB3 + 2];
+                wAx = stW[aB3]; wAy = stW[aB3 + 1]; wAz = stW[aB3 + 2];
+                hA = sA * 4; hB = sB * 4;
+            }
             for (let si = 0; si < 4; si++) {
                 const isSide = si >= 2;
                 const top = (si === 0 || si === 2) ? 1 : 0;
@@ -5352,35 +5378,39 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
                 const c2 = mB + (si === 0 ? 6 : si === 1 ? 9 : si === 2 ? 3 : 9);
                 const c3 = mB + (si === 0 ? 0 : si === 1 ? 3 : si === 2 ? 0 : 6);
                 const sgn = isSide ? (si === 2 ? -1 : 1) : 0;
-                const cr = isSide ? sr : r, cg = isSide ? sg : g2, cbv = isSide ? sb2 : b;
-                const shA = isSide ? 0 : thA, shB = isSide ? 0 : thB;
                 const x0 = stM[c0], y0 = stM[c0 + 1], z0 = stM[c0 + 2];
                 const x1 = stM[c1], y1 = stM[c1 + 1], z1 = stM[c1 + 2];
                 const x2 = stM[c2], y2 = stM[c2 + 1], z2 = stM[c2 + 2];
                 const x3 = stM[c3], y3 = stM[c3 + 1], z3 = stM[c3 + 2];
-                const fw = foIdx * 24, fh = foIdx * 48, fb = foIdx * 96;
+                const fw = foIdx * 24;
                 df32[fw] = x0; df32[fw + 1] = y0; df32[fw + 2] = z0;
                 df32[fw + 3] = x1; df32[fw + 4] = y1; df32[fw + 5] = z1;
                 df32[fw + 6] = x2; df32[fw + 7] = y2; df32[fw + 8] = z2;
                 df32[fw + 9] = x3; df32[fw + 10] = y3; df32[fw + 11] = z3;
-                const naOct = isSide ? (sgn < 0 ? stWNOct[sA] : stWPOct[sA]) : stNOct[sA];
-                const nbOct = isSide ? (sgn < 0 ? stWNOct[sB] : stWPOct[sB]) : stNOct[sB];
+                const naOct = isSide ? (sgn < 0 ? wnOctA : wpOctA) : nOctA;
+                const nbOct = isSide ? (sgn < 0 ? wnOctB : wpOctB) : nOctB;
                 di32[fw + 12] = naOct;
                 di32[fw + 13] = nbOct;
-                di32[fw + 14] = stTOct[sA];
-                di32[fw + 15] = stTOct[sB];
-                di32[fw + 16] = isSide ? naOct : (top ? stNOct[sA] : stNNOct[sA]);
+                di32[fw + 14] = tOctA;
+                di32[fw + 15] = tOctB;
+                di32[fw + 16] = isSide ? naOct : (top ? nOctA : nnOctA);
                 di32[fw + 17] = isSide ? (sgn < 0 ? wmNegOct : wmPosOct) : nmOct;
-                di16[fh + 36] = isSide ? (si === 2 ? oNQ : oNNegQ) : oBQ;
-                di16[fh + 37] = isSide ? (si === 2 ? oLnQ : oLnNegQ) : oLbQ;
-                di16[fh + 38] = oTQ;
-                di16[fh + 39] = kAvgQ;
-                du8[fb + 80] = cr; du8[fb + 81] = cg; du8[fb + 82] = cbv;
-                du8[fb + 83] = isSide ? sColMode : bColMode;
-                du8[fb + 84] = top | (isSide ? 4 : 0) | (shA ? 16 : 0) | (shB ? 32 : 0);
-                du8[fb + 85] = 0;
-                du8[fb + 86] = 100;
-                du8[fb + 87] = 0;
+                if (isLE) {
+                    di32[fw + 18] = isSide ? (si === 2 ? pSideQ0Pos : pSideQ0Neg) : pBotQ0;
+                    di32[fw + 19] = pQ1;
+                    data[fw + 20] = isSide ? pSideColW : pBaseColW;
+                    data[fw + 21] = (isSide ? (top | 4) : (top | thinBits)) | (100 << 16);
+                } else {
+                    const fh = foIdx * 48, fb = foIdx * 96;
+                    di16[fh + 36] = isSide ? (si === 2 ? oNQ : oNNegQ) : oBQ;
+                    di16[fh + 37] = isSide ? (si === 2 ? oLnQ : oLnNegQ) : oLbQ;
+                    di16[fh + 38] = oTQ;
+                    di16[fh + 39] = kAvgQ;
+                    du8[fb + 80] = isSide ? sr : r; du8[fb + 81] = isSide ? sg : g2; du8[fb + 82] = isSide ? sb2 : b;
+                    du8[fb + 83] = isSide ? sColMode : bColMode;
+                    du8[fb + 84] = top | (isSide ? 4 : thinBits);
+                    du8[fb + 85] = 0; du8[fb + 86] = 100; du8[fb + 87] = 0;
+                }
                 df32[fw + 22] = res;
                 df32[fw + 23] = palSlot;
                 cen[ci2++] = (x0 + x1 + x2 + x3) * 0.25;
@@ -5392,7 +5422,7 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
                     kh = (Math.imul(kh, 31) + ((z0 * 64) | 0)) | 0;
                     kh = (Math.imul(kh, 31) + ((x2 * 64) | 0)) | 0;
                     kh = (Math.imul(kh, 31) + ((y2 * 64) | 0)) | 0;
-                    kh = (Math.imul(kh, 31) + (cr | 0)) | 0;
+                    kh = (Math.imul(kh, 31) + ((isSide ? sr : r) | 0)) | 0;
                     kh = (Math.imul(kh, 31) + (res | 0)) | 0;
                     kh = (Math.imul(kh, 31) + 0) | 0;
                 }
@@ -5405,10 +5435,9 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
                         if (qnx * qnx + qny * qny + qnz * qnz < 1e-12) skipFace = true;
                     }
                     if (!skipFace) {
-                        const fnAx = isSide ? wAx * sgn : nAx, fnAy = isSide ? wAy * sgn : nAy, fnAz = isSide ? wAz * sgn : nAz;
-                        let inkX = isSide ? fnAx : (top ? nAx : -nAx);
-                        let inkY = isSide ? fnAy : (top ? nAy : -nAy);
-                        let inkZ = isSide ? fnAz : (top ? nAz : -nAz);
+                        let inkX = isSide ? wAx * sgn : (top ? nAx : -nAx);
+                        let inkY = isSide ? wAy * sgn : (top ? nAy : -nAy);
+                        let inkZ = isSide ? wAz * sgn : (top ? nAz : -nAz);
                         if (stepQuad && k > 0) {
                             const dfB = st0 * 3;
                             inkX = isSide ? stW[dfB] * sgn : (top ? stN[dfB] : -stN[dfB]);
@@ -5421,6 +5450,7 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
                         const h3 = stH[hB + (si === 0 ? 0 : si === 1 ? 1 : si === 2 ? 0 : 2)];
                         const allDistinct = (h0 !== h1 && h1 !== h2 && h2 !== h3 && h3 !== h0 && h0 !== h2 && h1 !== h3);
                         let ownN = 0;
+                        const cr = isSide ? sr : r, cg = isSide ? sg : g2, cbv = isSide ? sb2 : b;
                         for (let i2 = 0; i2 < 4; i2++) {
                             if (stepQuad && (i2 === 0 || i2 === 2)) continue;
                             const ka = i2 === 0 ? h0 : i2 === 1 ? h1 : i2 === 2 ? h2 : h3;
@@ -5434,19 +5464,7 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
                                 if (ownN < 4) { ownLo[ownN] = lo; ownHi[ownN] = other; ownN++; }
                             }
                             if (!fullOut && (i2 === 0 || i2 === 2)) {
-                                if (ghN >= ghCap) {
-                                    ghCap = Math.max(ghCap * 2, ghN + 64);
-                                    const l2 = new Uint32Array(ghCap); l2.set(ghLo.subarray(0, ghN)); ghLo = l2;
-                                    const h2b = new Uint32Array(ghCap); h2b.set(ghHi.subarray(0, ghN)); ghHi = h2b;
-                                    const f2b = new Uint32Array(ghCap); f2b.set(ghFi.subarray(0, ghN)); ghFi = f2b;
-                                    const m2b = new Int32Array(ghCap); m2b.set(ghMeta.subarray(0, ghN)); ghMeta = m2b;
-                                    if (retainScratch) { _bmGhLo = ghLo; _bmGhHi = ghHi; _bmGhFi = ghFi; _rcGhMeta = ghMeta; }
-                                }
-                                ghLo[ghN] = lo;
-                                ghHi[ghN] = other;
-                                ghFi[ghN] = p;
-                                ghMeta[ghN] = (k << 4) | (si << 2) | i2;
-                                ghN++;
+                                _rcPushGhost(lo, other, p, (k << 4) | (si << 2) | i2);
                                 continue;
                             }
                             const ax = i2 === 0 ? x0 : i2 === 1 ? x1 : i2 === 2 ? x2 : x3;
@@ -5457,9 +5475,8 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
                             const bz = i2 === 0 ? z1 : i2 === 1 ? z2 : i2 === 2 ? z3 : z0;
                             const seamCross = (i2 === 0 && gA) || (i2 === 2 && gB);
                             const crossEdge = richMode && (i2 === 0 || i2 === 2);
-                            const eIdx = pushEdge(lo, other, ax, ay, az, bx, by, bz, inkX, inkY, inkZ,
-                                0, fullOut, seamCross, crossEdge, outOnly, palInk, cr, cg, cbv);
-                            eIn[eIdx * E_I + E_RES] = res;
+                            _rcPushEdge(lo, other, ax, ay, az, bx, by, bz, inkX, inkY, inkZ,
+                                0, fullOut, seamCross, crossEdge, outOnly, palInk, cr, cg, cbv, res);
                         }
                     }
                 }
@@ -5467,121 +5484,208 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
             }
         }
     }
+    return doHash ? (kh >>> 0) : 0;
+}
 
-    if (wantOutline) {
-        for (let gi = 0; gi < ghN; gi++) {
-            const lo = ghLo[gi];
-            let slot = (Math.imul(lo, 2654435761) >>> 0) & emMask;
-            let g = emVal[slot];
-            while (g >= 0 && emKey[slot] !== lo) {
-                slot = (slot + 1) & emMask;
-                g = emVal[slot];
-            }
-            if (g < 0) continue;
-            const other = ghHi[gi];
-            let e = -1;
-            for (let x = gHead[g]; x >= 0; x = eNext[x]) {
-                if (eHi[x] === other) { e = x; break; }
-            }
-            if (e < 0) continue;
-            const p = ghFi[gi], meta = ghMeta[gi];
-            const k = meta >> 4, si = (meta >> 2) & 3, i2 = meta & 3;
-            const ib = p * 8;
-            const st0 = pI[ib], palInk = pI[ib + 4], seamAbs = pI[ib + 5], a0 = pI[ib + 6];
-            const sA = st0 + k;
-            const gA = (seamAbs >= 0 && (a0 + k === seamAbs || a0 + k === seamAbs + 1)) ? 1 : 0;
-            const gB = (seamAbs >= 0 && (a0 + k + 1 === seamAbs || a0 + k + 1 === seamAbs + 1)) ? 1 : 0;
-            const isSide = si >= 2, top = (si === 0 || si === 2) ? 1 : 0;
-            const sgn = isSide ? (si === 2 ? -1 : 1) : 0;
-            const stUse = (gA && gB && k > 0) ? st0 : sA;
-            const b3 = stUse * 3;
-            const inkX = isSide ? stW[b3] * sgn : (top ? stN[b3] : -stN[b3]);
-            const inkY = isSide ? stW[b3 + 1] * sgn : (top ? stN[b3 + 1] : -stN[b3 + 1]);
-            const inkZ = isSide ? stW[b3 + 2] * sgn : (top ? stN[b3 + 2] : -stN[b3 + 2]);
-            const eb = e * E_I, ef = e * E_F;
-            let bits = eIn[eb + 4];
-            if ((i2 === 0 && gA) || (i2 === 2 && gB)) bits |= EB_SEAM;
-            if (richMode) bits |= EB_CROSS; else bits |= EB_ALONG;
-            if (eIn[eb + 3] < 0 && palInk >= 0) eIn[eb + 3] = palInk;
-            eIn[eb + 1]++;
-            const nc = eIn[eb + 2];
-            if (nc === 0) {
-                eF[ef + 6] = inkX; eF[ef + 7] = inkY; eF[ef + 8] = inkZ;
-                bits |= EB_N0;
-                eIn[eb + 2] = 1;
-            } else if (nc === 1) {
-                eF[ef + 9] = inkX; eF[ef + 10] = inkY; eF[ef + 11] = inkZ;
-                bits |= EB_N1;
-                eIn[eb + 2] = 2;
-            }
-            eIn[eb + 4] = bits;
+function _rcResolveGhosts(col, richMode) {
+    const ghN = _rc_ghN, emMask = _rc_emMask;
+    const emKey = _rc_emKey, emVal = _rc_emVal;
+    const gHead = _rc_gHead, eHi = _rc_eHi, eNext = _rc_eNext;
+    const eF = _rc_eF, eIn = _rc_eIn;
+    const pI = col.pI, stW = _rcW, stN = _rcN;
+    const ghLo = _rc_ghLo, ghHi = _rc_ghHi, ghFi = _rc_ghFi, ghMeta = _rc_ghMeta;
+    for (let gi = 0; gi < ghN; gi++) {
+        const lo = ghLo[gi];
+        let slot = (Math.imul(lo, 2654435761) >>> 0) & emMask;
+        let g = emVal[slot];
+        while (g >= 0 && emKey[slot] !== lo) {
+            slot = (slot + 1) & emMask;
+            g = emVal[slot];
         }
+        if (g < 0) continue;
+        const other = ghHi[gi];
+        let e = -1;
+        for (let x = gHead[g]; x >= 0; x = eNext[x]) {
+            if (eHi[x] === other) { e = x; break; }
+        }
+        if (e < 0) continue;
+        const p = ghFi[gi], meta = ghMeta[gi];
+        const k = meta >> 4, si = (meta >> 2) & 3, i2 = meta & 3;
+        const ib = p * 8;
+        const st0 = pI[ib], palInk = pI[ib + 4], seamAbs = pI[ib + 5], a0 = pI[ib + 6];
+        const sA = st0 + k;
+        const gA = (seamAbs >= 0 && (a0 + k === seamAbs || a0 + k === seamAbs + 1)) ? 1 : 0;
+        const gB = (seamAbs >= 0 && (a0 + k + 1 === seamAbs || a0 + k + 1 === seamAbs + 1)) ? 1 : 0;
+        const isSide = si >= 2, top = (si === 0 || si === 2) ? 1 : 0;
+        const sgn = isSide ? (si === 2 ? -1 : 1) : 0;
+        const stUse = (gA && gB && k > 0) ? st0 : sA;
+        const b3 = stUse * 3;
+        const inkX = isSide ? stW[b3] * sgn : (top ? stN[b3] : -stN[b3]);
+        const inkY = isSide ? stW[b3 + 1] * sgn : (top ? stN[b3 + 1] : -stN[b3 + 1]);
+        const inkZ = isSide ? stW[b3 + 2] * sgn : (top ? stN[b3 + 2] : -stN[b3 + 2]);
+        const eb = e * _RC_E_I, ef = e * _RC_E_F;
+        let bits = eIn[eb + 4];
+        if ((i2 === 0 && gA) || (i2 === 2 && gB)) bits |= _RC_EB_SEAM;
+        if (richMode) bits |= _RC_EB_CROSS; else bits |= _RC_EB_ALONG;
+        if (eIn[eb + 3] < 0 && palInk >= 0) eIn[eb + 3] = palInk;
+        eIn[eb + 1]++;
+        const nc = eIn[eb + 2];
+        if (nc === 0) {
+            eF[ef + 6] = inkX; eF[ef + 7] = inkY; eF[ef + 8] = inkZ;
+            bits |= _RC_EB_N0;
+            eIn[eb + 2] = 1;
+        } else if (nc === 1) {
+            eF[ef + 9] = inkX; eF[ef + 10] = inkY; eF[ef + 11] = inkZ;
+            bits |= _RC_EB_N1;
+            eIn[eb + 2] = 2;
+        }
+        eIn[eb + 4] = bits;
     }
+}
 
+function _rcEmitEdges(col, P0, wantOutline, richMode, nFaces, nRibs) {
+    if (!wantOutline) {
+        window.__edgeStats = { edges: 0, faces: nFaces, skipped: true };
+        return { edges: null, edgeCount: 0 };
+    }
+    _rcResolveGhosts(col, richMode);
+    const gHead = _rc_gHead, eNext = _rc_eNext, eF = _rc_eF, eIn = _rc_eIn;
+
+    const edgeTotal = _rc_eN, gN = _rc_gN;
+    const creaseDeg = P0.creaseDeg, creaseCos = Math.cos(creaseDeg * Math.PI / 180);
+    const richDeg = RICH_CREASE_DEG, richCos = RICH_CREASE_COS;
+    edgeRichPreset = !!P0.rich;
+    const ed = new Uint32Array(edgeTotal * ED_FLOATS);
+    const edBuf = ed.buffer;
+    const ef32 = new Float32Array(edBuf);
+    const ei16 = new Int16Array(edBuf), eu8 = new Uint8Array(edBuf);
+    let ei = 0, nBoundary = 0, nCrease = 0, nNonManifold = 0, nGhostOnly = 0;
+    const edgeFlipFirst = !!(typeof window !== 'undefined' && window.__edgeFlipFirst);
+    for (let g = 0; g < gN; g++) for (let e = gHead[g]; e >= 0; e = eNext[e]) {
+        const eb = e * _RC_E_I, ef = e * _RC_E_F, bits = eIn[eb + 4];
+        if (!eIn[eb] || (bits & _RC_EB_NOINK) || (bits & _RC_EB_SEAM)) { nGhostOnly++; continue; }
+        if (eIn[eb + 1] > 2) { nNonManifold++; continue; }
+        const a0x = (bits & _RC_EB_N0) ? eF[ef + 6] : 0;
+        const a0y = (bits & _RC_EB_N0) ? eF[ef + 7] : 0;
+        const a0z = (bits & _RC_EB_N0) ? eF[ef + 8] : 1;
+        const b0x = (bits & _RC_EB_N1) ? eF[ef + 9] : a0x;
+        const b0y = (bits & _RC_EB_N1) ? eF[ef + 10] : a0y;
+        const b0z = (bits & _RC_EB_N1) ? eF[ef + 11] : a0z;
+        let always = 0;
+        if (eIn[eb + 2] < 2) { always = 2; nBoundary++; }
+        if (edgeFlipFirst && ei === 0) always = always === 2 ? 5 : 2;
+        else {
+            const d2 = Math.abs(a0x * b0x + a0y * b0y + a0z * b0z);
+            const cDeg = (bits & _RC_EB_FULL) ? richDeg : creaseDeg;
+            const cCos = (bits & _RC_EB_FULL) ? richCos : creaseCos;
+            if (cDeg < 180 && d2 < cCos) { always = 2; nCrease++; }
+        }
+        const ew = ei * EDGE_WORDS, eh = ei * EDGE_I16S, ebu = ei * EDGE_BYTES;
+        ef32[ew] = eF[ef]; ef32[ew + 1] = eF[ef + 1]; ef32[ew + 2] = eF[ef + 2];
+        ef32[ew + 3] = eF[ef + 3]; ef32[ew + 4] = eF[ef + 4]; ef32[ew + 5] = eF[ef + 5];
+        let q = Math.round((a0x || 0) * 32767);
+        ei16[eh + 12] = q > 32767 ? 32767 : (q < -32767 ? -32767 : q);
+        q = Math.round((a0y || 0) * 32767);
+        ei16[eh + 13] = q > 32767 ? 32767 : (q < -32767 ? -32767 : q);
+        q = Math.round((a0z || 0) * 32767);
+        ei16[eh + 14] = q > 32767 ? 32767 : (q < -32767 ? -32767 : q);
+        q = Math.round((b0x || 0) * 32767);
+        ei16[eh + 16] = q > 32767 ? 32767 : (q < -32767 ? -32767 : q);
+        q = Math.round((b0y || 0) * 32767);
+        ei16[eh + 17] = q > 32767 ? 32767 : (q < -32767 ? -32767 : q);
+        q = Math.round((b0z || 0) * 32767);
+        ei16[eh + 18] = q > 32767 ? 32767 : (q < -32767 ? -32767 : q);
+        ef32[ew + 10] = eIn[eb + _RC_E_RES];
+        ef32[ew + 11] = eIn[eb + 3];
+        if (bits & _RC_EB_COL) {
+            const cr = Math.round((eF[ef + 12] || 0));
+            const cg = Math.round((eF[ef + 13] || 0));
+            const cb = Math.round((eF[ef + 14] || 0));
+            eu8[ebu + 48] = cr > 255 ? 255 : (cr < 0 ? 0 : cr);
+            eu8[ebu + 49] = cg > 255 ? 255 : (cg < 0 ? 0 : cg);
+            eu8[ebu + 50] = cb > 255 ? 255 : (cb < 0 ? 0 : cb);
+        } else {
+            eu8[ebu + 48] = 0; eu8[ebu + 49] = 0; eu8[ebu + 50] = 0;
+        }
+        eu8[ebu + 51] = ((always + 1) & 7) | ((bits & _RC_EB_OUTER) ? 16 : 0);
+        ef32[ew + 13] = 0;
+        ei++;
+    }
+    const edUp = ed.subarray(0, ei * ED_FLOATS);
+    window.__edgeStats = { edges: ei, boundary: nBoundary, crease: nCrease, faces: nFaces,
+        interiorDropped: 0, nonManifoldDropped: nNonManifold, ghostOnly: nGhostOnly,
+        tableEdges: edgeTotal, groups: gN, caps: 0, ribs: nRibs };
+    if (!_rc_retain) {
+        _rc_gHead = null; _rc_gTail = null; _rc_emKey = null; _rc_emVal = null;
+        _rc_eF = null; _rc_eIn = null; _rc_eHi = null; _rc_eNext = null;
+        _rc_ghLo = null; _rc_ghHi = null; _rc_ghFi = null; _rc_ghMeta = null;
+    }
+    return { edges: edUp, edgeCount: ei };
+}
+
+// Fast direct mesh builder for ribbon pieces captured into _gpuRibCap without intermediate JS face/corner objects.
+function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
+    const P0 = prm || defaultParams();
+    if (P0.ortho !== undefined) setOrtho(P0.ortho);
+    const nFaces = col.faceCount;
+    const MP = (window.__mrPhase = { t0: performance.now(), faces: nFaces });
+    const mark = (k) => { MP[k] = +(performance.now() - MP.t0).toFixed(1); };
+    if (!nFaces) {
+        const wantEdgesEmpty = !!P0.ink;
+        window.__edgeStats = { edges: 0, faces: 0, skipped: !wantEdgesEmpty };
+        mark('end');
+        return { count: 0, rad: 0, scale, centroids: EMPTY_FILL, fill: EMPTY_FILL, edges: null, edgeSrc: null, edgeCount: 0, hasContacts: false, bytes: 0, _ribHash: 0 };
+    }
+    const VR = currentRot();
+    const inv = matT(VR);
+    const vr00 = VR[0][0], vr01 = VR[0][1], vr02 = VR[0][2];
+    const vr10 = VR[1][0], vr11 = VR[1][1], vr12 = VR[1][2];
+    const vr20 = VR[2][0], vr21 = VR[2][1], vr22 = VR[2][2];
+    const i00 = inv[0][0], i01 = inv[0][1], i02 = inv[0][2];
+    const i10 = inv[1][0], i11 = inv[1][1], i12 = inv[1][2];
+    const i20 = inv[2][0], i21 = inv[2][1], i22 = inv[2][2];
+    const dMx = currentCapCentre[0] - currentModelCenter[0];
+    const dMy = currentCapCentre[1] - currentModelCenter[1];
+    const dMz = currentCapCentre[2] - currentModelCenter[2];
+    const fl0 = focalLength();
+    const persp0 = isPersp();
+    const wantOutline = !!P0.ink;
+    const hashQ = window.__edgeQuantum || 1000;
+    const retainScratch = nFaces <= 65536;
+
+    mark('unprojectFrames');
+    const rad = _rcUnprojectStations(col, i00, i01, i02, i10, i11, i12, i20, i21, i22, dMx, dMy, dMz, wantOutline, hashQ);
+    mark('rails');
+    mark('pieceFrames');
+    mark('normals');
+
+    const data = new Uint32Array(nFaces * FILL_WORDS);
+    const fillBuf = data.buffer;
+    const df32 = new Float32Array(fillBuf);
+    const di32 = new Int32Array(fillBuf);
+    const di16 = new Int16Array(fillBuf);
+    const du8 = new Uint8Array(fillBuf);
+    const cen = new Float32Array(nFaces * 3);
+
+    const richMode = !!P0.rich;
+    const nCaps = col.capCount;
+    const nRibs = nFaces - nCaps;
+    if (wantOutline && nCaps > 0) {
+        _rcPrecomputeCaps(col, vr00, vr01, vr02, vr10, vr11, vr12, vr20, vr21, vr22, persp0, fl0, retainScratch);
+    }
+    _rcPrepEdgeState(wantOutline, nFaces, nRibs, retainScratch);
+    const ribHash = _rcFillAndCollectEdges(col, vr00, vr01, vr02, vr10, vr11, vr12, vr20, vr21, vr22, persp0, fl0, wantOutline, richMode, nFaces, data, df32, di32, di16, du8, cen, computeKeepHdr);
     mark('facesAndEmit');
     mark('weld');
     mark('table');
 
-    let partEdges = 0, edUp = null;
-    if (wantOutline) {
-        const edgeTotal = eN;
-        const creaseDeg = P0.creaseDeg, creaseCos = Math.cos(creaseDeg * Math.PI / 180);
-        const richDeg = RICH_CREASE_DEG, richCos = RICH_CREASE_COS;
-        edgeRichPreset = !!P0.rich;
-        const ed = new Uint32Array(edgeTotal * ED_FLOATS);
-        const edBuf = ed.buffer;
-        const ef32 = new Float32Array(edBuf), ei32 = new Int32Array(edBuf);
-        const ei16 = new Int16Array(edBuf), eu8 = new Uint8Array(edBuf);
-        let ei = 0, nBoundary = 0, nCrease = 0, nNonManifold = 0, nGhostOnly = 0;
-        const edgeFlipFirst = !!window.__edgeFlipFirst;
-        for (let g = 0; g < gN; g++) for (let e = gHead[g]; e >= 0; e = eNext[e]) {
-            const eb = e * E_I, ef = e * E_F, bits = eIn[eb + 4];
-            if (!eIn[eb] || (bits & EB_NOINK) || (bits & EB_SEAM)) { nGhostOnly++; continue; }
-            if (eIn[eb + 1] > 2) { nNonManifold++; continue; }
-            const a0x = (bits & EB_N0) ? eF[ef + 6] : 0;
-            const a0y = (bits & EB_N0) ? eF[ef + 7] : 0;
-            const a0z = (bits & EB_N0) ? eF[ef + 8] : 1;
-            const b0x = (bits & EB_N1) ? eF[ef + 9] : a0x;
-            const b0y = (bits & EB_N1) ? eF[ef + 10] : a0y;
-            const b0z = (bits & EB_N1) ? eF[ef + 11] : a0z;
-            let always = 0;
-            if (eIn[eb + 2] < 2) { always = 2; nBoundary++; }
-            if (edgeFlipFirst && ei === 0) always = always === 2 ? 5 : 2;
-            else {
-                const d2 = Math.abs(a0x * b0x + a0y * b0y + a0z * b0z);
-                const cDeg = (bits & EB_FULL) ? richDeg : creaseDeg;
-                const cCos = (bits & EB_FULL) ? richCos : creaseCos;
-                if (cDeg < 180 && d2 < cCos) { always = 2; nCrease++; }
-            }
-            const ew = ei * EDGE_WORDS, eh = ei * EDGE_I16S, ebu = ei * EDGE_BYTES;
-            ef32[ew] = eF[ef]; ef32[ew + 1] = eF[ef + 1]; ef32[ew + 2] = eF[ef + 2];
-            ef32[ew + 3] = eF[ef + 3]; ef32[ew + 4] = eF[ef + 4]; ef32[ew + 5] = eF[ef + 5];
-            ei16[eh + 12] = _q15(a0x); ei16[eh + 13] = _q15(a0y); ei16[eh + 14] = _q15(a0z);
-            ei16[eh + 16] = _q15(b0x); ei16[eh + 17] = _q15(b0y); ei16[eh + 18] = _q15(b0z);
-            ef32[ew + 10] = eIn[eb + E_RES];
-            ef32[ew + 11] = eIn[eb + 3];
-            const hasCol = (bits & EB_COL) !== 0;
-            eu8[ebu + 48] = hasCol ? _u8(eF[ef + 12]) : 0;
-            eu8[ebu + 49] = hasCol ? _u8(eF[ef + 13]) : 0;
-            eu8[ebu + 50] = hasCol ? _u8(eF[ef + 14]) : 0;
-            eu8[ebu + 51] = ((always + 1) & 7) | ((bits & EB_OUTER) ? 16 : 0);
-            ef32[ew + 13] = 0;
-            ei++;
-        }
-        partEdges = ei;
-        edUp = ed.subarray(0, ei * ED_FLOATS);
-        window.__edgeStats = { edges: partEdges, boundary: nBoundary, crease: nCrease, faces: nFaces,
-            interiorDropped: 0, nonManifoldDropped: nNonManifold, ghostOnly: nGhostOnly,
-            tableEdges: edgeTotal, groups: gN, caps: 0, ribs: nRibs };
-    } else {
-        window.__edgeStats = { edges: 0, faces: nFaces, skipped: true };
-    }
+    const { edges: edUp, edgeCount: partEdges } = _rcEmitEdges(col, P0, wantOutline, richMode, nFaces, nRibs);
     mark('edges');
     mark('buffers');
     mark('end');
     const partBytes = data.byteLength + (edUp ? edUp.byteLength : 0);
     return { count: nFaces, rad, scale, centroids: cen, fill: data, edges: edUp, edgeSrc: null,
-        edgeCount: partEdges, hasContacts: false, bytes: partBytes, _ribHash: doHash ? (kh >>> 0) : 0 };
+        edgeCount: partEdges, hasContacts: false, bytes: partBytes, _ribHash: ribHash };
 }
 
 function _mergeMeshParts(a, b) {

@@ -1561,7 +1561,21 @@ function normalizeConfig(rawConfig = {}) {
 // ever apply.
 function installMolParts(Cls) {
     const parts = (typeof window !== 'undefined' && window.py2dmolMolParts) || [];
+    if (parts._cachedMolEntries && parts._sealed) {
+        const entries = parts._cachedMolEntries;
+        const statics = parts._cachedMolStatics;
+        for (let i = 0; i < entries.length; i++) {
+            const e = entries[i];
+            Object.defineProperty(Cls.prototype, e[0], e[1]);
+        }
+        for (let i = 0; i < statics.length; i++) {
+            Object.defineProperties(Cls, statics[i]);
+        }
+        return null;
+    }
     const from = new Map();
+    const entries = [];
+    const staticsList = [];
     for (const part of parts) {
         for (const [name, desc] of
             Object.entries(Object.getOwnPropertyDescriptors(part.proto || {}))) {
@@ -1571,9 +1585,12 @@ function installMolParts(Cls) {
             }
             from.set(name, part.name);
             Object.defineProperty(Cls.prototype, name, desc);
+            entries.push([name, desc]);
         }
         if (part.statics) {
-            Object.defineProperties(Cls, Object.getOwnPropertyDescriptors(part.statics));
+            const sd = Object.getOwnPropertyDescriptors(part.statics);
+            Object.defineProperties(Cls, sd);
+            staticsList.push(sd);
         }
     }
     if (!parts._sealed) {
@@ -1585,6 +1602,8 @@ function installMolParts(Cls) {
                 + ' notebook PREPENDS, so its order there is reversed)');
         };
     }
+    parts._cachedMolEntries = entries;
+    parts._cachedMolStatics = staticsList;
     return from;
 }
 
@@ -12292,19 +12311,24 @@ function initializePy2DmolViewer(containerElement, viewerId) {
         _storeRibbonTrace(samples) {
             if (!samples || !samples.length) { this._ribbonTrace = null; return; }
             const m = this.viewerState.rotation;
+            const m00 = m[0][0], m10 = m[1][0], m20 = m[2][0];
+            const m01 = m[0][1], m11 = m[1][1], m21 = m[2][1];
+            const m02 = m[0][2], m12 = m[1][2], m22 = m[2][2];
             const object = this.objectsData[this.currentObjectName];
             const c = this._computeViewCentre(object) || { x: 0, y: 0, z: 0 };
+            const cx = c.x, cy = c.y, cz = c.z;
             const out = [];
             for (let i = 0; i < samples.length; i++) {
                 const pts = samples[i];
                 if (!pts || !pts.length) continue;
                 const flat = new Float64Array(pts.length * 3);
-                for (let k = 0; k < pts.length; k++) {
+                for (let k = 0, o = 0; k < pts.length; k++, o += 3) {
                     const p = pts[k];
+                    const px = p[0], py = p[1], pz = p[2];
                     // M is orthonormal, so its inverse is its transpose
-                    flat[k * 3] = m[0][0] * p[0] + m[1][0] * p[1] + m[2][0] * p[2] + c.x;
-                    flat[k * 3 + 1] = m[0][1] * p[0] + m[1][1] * p[1] + m[2][1] * p[2] + c.y;
-                    flat[k * 3 + 2] = m[0][2] * p[0] + m[1][2] * p[1] + m[2][2] * p[2] + c.z;
+                    flat[o] = m00 * px + m10 * py + m20 * pz + cx;
+                    flat[o + 1] = m01 * px + m11 * py + m21 * pz + cy;
+                    flat[o + 2] = m02 * px + m12 * py + m22 * pz + cz;
                 }
                 out[i] = flat;
             }

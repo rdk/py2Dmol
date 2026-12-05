@@ -1398,57 +1398,45 @@ function isRealNucleicAcid(residue, modresMap = null, chemCompMap = null, allRes
  * Map modified residue codes to their parent types
  * Returns 'P' for protein, 'D' for DNA, 'R' for RNA, or null if not a modified standard residue
  */
-function getModifiedResidueType(resName) {
-    // Simplified mapping of common modified residues to their parent types
-    // Only includes the most common modifications (e.g., MSE->MET)
-    // Format: modified_code -> {type: 'P'|'D'|'R', parent: standard_code}
-    const modifiedResidueMap = {
-        // Common modified amino acids (protein)
-        'MSE': { type: 'P', parent: 'MET' }, // Selenomethionine (most common)
-        'PTR': { type: 'P', parent: 'TYR' }, // Phosphotyrosine
-        'SEP': { type: 'P', parent: 'SER' }, // Phosphoserine
-        'TPO': { type: 'P', parent: 'THR' }, // Phosphothreonine
-        'FME': { type: 'P', parent: 'MET' }, // N-formylmethionine
-        'HYP': { type: 'P', parent: 'PRO' }, // 4-hydroxyproline
-        'PCA': { type: 'P', parent: 'GLU' }, // Pyroglutamic acid
-        'ALY': { type: 'P', parent: 'LYS' }, // N-acetyllysine
-        // D-AMINO ACIDS. Deposited as HETATM with no MODRES record (5KX0), so
-        // nothing above matched and they were dropped from the chain - that
-        // structure lost 11 of its 26 residues and the backbone broke at each
-        // one. gemmi tabulates all of these as amino acids, so the Python path
-        // already handled them; this is what the web parser was missing.
-        // GLY is achiral and has no D form.
-        'DAL': { type: 'P', parent: 'ALA' }, // D-alanine
-        'DAR': { type: 'P', parent: 'ARG' }, // D-arginine
-        'DSG': { type: 'P', parent: 'ASN' }, // D-asparagine
-        'DAS': { type: 'P', parent: 'ASP' }, // D-aspartic acid
-        'DCY': { type: 'P', parent: 'CYS' }, // D-cysteine
-        'DGN': { type: 'P', parent: 'GLN' }, // D-glutamine
-        'DGL': { type: 'P', parent: 'GLU' }, // D-glutamic acid
-        'DHI': { type: 'P', parent: 'HIS' }, // D-histidine
-        'DIL': { type: 'P', parent: 'ILE' }, // D-isoleucine
-        'DLE': { type: 'P', parent: 'LEU' }, // D-leucine
-        'DLY': { type: 'P', parent: 'LYS' }, // D-lysine
-        'MED': { type: 'P', parent: 'MET' }, // D-methionine
-        'DPN': { type: 'P', parent: 'PHE' }, // D-phenylalanine
-        'DPR': { type: 'P', parent: 'PRO' }, // D-proline
-        'DSN': { type: 'P', parent: 'SER' }, // D-serine
-        'DTH': { type: 'P', parent: 'THR' }, // D-threonine
-        'DTR': { type: 'P', parent: 'TRP' }, // D-tryptophan
-        'DTY': { type: 'P', parent: 'TYR' }, // D-tyrosine
-        'DVA': { type: 'P', parent: 'VAL' }, // D-valine
-        // Common modified nucleotides (DNA)
-        '5MDA': { type: 'D', parent: 'DA' }, // 5-methyldeoxyadenosine
-        '5MDC': { type: 'D', parent: 'DC' }, // 5-methyldeoxycytidine
-        '5MDG': { type: 'D', parent: 'DG' }, // 5-methyldeoxyguanosine
-        // Common modified nucleotides (RNA)
-        'M6A': { type: 'R', parent: 'A' }, // N6-methyladenosine
-        'M5C': { type: 'R', parent: 'C' }, // 5-methylcytidine
-        'M7G': { type: 'R', parent: 'G' }, // 7-methylguanosine
-        'PSU': { type: 'R', parent: 'U' }  // Pseudouridine
-    };
+const _MODIFIED_RESIDUE_MAP = {
+    'MSE': { type: 'P', parent: 'MET' },
+    'PTR': { type: 'P', parent: 'TYR' },
+    'SEP': { type: 'P', parent: 'SER' },
+    'TPO': { type: 'P', parent: 'THR' },
+    'FME': { type: 'P', parent: 'MET' },
+    'HYP': { type: 'P', parent: 'PRO' },
+    'PCA': { type: 'P', parent: 'GLU' },
+    'ALY': { type: 'P', parent: 'LYS' },
+    'DAL': { type: 'P', parent: 'ALA' },
+    'DAR': { type: 'P', parent: 'ARG' },
+    'DSG': { type: 'P', parent: 'ASN' },
+    'DAS': { type: 'P', parent: 'ASP' },
+    'DCY': { type: 'P', parent: 'CYS' },
+    'DGN': { type: 'P', parent: 'GLN' },
+    'DGL': { type: 'P', parent: 'GLU' },
+    'DHI': { type: 'P', parent: 'HIS' },
+    'DIL': { type: 'P', parent: 'ILE' },
+    'DLE': { type: 'P', parent: 'LEU' },
+    'DLY': { type: 'P', parent: 'LYS' },
+    'MED': { type: 'P', parent: 'MET' },
+    'DPN': { type: 'P', parent: 'PHE' },
+    'DPR': { type: 'P', parent: 'PRO' },
+    'DSN': { type: 'P', parent: 'SER' },
+    'DTH': { type: 'P', parent: 'THR' },
+    'DTR': { type: 'P', parent: 'TRP' },
+    'DTY': { type: 'P', parent: 'TYR' },
+    'DVA': { type: 'P', parent: 'VAL' },
+    '5MDA': { type: 'D', parent: 'DA' },
+    '5MDC': { type: 'D', parent: 'DC' },
+    '5MDG': { type: 'D', parent: 'DG' },
+    'M6A': { type: 'R', parent: 'A' },
+    'M5C': { type: 'R', parent: 'C' },
+    'M7G': { type: 'R', parent: 'G' },
+    'PSU': { type: 'R', parent: 'U' },
+};
 
-    return modifiedResidueMap[resName] || null;
+function getModifiedResidueType(resName) {
+    return _MODIFIED_RESIDUE_MAP[resName] || null;
 }
 
 /**
