@@ -2814,14 +2814,25 @@ function clearTubeCache() {
     if (typeof window !== 'undefined' && window.__spareTube) window.__spareTube = null;
 }
 
+let voTickActive = false;
+let liveOwnersCached = -1;
+let liveOwnersVoSize = -1;
+
 function countLiveOwnersFast() {
     if (typeof window === 'undefined' || !window.py2dmol_viewers) return 0;
+    if (voTickActive && liveOwnersCached >= 0 && liveOwnersVoSize === voViewers.size) {
+        return liveOwnersCached;
+    }
     const vs = window.py2dmol_viewers;
     let n = 0;
     for (const id in vs) {
         const v = vs[id];
         const r = v && v.renderer;
         if (r && (!r.canvas || r.canvas.isConnected !== false)) n++;
+    }
+    if (voTickActive) {
+        liveOwnersCached = n;
+        liveOwnersVoSize = voViewers.size;
     }
     return n;
 }
@@ -10183,6 +10194,7 @@ function restoreMesh(sig) {
 }
 
 function releaseOwner(renderer) {
+    liveOwnersCached = -1;
     if (!renderer) return;
     if (appOwner === renderer || (activeCacheEntry && activeCacheEntry.owner === renderer)) {
         activeCacheEntry = null;
@@ -12980,12 +12992,16 @@ function onViewportOverlayInvalidate(isGeom) {
 }
 
 function endViewportOverlayFrame() {
+    voTickActive = false;
+    liveOwnersCached = -1;
     activeClip = false;
     voTickMeasured = false;
     if (gl) gl.disable(gl.SCISSOR_TEST);
 }
 
 function beginViewportOverlayFrame() {
+    voTickActive = true;
+    liveOwnersCached = -1;
     if (!viewportOverlayOn || !directWant || directHolds > 0 || directGroup) return;
     if (typeof window !== 'undefined') {
         const sx = window.scrollX || window.pageXOffset || 0;
@@ -13128,6 +13144,7 @@ function restoreVoViewerCss(v) {
 }
 
 function leaveViewportOverlay(renderer) {
+    liveOwnersCached = -1;
     voKnownViewers.delete(renderer);
     voViewers.delete(renderer);
     voSlots.delete(renderer);
@@ -13916,6 +13933,7 @@ function clearGL() {
     liveGLHandles.clear();
     bufVaoMap.clear();
     clearGpuFences();
+    voTickActive = false; liveOwnersCached = -1;
     gl = null; paperTex = null; boundPaperTex = null; spareMesh = null; activeCacheEntry = null; meshCacheClear();
     prog = null; prog3 = null; progStations = null; progInk = null; progTube = null; progAO = null; progBlur = null; progCopy = null;
     stationLinkError = null; stationProgAttempted = false; occExtChecked = false; occOk = false;
