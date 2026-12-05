@@ -347,6 +347,8 @@ function buildSidechainTable(coords, entries) {
     // for the CA reorder and a third time per emitted row - three calls an atom
     // over 8,033,760 rows on a capsid, and `primed` is 137 ms of the load.
     let gname = new Array(cap);
+    // Raw un-primed atomName cache alongside group[] so duplicate checks never dereference group[k].atomName.
+    let gOrigName = new Array(cap);
     // ...and the names the bond table is looked up under, which are gname with
     // this residue's aliases applied.
     let rowName = new Array(cap);
@@ -364,6 +366,7 @@ function buildSidechainTable(coords, entries) {
         while (cap < need) cap *= 2;
         group = new Array(cap);
         gname = new Array(cap);
+        gOrigName = new Array(cap);
         rowName = new Array(cap);
         adjN = new Uint8Array(cap);
         adj = new Int16Array(cap * cap);
@@ -416,7 +419,8 @@ function buildSidechainTable(coords, entries) {
         }
     };
 
-    for (const e of entries) {
+    for (let ei = 0; ei < entries.length; ei++) {
+        const e = entries[ei];
         // WHICH ATOM THE GROUP HANGS OFF, and what counts as backbone around
         // it. A protein's is the CA; a nucleotide's is the C4' its position
         // was taken from. Everything else in here is generic.
@@ -466,17 +470,20 @@ function buildSidechainTable(coords, entries) {
         gn = 0;
         for (let ai = 0; ai < atoms.length; ai++) {
             const a = atoms[ai];
-            if (isHydrogen(a)) continue;
-            const nm0 = primed(a.atomName);
-            if (nm0 !== anchorName && nm0 !== keepBB && backboneOf.has(a.atomName)) continue;
+            const el = a.element;
+            if (el ? (el === 'H' || el === 'D') : isHydrogen(a)) continue;
+            const rawNm = a.atomName;
+            const nm0 = rawNm && rawNm.indexOf('*') >= 0 ? primed(rawNm) : rawNm;
+            if (nm0 !== anchorName && nm0 !== keepBB && backboneOf.has(rawNm)) continue;
             // first-wins by name, over a handful of entries - a linear scan
             // beats hashing at this size, and there is nothing to allocate
             let dup = false;
             for (let k = 0; k < gn; k++) {
-                if (group[k].atomName === a.atomName) { dup = true; break; }
+                if (gOrigName[k] === rawNm) { dup = true; break; }
             }
             if (dup) continue;
             gname[gn] = nm0;
+            gOrigName[gn] = rawNm;
             group[gn++] = a;
         }
         // CA first, so index 0 of every group is the anchor. Moved rather than
@@ -509,8 +516,9 @@ function buildSidechainTable(coords, entries) {
                 const n0 = e.nucleic ? gname[i] : group[i].atomName;
                 rowName[i] = (alias && alias[n0]) || n0;
             }
-            for (const [n1, n2] of known) {
-                const i = rowIdx(n1); const j = rowIdx(n2);
+            for (let bi = 0; bi < known.length; bi++) {
+                const bp = known[bi];
+                const i = rowIdx(bp[0]); const j = rowIdx(bp[1]);
                 // an atom the file never modelled simply has no bond to make
                 if (i !== undefined && j !== undefined) join(i, j);
             }
