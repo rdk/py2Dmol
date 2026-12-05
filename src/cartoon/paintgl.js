@@ -2567,6 +2567,63 @@ function uLoc(p, name) {
     const v = m[name];
     return v !== undefined ? v : (m[name] = gl.getUniformLocation(p, name));
 }
+const commonULocCache = new WeakMap();
+function getCommonULocs(p) {
+    let cl = commonULocCache.get(p);
+    if (!cl) {
+        cl = {
+            uClipNear: uLoc(p, 'uClipNear'),
+            uClipFar: uLoc(p, 'uClipFar'),
+            uClipFade: uLoc(p, 'uClipFade'),
+            uStateOn: uLoc(p, 'uStateOn'),
+            uHoverTint: uLoc(p, 'uHoverTint'),
+            uSelectTint: uLoc(p, 'uSelectTint'),
+            uDimTint: uLoc(p, 'uDimTint'),
+            uPaperTex: uLoc(p, 'uPaperTex'),
+            uPaperSize: uLoc(p, 'uPaperSize'),
+            uGrainK: uLoc(p, 'uGrainK'),
+            uPencil: uLoc(p, 'uPencil'),
+        };
+        commonULocCache.set(p, cl);
+    }
+    return cl;
+}
+function uCacheOf(p) {
+    let c = p._uc;
+    if (!c) { c = new Float64Array(64); c.fill(NaN); p._uc = c; }
+    return c;
+}
+function setU1f(p, slot, loc, v) {
+    if (loc === null) return;
+    const c = p._uc || uCacheOf(p);
+    if (c[slot] !== v) { c[slot] = v; gl.uniform1f(loc, v); }
+}
+function setU1i(p, slot, loc, v) {
+    if (loc === null) return;
+    const c = p._uc || uCacheOf(p);
+    if (c[slot] !== v) { c[slot] = v; gl.uniform1i(loc, v); }
+}
+function setU2f(p, slot, loc, a, b) {
+    if (loc === null) return;
+    const c = p._uc || uCacheOf(p);
+    if (c[slot] !== a || c[slot + 1] !== b) { c[slot] = a; c[slot + 1] = b; gl.uniform2f(loc, a, b); }
+}
+function setU3f(p, slot, loc, a, b, d) {
+    if (loc === null) return;
+    const c = p._uc || uCacheOf(p);
+    if (c[slot] !== a || c[slot + 1] !== b || c[slot + 2] !== d) {
+        c[slot] = a; c[slot + 1] = b; c[slot + 2] = d;
+        gl.uniform3f(loc, a, b, d);
+    }
+}
+function setU4f(p, slot, loc, a, b, d, e) {
+    if (loc === null) return;
+    const c = p._uc || uCacheOf(p);
+    if (c[slot] !== a || c[slot + 1] !== b || c[slot + 2] !== d || c[slot + 3] !== e) {
+        c[slot] = a; c[slot + 1] = b; c[slot + 2] = d; c[slot + 3] = e;
+        gl.uniform4f(loc, a, b, d, e);
+    }
+}
 function aLoc(p, name) {
     let m = aLocCache.get(p);
     if (!m) aLocCache.set(p, m = Object.create(null));
@@ -3577,7 +3634,7 @@ function initGL(cv, opts) {
     // nothing. Clearing the handles is what makes initGL safe to call twice.
     visTex = null; visW = 0; visH = 0; visData = null; visStamp = ''; visStateStamp = '';
     palTex = null; palW = 0; palH = 0;
-    paperTex = null;
+    paperTex = null; boundPaperTex = null;
     spareMesh = null; meshCacheClear(); lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false;
     spareTube = null; tubeCacheClear(); tubeLive = null; tubeSig = null; tubeOwner = null;
     edgeCount = 0;
@@ -3920,6 +3977,7 @@ let visData = null;
 // the fetch - so this always produces something, white when the tile cannot be
 // built, and unit 2 is always bound whether the pencil is on or not.
 let paperTex = null;
+let boundPaperTex = null;
 const paperCache = {};
 function ensurePaperTexture() {
     if (paperTex) return paperTex;
@@ -3956,14 +4014,19 @@ function ensurePaperTexture() {
 function bindPaper(prg, cv, amount) {
     const C = window.py2dmolCartoon;
     const K = (C && C.PENCIL) || { STRENGTH: 0.54, GRAIN_SCALE: 0.4 };
-    gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D, ensurePaperTexture());
-    gl.uniform1i(uLoc(prg, 'uPaperTex'), 2);
-    gl.uniform2f(uLoc(prg, 'uPaperSize'), activeW || cv.width, activeH || cv.height);
-    gl.uniform1f(uLoc(prg, 'uGrainK'), K.GRAIN_SCALE);
-    gl.uniform1f(uLoc(prg, 'uPencil'),
-        Math.max(0, Math.min(1, amount || 0)) * K.STRENGTH);
-    gl.activeTexture(gl.TEXTURE0);
+    const cl = getCommonULocs(prg);
+    const pAmt = Math.max(0, Math.min(1, amount || 0)) * K.STRENGTH;
+    setU1f(prg, 20, cl.uPencil, pAmt);
+    if (!paperTex || boundPaperTex !== paperTex) {
+        gl.activeTexture(gl.TEXTURE2);
+        const pt = ensurePaperTexture();
+        boundPaperTex = pt;
+        gl.bindTexture(gl.TEXTURE_2D, pt);
+        gl.activeTexture(gl.TEXTURE0);
+    }
+    setU1i(prg, 16, cl.uPaperTex, 2);
+    setU2f(prg, 17, cl.uPaperSize, activeW || cv.width, activeH || cv.height);
+    setU1f(prg, 19, cl.uGrainK, K.GRAIN_SCALE);
 }
 
 function makeDefaultVisData(texels, cover = 255) {
@@ -4130,19 +4193,20 @@ function applyResidueOpacity(renderer) {
 }
 
 function uploadStateUniforms(prg, renderer, norm255) {
+    const cl = getCommonULocs(prg);
     const hs = renderer && renderer._highlightState;
     const on = !!(hs && (hs.dimUnmarked || hs.dimmed || hs.selected || hs.hovered));
-    gl.uniform1f(uLoc(prg, 'uStateOn'), on ? 1 : 0);
+    setU1f(prg, 3, cl.uStateOn, on ? 1 : 0);
     if (!on) return;
     const k = norm255 ? 1 / 255 : 1;
     const hv = hs.hoverColor || [245, 194, 66, 0.92];
     const sv = hs.selectColor || [96, 178, 255, 0.85];
     const dv = hs.dimColor || [120, 128, 142, 0.52];
-    gl.uniform4f(uLoc(prg, 'uHoverTint'),
+    setU4f(prg, 4, cl.uHoverTint,
         hv[0] * k, hv[1] * k, hv[2] * k, typeof hv[3] === 'number' ? hv[3] : 0.92);
-    gl.uniform4f(uLoc(prg, 'uSelectTint'),
+    setU4f(prg, 8, cl.uSelectTint,
         sv[0] * k, sv[1] * k, sv[2] * k, typeof sv[3] === 'number' ? sv[3] : 0.85);
-    gl.uniform4f(uLoc(prg, 'uDimTint'),
+    setU4f(prg, 12, cl.uDimTint,
         dv[0] * k, dv[1] * k, dv[2] * k, typeof dv[3] === 'number' ? dv[3] : 0.52);
 }
 
@@ -4276,9 +4340,10 @@ function setClipSlab(near, far, fade) {
 }
 // ...and onto whichever program is about to draw.
 function uploadClip(prog) {
-    gl.uniform1f(uLoc(prog, 'uClipNear'), clipNear);
-    gl.uniform1f(uLoc(prog, 'uClipFar'), clipFar);
-    gl.uniform1f(uLoc(prog, 'uClipFade'), clipFade);
+    const cl = getCommonULocs(prog);
+    setU1f(prog, 0, cl.uClipNear, clipNear);
+    setU1f(prog, 1, cl.uClipFar, clipFar);
+    setU1f(prog, 2, cl.uClipFade, clipFade);
 }
 
 let viewZoom = 1;
@@ -8811,6 +8876,7 @@ const UNIFORM_ZERO = {
     0x8B5C: new Float32Array(16), 0x1404: 0, 0x8B56: 0, 0x8B5E: 0, 0x8B60: 0, // MAT4, INT, BOOL, SAMPLER_2D/CUBE
 };
 function mirrorUniforms(src, dst) {
+    if (dst && dst._uc) dst._uc.fill(NaN);
     const n = gl.getProgramParameter(src, gl.ACTIVE_UNIFORMS);
     const shadow = (typeof window !== 'undefined' && window.__mirrorReadback)
         ? null : uniformShadow.get(src);
@@ -8928,8 +8994,8 @@ function drawResident(cv, prm, prmAO) {
     }
     const R = currentRot();
     gl.uniformMatrix3fv(ul.uRot, false, setRotMat3(R));
-    gl.uniform2f(ul.uSize, activeW, activeH);
-    gl.uniform2f(ul.uViewportOrg, activeVX, activeVY);
+    setU2f(P, 56, ul.uSize, activeW, activeH);
+    setU2f(P, 58, ul.uViewportOrg, activeVX, activeVY);
     const dzprog3 = shiftZ();
     const zr3 = composeZ || [resident.zMin + dzprog3, resident.zMax + dzprog3];
     gl.uniform2f(ul.uZRange, zr3[0], zr3[1]);
@@ -8937,44 +9003,42 @@ function drawResident(cv, prm, prmAO) {
         viewShift[0], viewShift[1], viewShift[2]);
     if (P0.depthFloor < 1) {
         const sr = shadeRange();
-        gl.uniform2f(ul.uShadeRange, sr[0] + dzprog3, sr[1] + dzprog3);
+        setU2f(P, 62, ul.uShadeRange, sr[0] + dzprog3, sr[1] + dzprog3);
     } else {
-        gl.uniform2f(ul.uShadeRange, 0, 1);
+        setU2f(P, 62, ul.uShadeRange, 0, 1);
     }
-    gl.uniform1f(ul.uScale, drawScale());
+    setU1f(P, 60, ul.uScale, drawScale());
     uploadClip(P);
-    gl.uniform1f(ul.uPersp, isPersp() ? 1 : 0);
-    gl.uniform1f(ul.uFL, focalLength());
-    gl.uniform1f(ul.uShowRibbon, showRibbon ? 1 : 0);
-    gl.uniform1f(ul.uShowSticks, showSticks ? 1 : 0);
-    gl.uniform1f(ul.uDiscInk,
-        P0.ink ? P0.inkWidth * pixelRatio : 0);
+    setU1f(P, 21, ul.uPersp, isPersp() ? 1 : 0);
+    setU1f(P, 22, ul.uFL, focalLength());
+    setU1f(P, 23, ul.uShowRibbon, showRibbon ? 1 : 0);
+    setU1f(P, 24, ul.uShowSticks, showSticks ? 1 : 0);
+    setU1f(P, 45, ul.uDiscInk, P0.ink ? P0.inkWidth * pixelRatio : 0);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, visTex);
-    gl.uniform1i(ul.uVis, 0);
-    gl.uniform1f(ul.uVisW, visTex ? visW : 0);
-    gl.uniform1f(ul.uVisN,
-        (resMap && resMap.nBase) ? resMap.nBase : 1);
+    setU1i(P, 25, ul.uVis, 0);
+    setU1f(P, 53, ul.uVisW, visTex ? visW : 0);
+    setU1f(P, 54, ul.uVisN, (resMap && resMap.nBase) ? resMap.nBase : 1);
     uploadStateUniforms(P, (prm && prm.renderer) || appOwner, false);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, palTex);
-    gl.uniform1i(ul.uPal, 1);
-    gl.uniform1f(ul.uPalW, palTex ? palW : 0);
+    setU1i(P, 26, ul.uPal, 1);
+    setU1f(P, 55, ul.uPalW, palTex ? palW : 0);
     gl.activeTexture(gl.TEXTURE0);
-    gl.uniform1f(ul.uFlatCull, P0.flatCull ? 1 : 0);
-    gl.uniform3f(ul.uPaper, PAPER[0], PAPER[1], PAPER[2]);
+    setU1f(P, 28, ul.uFlatCull, P0.flatCull ? 1 : 0);
+    setU3f(P, 29, ul.uPaper, PAPER[0], PAPER[1], PAPER[2]);
     const sp = P0;
     bindPaper(P, cv, sp.pencil);
-    gl.uniform1f(ul.uShadeAmt, sp.shadeAmt);
-    gl.uniform1f(ul.uInnerShade, sp.innerShade);
-    gl.uniform1f(ul.uTintK0, sp.tintK0);
-    gl.uniform1f(ul.uTintK1, sp.tintK1);
-    gl.uniform1f(ul.uHiGain, sp.hiGain);
-    gl.uniform1f(ul.uKnee, sp.knee);
-    gl.uniform1f(ul.uStickKnee, sp.stickKnee);
-    gl.uniform1f(ul.uDepthFloor, sp.depthFloor);
-    gl.uniform1f(ul.uCel, sp.cel);
-    gl.uniform1f(ul.uExact, sp.exact ? 1 : 0);
+    setU1f(P, 32, ul.uShadeAmt, sp.shadeAmt);
+    setU1f(P, 33, ul.uInnerShade, sp.innerShade);
+    setU1f(P, 34, ul.uTintK0, sp.tintK0);
+    setU1f(P, 35, ul.uTintK1, sp.tintK1);
+    setU1f(P, 36, ul.uHiGain, sp.hiGain);
+    setU1f(P, 37, ul.uKnee, sp.knee);
+    setU1f(P, 38, ul.uStickKnee, sp.stickKnee);
+    setU1f(P, 39, ul.uDepthFloor, sp.depthFloor);
+    setU1f(P, 40, ul.uCel, sp.cel);
+    setU1f(P, 41, ul.uExact, sp.exact ? 1 : 0);
     timerOn = (typeof window !== 'undefined' && window.__gpuTimers === true);
     if (!activeVao) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, quadIdx);
 
@@ -8983,14 +9047,14 @@ function drawResident(cv, prm, prmAO) {
         const tmZ = tmStart('c0-prepass');
         gl.bindFramebuffer(gl.FRAMEBUFFER, zFbo);
         setActiveViewport(0, 0, activeW, activeH);
-        gl.uniform2f(ul.uViewportOrg, 0, 0);
+        setU2f(P, 58, ul.uViewportOrg, 0, 0);
         gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
         gl.clearColor(-1e9, 0, 0, 1);       // -1e9 is "no surface here"
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-        gl.uniform1f(ul.uZOnly, 1);
+        setU1f(P, 42, ul.uZOnly, 1);
         gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0,
             capInstances(useStations ? residentStations.count : resident.count));
-        gl.uniform1f(ul.uZOnly, 0);
+        setU1f(P, 42, ul.uZOnly, 0);
         tmEnd(tmZ);
         if (activeVao) gl.bindVertexArray(null);
         runOcclusion(cv, prmAO);
@@ -9000,20 +9064,22 @@ function drawResident(cv, prm, prmAO) {
         gl.bindTexture(gl.TEXTURE_2D, palTex);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         setActiveViewport(activeVX, activeVY, activeW, activeH, true);
-        gl.uniform2f(ul.uViewportOrg, activeVX, activeVY);
+        setU2f(P, 58, ul.uViewportOrg, activeVX, activeVY);
         gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
         gl.useProgram(P);
         if (activeVao) gl.bindVertexArray(activeVao);
         gl.activeTexture(gl.TEXTURE3);
         gl.bindTexture(gl.TEXTURE_2D, aoTex2);
-        gl.uniform1i(ul.uAOTex, 3);
+        setU1i(P, 27, ul.uAOTex, 3);
         gl.uniform2f(ul.uSizeF, activeW, activeH);
         gl.uniform2f(ul.uAOTexel, 1 / occTexW, 1 / occTexH);
         gl.uniform2f(ul.uAOUVMax,
             (activeW - 0.5) / occTexW, (activeH - 0.5) / occTexH);
+    } else {
+        setU1f(P, 42, ul.uZOnly, 0);
     }
-    gl.uniform1f(ul.uUseAO, wantAO ? 1 : 0);
-    gl.uniform1f(ul.uAOAmt, wantAO && prmAO ? (typeof prmAO.amount === 'number' ? prmAO.amount : 0.8) : 0);
+    setU1f(P, 43, ul.uUseAO, wantAO ? 1 : 0);
+    setU1f(P, 44, ul.uAOAmt, wantAO && prmAO ? (typeof prmAO.amount === 'number' ? prmAO.amount : 0.8) : 0);
 
     const tmS = tmStart('c1-surfaces');
     gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0,
@@ -9084,8 +9150,8 @@ function drawInk(cv, prm) {
     const R = currentRot();
     const ulI = getPInkULocs(progInk);
     gl.uniformMatrix3fv(ulI.uRot, false, setRotMat3(R));
-    gl.uniform2f(ulI.uSize, activeW, activeH);
-    gl.uniform2f(ulI.uViewportOrg, activeVX, activeVY);
+    setU2f(progInk, 56, ulI.uSize, activeW, activeH);
+    setU2f(progInk, 58, ulI.uViewportOrg, activeVX, activeVY);
     const dzprogInk = shiftZ();
     const zrInk = composeZ || [resident.zMin + dzprogInk, resident.zMax + dzprogInk];
     gl.uniform2f(ulI.uZRange, zrInk[0], zrInk[1]);
@@ -9094,36 +9160,33 @@ function drawInk(cv, prm) {
     const inkFloorVal = 1 - (1 - (spI.depthFloor === undefined ? 1 : spI.depthFloor)) * 0.35;
     if (inkFloorVal < 1) {
         const srI = shadeRange();
-        gl.uniform2f(ulI.uShadeRange, srI[0] + dzprogInk, srI[1] + dzprogInk);
+        setU2f(progInk, 62, ulI.uShadeRange, srI[0] + dzprogInk, srI[1] + dzprogInk);
     } else {
-        gl.uniform2f(ulI.uShadeRange, 0, 1);
+        setU2f(progInk, 62, ulI.uShadeRange, 0, 1);
     }
-    gl.uniform1f(ulI.uScale, drawScale());
+    setU1f(progInk, 60, ulI.uScale, drawScale());
     uploadClip(progInk);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, visTex);
-    gl.uniform1i(ulI.uVis, 0);
-    gl.uniform1f(ulI.uVisW, visTex ? visW : 0);
-    gl.uniform1f(ulI.uVisN,
-        (resMap && resMap.nBase) ? resMap.nBase : 1);
-    gl.uniform1f(ulI.uPersp, isPersp() ? 1 : 0);
-    gl.uniform1f(ulI.uFL, focalLength());
-    gl.uniform1f(ulI.uShowRibbon, showRibbon ? 1 : 0);
-    gl.uniform1f(ulI.uShowSticks, showSticks ? 1 : 0);
-    gl.uniform1f(ulI.uWidth, spI.inkWidth * pixelRatio);
-    gl.uniform1f(ulI.uBias, spI.inkBias);
-    gl.uniform1f(ulI.uInkTint, spI.outlineTint || 0);
-    gl.uniform1f(ulI.uHandoff, spI.handoff);
-    gl.uniform1f(ulI.uBiasMax,
-        spI.biasMax);
-    gl.uniform1f(ulI.uInkBase, INK_BASE);
-    gl.uniform1f(ulI.uInkFloor,
-        1 - (1 - (spI.depthFloor === undefined ? 1 : spI.depthFloor)) * 0.35);
-    gl.uniform3f(ulI.uPaperInk, PAPER[0], PAPER[1], PAPER[2]);
+    setU1i(progInk, 25, ulI.uVis, 0);
+    setU1f(progInk, 53, ulI.uVisW, visTex ? visW : 0);
+    setU1f(progInk, 54, ulI.uVisN, (resMap && resMap.nBase) ? resMap.nBase : 1);
+    setU1f(progInk, 21, ulI.uPersp, isPersp() ? 1 : 0);
+    setU1f(progInk, 22, ulI.uFL, focalLength());
+    setU1f(progInk, 23, ulI.uShowRibbon, showRibbon ? 1 : 0);
+    setU1f(progInk, 24, ulI.uShowSticks, showSticks ? 1 : 0);
+    setU1f(progInk, 46, ulI.uWidth, spI.inkWidth * pixelRatio);
+    setU1f(progInk, 47, ulI.uBias, spI.inkBias);
+    setU1f(progInk, 48, ulI.uInkTint, spI.outlineTint || 0);
+    setU1f(progInk, 49, ulI.uHandoff, spI.handoff);
+    setU1f(progInk, 50, ulI.uBiasMax, spI.biasMax);
+    setU1f(progInk, 51, ulI.uInkBase, INK_BASE);
+    setU1f(progInk, 52, ulI.uInkFloor, inkFloorVal);
+    setU3f(progInk, 29, ulI.uPaperInk, PAPER[0], PAPER[1], PAPER[2]);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, palTex);
-    gl.uniform1i(ulI.uPal, 1);
-    gl.uniform1f(ulI.uPalW, palTex ? palW : 0);
+    setU1i(progInk, 26, ulI.uPal, 1);
+    setU1f(progInk, 55, ulI.uPalW, palTex ? palW : 0);
     gl.activeTexture(gl.TEXTURE0);
     bindPaper(progInk, cv, spI.pencil);
     const tmI = tmStart('c2-ink');
@@ -9230,11 +9293,14 @@ function ref() {
     return (window.py2dmolCartoon && window.py2dmolCartoon.SHADING) || {};
 }
 
+function _numOr(v, d) {
+    return (typeof v === 'number' && isFinite(v)) ? v : d;
+}
 function fillParamsInto(r, out) {
     const rich = r.cartoonRichardson === true;
-    const num = (v, d) => (typeof v === 'number' && isFinite(v) ? v : d);
-    const fade = Math.max(0, Math.min(1, num(Number(r.cartoonFade), 0)));
-    const outlineW = num(r.relativeOutlineWidth, 0);
+    const C = ref();
+    const fade = Math.max(0, Math.min(1, _numOr(Number(r.cartoonFade), 0)));
+    const outlineW = _numOr(r.relativeOutlineWidth, 0);
     const inkOn = outlineW > 0 && r.outlineMode !== 'none';
     const zoomW = Math.max(0.35, Math.min(1.5,
         (r.viewerState && r.viewerState.zoom) || 1));
@@ -9245,24 +9311,24 @@ function fillParamsInto(r, out) {
     out.flatCull = (typeof window !== 'undefined' && window.__flatCull === true);
     out.exact = false;
     out.cel = r.cartoonSmooth === true ? 0.0 : 1.0;
-    out.shadeAmt = num(r.cartoonShade, 1);
-    out.hiGain = num(r.cartoonHighlight, 1);
+    out.shadeAmt = _numOr(r.cartoonShade, 1);
+    out.hiGain = _numOr(r.cartoonHighlight, 1);
     out.innerShade = 0.22;
-    out.tintK0 = num(ref().RICH_TINT_K0, 0.15);
-    out.tintK1 = num(ref().RICH_TINT_K1, 0.6);
-    out.knee = rich ? num(ref().RICH_HI_KNEE, 0.25) : num(ref().HI_KNEE, 0.55);
-    out.stickKnee = num(ref().HI_KNEE, 0.55);
+    out.tintK0 = _numOr(C.RICH_TINT_K0, 0.15);
+    out.tintK1 = _numOr(C.RICH_TINT_K1, 0.6);
+    out.knee = rich ? _numOr(C.RICH_HI_KNEE, 0.25) : _numOr(C.HI_KNEE, 0.55);
+    out.stickKnee = _numOr(C.HI_KNEE, 0.55);
     out.depthFloor = 1 - fade;
     out.ortho = r.viewerState && r.viewerState.ortho !== undefined
         ? r.viewerState.ortho : 1;
     out.pencil = r.cartoonPencil !== undefined ? r.cartoonPencil : (rich ? 1 : 0);
-    out.inkWidth = Math.max(num(ref().INK_W_MIN, 0.35),
-        outlineW * zoomW * num(ref().INK_W_MUL, 0.55))
+    out.inkWidth = Math.max(_numOr(C.INK_W_MIN, 0.35),
+        outlineW * zoomW * _numOr(C.INK_W_MUL, 0.55))
         * (r._exportPxScale || 1);
-    out.handoff = num(r.cartoonHandoff, HANDOFF_TOL);
+    out.handoff = _numOr(r.cartoonHandoff, HANDOFF_TOL);
     out.inkBias = 0.002;
     out.biasMax = 0.004;
-    out.outlineTint = num(r.cartoonOutlineTint, 0);
+    out.outlineTint = _numOr(r.cartoonOutlineTint, 0);
     return out;
 }
 
@@ -10204,20 +10270,36 @@ function spanFit(displayWidth, displayHeight, half) {
 function captureAppProjection(renderer, dw, dh) {
     if (!appPos || !appPos.length) return null;
     const R = currentRot();
-    return {
-        appPos,
-        rot: [
-            [R[0][0], R[0][1], R[0][2]],
-            [R[1][0], R[1][1], R[1][2]],
-            [R[2][0], R[2][1], R[2][2]],
-        ],
-        viewShift: [viewShift[0], viewShift[1], viewShift[2]],
-        persp: isPersp(),
-        fl: focalLength(),
-        sc: drawScale() / pixelRatio,
-        dw,
-        dh,
-    };
+    let buf = renderer._appPickBuf;
+    if (!buf) {
+        buf = {
+            appPos,
+            rot: [[0, 0, 0], [0, 0, 0], [0, 0, 0]],
+            viewShift: [0, 0, 0],
+            persp: false,
+            fl: 0,
+            sc: 1,
+            dw: 0,
+            dh: 0,
+        };
+        renderer._appPickBuf = buf;
+    }
+    buf.appPos = appPos;
+    const br = buf.rot;
+    const b0 = br[0], b1 = br[1], b2 = br[2];
+    const r0 = R[0], r1 = R[1], r2 = R[2];
+    b0[0] = r0[0]; b0[1] = r0[1]; b0[2] = r0[2];
+    b1[0] = r1[0]; b1[1] = r1[1]; b1[2] = r1[2];
+    b2[0] = r2[0]; b2[1] = r2[1]; b2[2] = r2[2];
+    buf.viewShift[0] = viewShift[0];
+    buf.viewShift[1] = viewShift[1];
+    buf.viewShift[2] = viewShift[2];
+    buf.persp = isPersp();
+    buf.fl = focalLength();
+    buf.sc = drawScale() / pixelRatio;
+    buf.dw = dw;
+    buf.dh = dh;
+    return buf;
 }
 
 function projectPositions(renderer, dw, dh, snap, onlySet) {
@@ -13766,7 +13848,7 @@ function clearGL() {
     liveGLHandles.clear();
     bufVaoMap.clear();
     clearGpuFences();
-    gl = null; paperTex = null; spareMesh = null; meshCacheClear();
+    gl = null; paperTex = null; boundPaperTex = null; spareMesh = null; meshCacheClear();
     prog = null; prog3 = null; progStations = null; progInk = null; progTube = null; progAO = null; progBlur = null; progCopy = null;
     stationLinkError = null; stationProgAttempted = false; occExtChecked = false; occOk = false;
     spareTube = null; tubeCacheClear(); tubeLive = null; tubeSig = null; tubeOwner = null; tubeCount = 0;
