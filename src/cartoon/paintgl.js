@@ -2733,6 +2733,20 @@ function setAppState(sig, renderer, resized) {
     if (sig && renderer) renderer._lastGpuSig = sig;
 }
 
+const liveGLHandles = new Set();
+function trackGL(h) { if (h) liveGLHandles.add(h); return h; }
+function dropGLBuf(b) {
+    if (!b) return;
+    liveGLHandles.delete(b);
+    if (gl) gl.deleteBuffer(b);
+}
+function dropGLTex(t) {
+    if (!t) return;
+    liveGLHandles.delete(t);
+    if (gl) gl.deleteTexture(t);
+}
+function isLiveGL(h) { return !!(gl && h && liveGLHandles.has(h)); }
+
 function isCachedHandle(field, handle) {
     if (!handle) return false;
     for (const entry of meshCache.values()) {
@@ -2744,10 +2758,10 @@ function isCachedHandle(field, handle) {
 function freeMeshGL(m) {
     if (!m) return;
     if (gl) {
-        if (m.glFillBuf && m.glFillBuf !== buf3) gl.deleteBuffer(m.glFillBuf);
-        if (m.glEdgeBuf && m.glEdgeBuf !== bufInk) gl.deleteBuffer(m.glEdgeBuf);
-        if (m.glPalTex && m.glPalTex !== palTex) gl.deleteTexture(m.glPalTex);
-        if (m.glVisTex && m.glVisTex !== visTex) gl.deleteTexture(m.glVisTex);
+        if (m.glFillBuf && m.glFillBuf !== buf3 && !isCachedHandle('glFillBuf', m.glFillBuf)) dropGLBuf(m.glFillBuf);
+        if (m.glEdgeBuf && m.glEdgeBuf !== bufInk && !isCachedHandle('glEdgeBuf', m.glEdgeBuf)) dropGLBuf(m.glEdgeBuf);
+        if (m.glPalTex && m.glPalTex !== palTex && !isCachedHandle('glPalTex', m.glPalTex)) dropGLTex(m.glPalTex);
+        if (m.glVisTex && m.glVisTex !== visTex && !isCachedHandle('glVisTex', m.glVisTex)) dropGLTex(m.glVisTex);
     }
     m.glFillBuf = null;
     m.glEdgeBuf = null;
@@ -2764,10 +2778,10 @@ function freeMeshGL(m) {
 
 function releaseUnsharedLiveGL(keepFill, keepEdge, keepPal, keepVis) {
     if (!gl) return;
-    if (buf3 && buf3 !== keepFill && !isCachedHandle('glFillBuf', buf3)) gl.deleteBuffer(buf3);
-    if (bufInk && bufInk !== keepEdge && !isCachedHandle('glEdgeBuf', bufInk)) gl.deleteBuffer(bufInk);
-    if (palTex && palTex !== keepPal && !isCachedHandle('glPalTex', palTex)) gl.deleteTexture(palTex);
-    if (visTex && visTex !== keepVis && !isCachedHandle('glVisTex', visTex)) gl.deleteTexture(visTex);
+    if (buf3 && buf3 !== keepFill && !isCachedHandle('glFillBuf', buf3)) dropGLBuf(buf3);
+    if (bufInk && bufInk !== keepEdge && !isCachedHandle('glEdgeBuf', bufInk)) dropGLBuf(bufInk);
+    if (palTex && palTex !== keepPal && !isCachedHandle('glPalTex', palTex)) dropGLTex(palTex);
+    if (visTex && visTex !== keepVis && !isCachedHandle('glVisTex', visTex)) dropGLTex(visTex);
 }
 
 function clearCacheEntries() {
@@ -3334,6 +3348,7 @@ function initGL(cv) {
     // No page to report to from a shipping module: the caller gets false and
     // decides what to say about it.
     if (!gl) return false;
+    liveGLHandles.clear();
     shadowUniforms(gl);
     // 🔴 COMPILE EVERYTHING, THEN ASK. `getShaderParameter(COMPILE_STATUS)`
     // and `getProgramParameter(LINK_STATUS)` are the two calls that make a
@@ -3383,7 +3398,7 @@ function initGL(cv) {
     attach(prog3, gl.VERTEX_SHADER, VS3D);
     attach(prog3, gl.FRAGMENT_SHADER, FS);
     gl.linkProgram(prog3); later('prog3', prog3);
-    buf3 = gl.createBuffer();
+    buf3 = trackGL(gl.createBuffer());
     // THE STATION PROGRAM, WHICH IS ALLOWED TO FAIL. It is the same shader fed
     // a different way (see VS3D_STATIONS) and nothing draws with it yet, so a
     // driver that will not compile it must not take the whole painter down with
@@ -3450,7 +3465,7 @@ function initGL(cv) {
     attach(progInk, gl.VERTEX_SHADER, VSINK);
     attach(progInk, gl.FRAGMENT_SHADER, FSINK);
     gl.linkProgram(progInk); later('progInk', progInk);
-    bufInk = gl.createBuffer();
+    bufInk = trackGL(gl.createBuffer());
     // SIX VERTICES FROM FOUR CORNERS.
     //
     // Every instanced quad here is two triangles over four corners, and each
@@ -3857,7 +3872,7 @@ function initVisTexStorage() {
 // Copy-on-write when mutating a live visibility texture still referenced by meshCache.
 function detachCachedVisTex(preserveContents) {
     if (!gl || !visTex || !isCachedHandle('glVisTex', visTex)) return;
-    visTex = gl.createTexture();
+    visTex = trackGL(gl.createTexture());
     if (visW > 0 && visH > 0) {
         visData = (preserveContents && visData)
             ? new Uint8Array(visData)
@@ -3879,7 +3894,7 @@ function ensureVisTexture(n) {
     visData = makeDefaultVisData(w * h, 255);
     visStamp = '';
     visStateStamp = '';
-    if (!visTex || shared) visTex = gl.createTexture();
+    if (!visTex || shared) visTex = trackGL(gl.createTexture());
     initVisTexStorage();
 }
 // THE EDIT. Show, hide, or GHOST one residue's geometry without touching the
@@ -4043,10 +4058,10 @@ function setPalette(cols) {
     }
     // Copy-on-write: never overwrite a palette texture still referenced by a cached mesh.
     if (palTex && isCachedHandle('glPalTex', palTex)) {
-        palTex = gl.createTexture();
+        palTex = trackGL(gl.createTexture());
         palW = 0; palH = 0;
     }
-    gl.bindTexture(gl.TEXTURE_2D, palTex || (palTex = gl.createTexture()));
+    gl.bindTexture(gl.TEXTURE_2D, palTex || (palTex = trackGL(gl.createTexture())));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -6566,7 +6581,7 @@ function installParts(parts, scale) {
         cen.set(p.centroids, co); co += p.centroids.length;
     }
     // Allocate fresh GL handles whenever the previous live buffers are retained in meshCache.
-    if (!buf3 || isCachedHandle('glFillBuf', buf3)) buf3 = gl.createBuffer();
+    if (!buf3 || isCachedHandle('glFillBuf', buf3)) buf3 = trackGL(gl.createBuffer());
     if (!nEdge && isCachedHandle('glEdgeBuf', bufInk)) bufInk = null;
     if (palTex && isCachedHandle('glPalTex', palTex)) {
         palTex = null; palW = 0; palH = 0; appPalSig = '';
@@ -6638,7 +6653,7 @@ function installParts(parts, scale) {
             }
             faceBase += p.count;
         }
-        if (!bufInk || isCachedHandle('glEdgeBuf', bufInk)) bufInk = gl.createBuffer();
+        if (!bufInk || isCachedHandle('glEdgeBuf', bufInk)) bufInk = trackGL(gl.createBuffer());
         gl.bindBuffer(gl.ARRAY_BUFFER, bufInk);
         gl.bufferData(gl.ARRAY_BUFFER, ed, gl.STATIC_DRAW);
     }
@@ -6666,8 +6681,8 @@ function installParts(parts, scale) {
     const hold = keepArrays && meshBytes <= MESH_KEEP_MAX_BYTES;
     lastFillBytes = hold ? fill.byteLength : 0;
     lastEdgeBytes = hold ? (ed ? ed.byteLength : 0) : 0;
-    const glFillReady = !!(gl && buf3 && gl.isBuffer(buf3));
-    const glEdgeReady = !ed || !!(gl && bufInk && gl.isBuffer(bufInk));
+    const glFillReady = isLiveGL(buf3);
+    const glEdgeReady = !ed || isLiveGL(bufInk);
     lastFill = (hold && !glFillReady) ? fill : null;
     lastEdges = (hold && (!glEdgeReady || edSrc)) ? ed : null;
     edgeCount = edges;
@@ -9768,11 +9783,11 @@ function captureMesh(sig) {
 }
 
 function restoreMeshGL(m, hasEdges) {
-    const reuseFill = !!(m.glFillBuf && gl.isBuffer(m.glFillBuf));
-    const reuseEdge = !hasEdges || !!(m.glEdgeBuf && gl.isBuffer(m.glEdgeBuf));
+    const reuseFill = isLiveGL(m.glFillBuf);
+    const reuseEdge = !hasEdges || isLiveGL(m.glEdgeBuf);
     if (reuseFill && reuseEdge) {
-        const keepPal = (m.glPalTex && gl.isTexture(m.glPalTex)) ? m.glPalTex : null;
-        const keepVis = !!(m.glVisTex && gl.isTexture(m.glVisTex) && m.glVisData
+        const keepPal = isLiveGL(m.glPalTex) ? m.glPalTex : null;
+        const keepVis = !!(isLiveGL(m.glVisTex) && m.glVisData
             && m.glVisW > 0 && m.glVisH > 0);
         const visHandle = keepVis ? m.glVisTex : null;
         releaseUnsharedLiveGL(m.glFillBuf, hasEdges ? m.glEdgeBuf : null, keepPal, visHandle);
@@ -9791,8 +9806,8 @@ function restoreMeshGL(m, hasEdges) {
         return true;
     }
     if (!m.fill || (hasEdges && !m.edges)) return false;
-    if (!buf3 || isCachedHandle('glFillBuf', buf3)) buf3 = gl.createBuffer();
-    if (hasEdges && (!bufInk || isCachedHandle('glEdgeBuf', bufInk))) bufInk = gl.createBuffer();
+    if (!buf3 || isCachedHandle('glFillBuf', buf3)) buf3 = trackGL(gl.createBuffer());
+    if (hasEdges && (!bufInk || isCachedHandle('glEdgeBuf', bufInk))) bufInk = trackGL(gl.createBuffer());
     if (palTex && isCachedHandle('glPalTex', palTex)) palTex = null;
     palW = 0; palH = 0; appPalSig = '';
     if (visTex && isCachedHandle('glVisTex', visTex)) visTex = null;
@@ -12751,6 +12766,7 @@ function getResident() { return resident; }
 function clearResident() { resident = null; }
 function hasGL() { return !!gl; }
 function clearGL() {
+    liveGLHandles.clear();
     gl = null; spareMesh = null; meshCache.clear();
     lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false; visStamp = ''; visStateStamp = '';
     ownerHandoffTimes = []; directSuppressUntil = 0; lastRenderOwner = null; directRadius = '';
