@@ -24,16 +24,32 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
     let rafId = 0;
     let rafTicks = 0;
     let flushedViewers = 0;
+    let tickRectSeq = 1;
+    let tickMeasuring = false;
+
+    function readTickRect(v) {
+        const cv = v && v.canvas;
+        if (!cv) return null;
+        if (tickMeasuring && cv._tickSeq === tickRectSeq) return cv._tickRect;
+        if (!cv.isConnected) {
+            if (tickMeasuring) { cv._tickSeq = tickRectSeq; cv._tickRect = null; }
+            return null;
+        }
+        const r = (typeof cv.getBoundingClientRect === 'function') ? cv.getBoundingClientRect() : null;
+        if (tickMeasuring) { cv._tickSeq = tickRectSeq; cv._tickRect = r; }
+        return r;
+    }
 
     function isVisibleForTick(v) {
         const cv = v && v.canvas;
         if (!cv) return true;
-        if (!cv.isConnected || (cv.getClientRects && cv.getClientRects().length === 0)) return false;
-        if (typeof window !== 'undefined' && typeof cv.getBoundingClientRect === 'function') {
-            const r = cv.getBoundingClientRect();
+        if (!cv.isConnected) return false;
+        const r = readTickRect(v);
+        if (!r || r.width <= 0 || r.height <= 0) return false;
+        if (typeof window !== 'undefined') {
             const vw = window.innerWidth || 0;
             const vh = window.innerHeight || 0;
-            if (vw > 0 && vh > 0 && (r.width <= 0 || r.height <= 0 || r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw)) {
+            if (vw > 0 && vh > 0 && (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw)) {
                 return false;
             }
         }
@@ -62,15 +78,21 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
     function flush(ts) {
         rafId = 0;
         rafTicks++;
-        for (const cb of beforeHooks) { try { cb(ts); } catch (_) {} }
-        for (const v of Array.from(viewers)) {
-            if (!v || v._disposed) { viewers.delete(v); continue; }
-            if (v._pendingSoon || needsTick(v)) {
-                flushedViewers++;
-                v.animate(ts);
+        tickRectSeq++;
+        tickMeasuring = true;
+        try {
+            for (const cb of beforeHooks) { try { cb(ts); } catch (_) {} }
+            for (const v of Array.from(viewers)) {
+                if (!v || v._disposed) { viewers.delete(v); continue; }
+                if (v._pendingSoon || needsTick(v)) {
+                    flushedViewers++;
+                    v.animate(ts);
+                }
             }
+            for (const cb of afterHooks) { try { cb(ts); } catch (_) {} }
+        } finally {
+            tickMeasuring = false;
         }
-        for (const cb of afterHooks) { try { cb(ts); } catch (_) {} }
         for (const v of viewers) {
             if (needsTick(v)) { schedule(); break; }
         }
@@ -118,6 +140,11 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
             for (const v of viewers) if (needsTick(v)) active++;
             return { running: !!rafId, rafTicks, flushedViewers, registered: viewers.size, active };
         },
+        peekTickRect(v) {
+            if (!tickMeasuring || !v || !v.canvas) return null;
+            return v.canvas._tickSeq === tickRectSeq ? v.canvas._tickRect : null;
+        },
+        readTickRect,
     };
 })());
 
@@ -14646,7 +14673,8 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             }
             if (needsRender || this._renderOwed) {
                 const cv = this.canvas;
-                const unseen = !!cv && (!cv.isConnected || cv.getClientRects().length === 0);
+                const tr = (cv && py2dmolScheduler.peekTickRect) ? py2dmolScheduler.peekTickRect(this) : null;
+                const unseen = !!cv && (!cv.isConnected || (tr ? (tr.width <= 0 || tr.height <= 0) : cv.getClientRects().length === 0));
                 if (unseen) {
                     this._renderOwed = true;
                     if (!this._unseenRO && cv && typeof ResizeObserver === 'function') {

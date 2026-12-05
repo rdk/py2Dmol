@@ -2733,24 +2733,74 @@ function setAppState(sig, renderer, resized) {
     if (sig && renderer) renderer._lastGpuSig = sig;
 }
 
+const cachedHandleRefs = new Map();
+let meshCacheBytes = 0;
+function trackHandle(h, delta) {
+    if (!h) return;
+    const n = (cachedHandleRefs.get(h) || 0) + delta;
+    if (n <= 0) cachedHandleRefs.delete(h);
+    else cachedHandleRefs.set(h, n);
+}
+function trackMeshEntry(e, delta) {
+    if (!e) return;
+    trackHandle(e.glFillBuf, delta);
+    trackHandle(e.glEdgeBuf, delta);
+    trackHandle(e.glPalTex, delta);
+    trackHandle(e.glVisTex, delta);
+}
+function meshCachePut(k, e) {
+    const prev = meshCache.get(k);
+    if (prev) {
+        meshCacheBytes -= prev.bytes || 0;
+        trackMeshEntry(prev, -1);
+        meshCache.delete(k);
+        if (prev !== e) freeMeshGL(prev);
+    }
+    if (e) {
+        meshCache.set(k, e);
+        meshCacheBytes += e.bytes || 0;
+        trackMeshEntry(e, 1);
+    }
+}
+function meshCacheRemove(k) {
+    const e = meshCache.get(k);
+    if (!e) return null;
+    meshCache.delete(k);
+    meshCacheBytes -= e.bytes || 0;
+    trackMeshEntry(e, -1);
+    return e;
+}
+function tubeCachePut(k, e) {
+    const prev = tubeCache.get(k);
+    if (prev) {
+        trackHandle(prev.glVisTex, -1);
+        tubeCache.delete(k);
+    }
+    if (e) {
+        tubeCache.set(k, e);
+        trackHandle(e.glVisTex, 1);
+    }
+    return prev;
+}
+function tubeCacheRemove(k) {
+    const e = tubeCache.get(k);
+    if (!e) return null;
+    tubeCache.delete(k);
+    trackHandle(e.glVisTex, -1);
+    return e;
+}
+
 function isCachedHandle(field, handle) {
-    if (!handle) return false;
-    for (const entry of meshCache.values()) {
-        if (entry && entry[field] === handle) return true;
-    }
-    for (const entry of tubeCache.values()) {
-        if (entry && entry[field] === handle) return true;
-    }
-    return false;
+    return !!handle && cachedHandleRefs.has(handle);
 }
 
 function freeMeshGL(m) {
     if (!m) return;
     if (gl) {
-        if (m.glFillBuf && m.glFillBuf !== buf3) gl.deleteBuffer(m.glFillBuf);
-        if (m.glEdgeBuf && m.glEdgeBuf !== bufInk) gl.deleteBuffer(m.glEdgeBuf);
-        if (m.glPalTex && m.glPalTex !== palTex) gl.deleteTexture(m.glPalTex);
-        if (m.glVisTex && m.glVisTex !== visTex) gl.deleteTexture(m.glVisTex);
+        if (m.glFillBuf && m.glFillBuf !== buf3 && !cachedHandleRefs.has(m.glFillBuf)) gl.deleteBuffer(m.glFillBuf);
+        if (m.glEdgeBuf && m.glEdgeBuf !== bufInk && !cachedHandleRefs.has(m.glEdgeBuf)) gl.deleteBuffer(m.glEdgeBuf);
+        if (m.glPalTex && m.glPalTex !== palTex && !cachedHandleRefs.has(m.glPalTex)) gl.deleteTexture(m.glPalTex);
+        if (m.glVisTex && m.glVisTex !== visTex && !cachedHandleRefs.has(m.glVisTex)) gl.deleteTexture(m.glVisTex);
     }
     m.glFillBuf = null;
     m.glEdgeBuf = null;
@@ -2774,10 +2824,16 @@ function releaseUnsharedLiveGL(keepFill, keepEdge, keepPal, keepVis) {
 }
 
 function clearCacheEntries() {
-    for (const entry of meshCache.values()) freeMeshGL(entry);
-    if (spareMesh && !meshCache.has(spareMesh.sig)) freeMeshGL(spareMesh);
-    spareMesh = null;
+    const entries = Array.from(meshCache.values());
     meshCache.clear();
+    meshCacheBytes = 0;
+    cachedHandleRefs.clear();
+    for (const e of tubeCache.values()) {
+        if (e && e.glVisTex) trackHandle(e.glVisTex, 1);
+    }
+    for (const entry of entries) freeMeshGL(entry);
+    if (spareMesh && entries.indexOf(spareMesh) < 0) freeMeshGL(spareMesh);
+    spareMesh = null;
     if (typeof window !== 'undefined' && window.__spareMesh) window.__spareMesh = null;
 }
 
@@ -3357,6 +3413,7 @@ function ensurePlainProg() {
 
 function ensureStationProg() {
     if (!gl || progStations || stationLinkError) return progStations;
+    installUniformShadow(gl);
     const p = linkOne(VS3D_STATIONS, FS);
     if (typeof window !== 'undefined' && window.__strictShaderChecks) {
         if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
@@ -3429,7 +3486,7 @@ function initGL(cv) {
     stationLinkError = null;
     visTex = null; visW = 0; visH = 0; visData = null; visStamp = ''; visStateStamp = '';
     palTex = null; palW = 0; palH = 0;
-    spareMesh = null; meshCache.clear(); lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false;
+    spareMesh = null; meshCache.clear(); meshCacheBytes = 0; cachedHandleRefs.clear(); lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false;
     edgeCount = 0;
     residentHasContacts = false;
     residentPluginKey = '';
@@ -6788,14 +6845,21 @@ function buildHullCentroids(cen) {
 // Cached on the rotation so a redraw that has not turned pays nothing.
 let srCache = null;
 let srKey = '';
+let srResObj = null;
+let srA = NaN;
+let srB = NaN;
+let srD = NaN;
+const srOut = [0, 0];
 function shadeRange() {
-    if (!resident || !resident.centroids) return [resident ? resident.zMin : -1,
-        resident ? resident.zMax : 1];
+    if (!resident || !resident.centroids) {
+        srOut[0] = resident ? resident.zMin : -1;
+        srOut[1] = resident ? resident.zMax : 1;
+        return srOut;
+    }
     const R = viewRot;
-    const k = R[2][0] + ',' + R[2][1] + ',' + R[2][2] + ',' + resident.count;
-    if (srCache && srKey === k) return srCache;
-    const c = resident.hullCentroids || resident.centroids;
     const a = R[2][0]; const b = R[2][1]; const d = R[2][2];
+    if (srResObj === resident && srA === a && srB === b && srD === d) return srOut;
+    const c = resident.hullCentroids || resident.centroids;
     let lo = Infinity; let hi = -Infinity;
     for (let i = 0; i < c.length; i += 3) {
         const z = a * c[i] + b * c[i + 1] + d * c[i + 2];
@@ -6803,9 +6867,10 @@ function shadeRange() {
         if (z > hi) hi = z;
     }
     if (!(hi > lo)) { lo = resident.zMin; hi = resident.zMax; }
-    srCache = [lo, hi];
-    srKey = k;
-    return srCache;
+    srOut[0] = lo; srOut[1] = hi;
+    srResObj = resident; srA = a; srB = b; srD = d;
+    srCache = srOut;
+    return srOut;
 }
 
 // THE OCCLUSION ITSELF: a depth field in, a shadow/tint pair out, and a resolve
@@ -8571,6 +8636,7 @@ const UNIFORM_SETTERS = ['uniform1f', 'uniform2f', 'uniform3f', 'uniform4f',
     'uniformMatrix2fv', 'uniformMatrix3fv', 'uniformMatrix4fv',
     'uniformMatrix2x3fv', 'uniformMatrix2x4fv', 'uniformMatrix3x2fv',
     'uniformMatrix3x4fv', 'uniformMatrix4x2fv', 'uniformMatrix4x3fv'];
+const _rotMat3 = new Float32Array(9);
 function shadowUniforms(g) {
     if (g.__py2dmolShadow) return;
     g.__py2dmolShadow = true;
@@ -8584,13 +8650,20 @@ function shadowUniforms(g) {
     const origDeleteTex = g.deleteTexture.bind(g);
     const origIsTex = g.isTexture.bind(g);
     g.createBuffer = () => { const b = origCreateBuf(); if (b) b._glCtxId = g.__py2dmolCtxId; return b; };
-    g.deleteBuffer = (b) => { if (b) b._glCtxId = 0; return origDeleteBuf(b); };
+    g.deleteBuffer = (b) => {
+        if (b) {
+            if (b._glCtxId === g.__py2dmolCtxId) {
+                if (b._vao3) { g.deleteVertexArray(b._vao3); b._vao3 = null; }
+                if (b._vaoInk) { g.deleteVertexArray(b._vaoInk); b._vaoInk = null; }
+            }
+            b._glCtxId = 0;
+        }
+        return origDeleteBuf(b);
+    };
     g.isBuffer = (b) => (b && b._glCtxId !== undefined) ? (b._glCtxId === g.__py2dmolCtxId) : origIsBuf(b);
     g.createTexture = () => { const t = origCreateTex(); if (t) t._glCtxId = g.__py2dmolCtxId; return t; };
     g.deleteTexture = (t) => { if (t) t._glCtxId = 0; return origDeleteTex(t); };
     g.isTexture = (t) => (t && t._glCtxId !== undefined) ? (t._glCtxId === g.__py2dmolCtxId) : origIsTex(t);
-    // a location is a fresh object per lookup and does not say whose it is
-    const owner = new WeakMap();
     const locCache = new WeakMap();
     const attribCache = new WeakMap();
     const getLoc = g.getUniformLocation.bind(g);
@@ -8608,7 +8681,10 @@ function shadowUniforms(g) {
         if (loc === undefined) {
             loc = getLoc(p, name);
             pm.set(name, loc);
-            if (loc) owner.set(loc, [p, String(name).replace(/\[0\]$/, '')]);
+            if (loc) {
+                loc._py2dmolProg = p;
+                loc._py2dmolName = String(name).replace(/\[0\]$/, '');
+            }
         }
         return loc;
     };
@@ -8622,19 +8698,20 @@ function shadowUniforms(g) {
         }
         return loc;
     };
+}
+function installUniformShadow(g) {
+    if (!g || g.__py2dmolUniformShadowInstalled) return;
+    shadowUniforms(g);
+    g.__py2dmolUniformShadowInstalled = true;
     for (const k of UNIFORM_SETTERS) {
         const f = g[k];
         if (typeof f !== 'function') continue;
         g[k] = function (loc, ...args) {
             f.apply(g, arguments);
-            const o = loc && owner.get(loc);
-            if (!o) return;
-            let m = uniformShadow.get(o[0]);
-            if (!m) uniformShadow.set(o[0], m = new Map());
-            // The array itself, not a copy: every array-valued write in this
-            // file builds a fresh one. A caller that reused a scratch array
-            // would have it read back later with whatever it then held.
-            m.set(o[1], [f, args]);
+            if (!loc || !loc._py2dmolProg) return;
+            let m = uniformShadow.get(loc._py2dmolProg);
+            if (!m) uniformShadow.set(loc._py2dmolProg, m = new Map());
+            m.set(loc._py2dmolName, [f, args]);
         };
     }
 }
@@ -8739,18 +8816,19 @@ function drawResident(cv, prm, prmAO) {
         gl.clearDepth(1.0);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     }
-    gl.bindBuffer(gl.ARRAY_BUFFER, useStations ? residentStations.buf : buf3);
-    const stride = (useStations ? STATION_ROW : 48) * 4;
-    const bound = [];
-    const bind = (name, size, off) => {
-        const l = gl.getAttribLocation(P, name);
-        if (l < 0) return;
-        gl.enableVertexAttribArray(l);
-        gl.vertexAttribPointer(l, size, gl.FLOAT, false, stride, off);
-        gl.vertexAttribDivisor(l, 1);      // one set of values per FACE
-        bound.push(l);
-    };
+    let bound = null;
     if (useStations) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, residentStations.buf);
+        const stride = STATION_ROW * 4;
+        bound = [];
+        const bind = (name, size, off) => {
+            const l = gl.getAttribLocation(P, name);
+            if (l < 0) return;
+            gl.enableVertexAttribArray(l);
+            gl.vertexAttribPointer(l, size, gl.FLOAT, false, stride, off);
+            gl.vertexAttribDivisor(l, 1);      // one set of values per FACE
+            bound.push(l);
+        };
         // THE ROW IS TOPOLOGY AND COLOUR ONLY - 18 floats where the other is
         // 48, and none of them moves when the structure does.
         bind('aStation', 1, 0); bind('aSurf', 1, 4); bind('aPiece', 1, 8);
@@ -8767,17 +8845,37 @@ function drawResident(cv, prm, prmAO) {
         gl.uniform1i(gl.getUniformLocation(P, 'uPieces'), 5);
         gl.uniform1f(gl.getUniformLocation(P, 'uPieceW'), residentStations.pieceW);
         gl.activeTexture(gl.TEXTURE0);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, quadIdx);
     } else {
-        bind('aC0', 3, 0); bind('aC1', 3, 12); bind('aC2', 3, 24); bind('aC3', 3, 36);
-        bind('aNA', 3, 48); bind('aNB', 3, 60); bind('aTA', 3, 72); bind('aTB', 3, 84);
-        bind('aFlatN', 3, 96); bind('aFlatShade', 3, 108);
-        bind('aDots', 3, 120); bind('aBase', 3, 132);
-        bind('aFlags0', 4, 144); bind('aFlags1', 4, 160); bind('aFlags2', 4, 176);
+        if (!buf3._vao3 || buf3._vao3Prog !== P || buf3._vao3Ctx !== gl.__py2dmolCtxId) {
+            const vao = gl.createVertexArray();
+            gl.bindVertexArray(vao);
+            gl.bindBuffer(gl.ARRAY_BUFFER, buf3);
+            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, quadIdx);
+            const stride = 48 * 4;
+            const bindV = (name, size, off) => {
+                const l = gl.getAttribLocation(P, name);
+                if (l < 0) return;
+                gl.enableVertexAttribArray(l);
+                gl.vertexAttribPointer(l, size, gl.FLOAT, false, stride, off);
+                gl.vertexAttribDivisor(l, 1);
+            };
+            bindV('aC0', 3, 0); bindV('aC1', 3, 12); bindV('aC2', 3, 24); bindV('aC3', 3, 36);
+            bindV('aNA', 3, 48); bindV('aNB', 3, 60); bindV('aTA', 3, 72); bindV('aTB', 3, 84);
+            bindV('aFlatN', 3, 96); bindV('aFlatShade', 3, 108);
+            bindV('aDots', 3, 120); bindV('aBase', 3, 132);
+            bindV('aFlags0', 4, 144); bindV('aFlags1', 4, 160); bindV('aFlags2', 4, 176);
+            gl.bindVertexArray(null);
+            buf3._vao3 = vao; buf3._vao3Prog = P; buf3._vao3Ctx = gl.__py2dmolCtxId;
+        }
+        gl.bindVertexArray(buf3._vao3);
     }
     const R = currentRot();
+    _rotMat3[0] = R[0][0]; _rotMat3[1] = R[1][0]; _rotMat3[2] = R[2][0];
+    _rotMat3[3] = R[0][1]; _rotMat3[4] = R[1][1]; _rotMat3[5] = R[2][1];
+    _rotMat3[6] = R[0][2]; _rotMat3[7] = R[1][2]; _rotMat3[8] = R[2][2];
     gl.uniformMatrix3fv(gl.getUniformLocation(P, 'uRot'), false,
-        new Float32Array([R[0][0], R[1][0], R[2][0],
-            R[0][1], R[1][1], R[2][1], R[0][2], R[1][2], R[2][2]]));
+        useStations ? new Float32Array(_rotMat3) : _rotMat3);
     gl.uniform2f(gl.getUniformLocation(P, 'uSize'), activeW, activeH);
     gl.uniform2f(gl.getUniformLocation(P, 'uViewportOrg'), activeVX, activeVY);
     const dzprog3 = shiftZ();
@@ -8951,7 +9049,11 @@ function drawResident(cv, prm, prmAO) {
     }
     // divisors live on the attribute, not the program: leaving them at 1 makes
     // the next non-instanced draw read one vertex and stretch it over the mesh
-    for (const l of bound) gl.vertexAttribDivisor(l, 0);
+    if (bound) {
+        for (const l of bound) gl.vertexAttribDivisor(l, 0);
+    } else {
+        gl.bindVertexArray(null);
+    }
     if (sp.ink || residentHasContacts) drawInk(cv, sp);
     gl.useProgram(prog);
 }
@@ -8968,25 +9070,31 @@ function drawInk(cv, prm) {
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LESS);
     gl.depthMask(false);            // ink must not occlude ink
-    gl.bindBuffer(gl.ARRAY_BUFFER, bufInk);
-    // ED_FLOATS, not 19 again: this was the second place that knew the edge
-    // row's width, and a row that grows has to grow in both or the attributes
-    // read from the wrong offsets with nothing to say so.
-    const stride = ED_FLOATS * 4;
-    const binds = [['aP0', 3, 0], ['aP1', 3, 12], ['aN0', 3, 24],
-        ['aN1', 3, 36], ['aAlways', 1, 48], ['aEdgeStick', 1, 52], ['aEdgePal', 1, 56],
-        ['aEdgeCol', 3, 60], ['aEdgeW', 1, 72], ['aEdgeRes', 1, 76]];
-    for (const [nm, sz, off] of binds) {
-        const l = gl.getAttribLocation(progInk, nm);
-        if (l < 0) continue;
-        gl.enableVertexAttribArray(l);
-        gl.vertexAttribPointer(l, sz, gl.FLOAT, false, stride, off);
-        gl.vertexAttribDivisor(l, 1);          // one set of values per EDGE
+    if (!bufInk._vaoInk || bufInk._vaoInkProg !== progInk || bufInk._vaoInkCtx !== gl.__py2dmolCtxId) {
+        const vao = gl.createVertexArray();
+        gl.bindVertexArray(vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, bufInk);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, quadIdx);
+        const stride = ED_FLOATS * 4;
+        const binds = [['aP0', 3, 0], ['aP1', 3, 12], ['aN0', 3, 24],
+            ['aN1', 3, 36], ['aAlways', 1, 48], ['aEdgeStick', 1, 52], ['aEdgePal', 1, 56],
+            ['aEdgeCol', 3, 60], ['aEdgeW', 1, 72], ['aEdgeRes', 1, 76]];
+        for (const [nm, sz, off] of binds) {
+            const l = gl.getAttribLocation(progInk, nm);
+            if (l < 0) continue;
+            gl.enableVertexAttribArray(l);
+            gl.vertexAttribPointer(l, sz, gl.FLOAT, false, stride, off);
+            gl.vertexAttribDivisor(l, 1);          // one set of values per EDGE
+        }
+        gl.bindVertexArray(null);
+        bufInk._vaoInk = vao; bufInk._vaoInkProg = progInk; bufInk._vaoInkCtx = gl.__py2dmolCtxId;
     }
+    gl.bindVertexArray(bufInk._vaoInk);
     const R = currentRot();
-    gl.uniformMatrix3fv(gl.getUniformLocation(progInk, 'uRot'), false,
-        new Float32Array([R[0][0], R[1][0], R[2][0],
-            R[0][1], R[1][1], R[2][1], R[0][2], R[1][2], R[2][2]]));
+    _rotMat3[0] = R[0][0]; _rotMat3[1] = R[1][0]; _rotMat3[2] = R[2][0];
+    _rotMat3[3] = R[0][1]; _rotMat3[4] = R[1][1]; _rotMat3[5] = R[2][1];
+    _rotMat3[6] = R[0][2]; _rotMat3[7] = R[1][2]; _rotMat3[8] = R[2][2];
+    gl.uniformMatrix3fv(gl.getUniformLocation(progInk, 'uRot'), false, _rotMat3);
     gl.uniform2f(gl.getUniformLocation(progInk, 'uSize'), activeW, activeH);
     gl.uniform2f(gl.getUniformLocation(progInk, 'uViewportOrg'), activeVX, activeVY);
     const dzprogInk = shiftZ();
@@ -9083,22 +9191,11 @@ function drawInk(cv, prm) {
     // the same paper - and takes it from the same tile
     bindPaper(progInk, cv, spI.pencil);
     const tmI = tmStart('c2-ink');
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, quadIdx);
-    // ...and the probe's clamp reaches the INK too, or a bisect that finds
-    // "the difference is there with zero instances drawn" is looking at an
-    // outline it never switched off. See tests/outline_sync.py --bisect.
     gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0,
         capInstances(edgeCount));
     tmEnd(tmI);
     tmCollect();
-    // PUT THE DIVISORS BACK. They live on the attribute, not on the program, so
-    // leaving them at 1 makes the next non-instanced draw read one vertex and
-    // stretch it over the whole mesh - which shows up as the fills vanishing on
-    // the frame AFTER the outline is switched off, not the frame it happens on.
-    for (const [nm] of binds) {
-        const l = gl.getAttribLocation(progInk, nm);
-        if (l >= 0) gl.vertexAttribDivisor(l, 0);
-    }
+    gl.bindVertexArray(null);
     gl.depthMask(true);
 }
 /* ============================================================== THE APP ENTRY
@@ -9876,7 +9973,7 @@ function captureMesh(sig) {
         glVisData: visData,
         glVisStamp: visStamp,
         glVisStateStamp: visStateStamp,
-        srCache,
+        srCache: srCache ? [srCache[0], srCache[1]] : null,
         srKey,
         bytes: lastFillBytes + lastEdgeBytes,
     };
@@ -9957,6 +10054,7 @@ function activateMesh(m) {
     lastEdgeBytes = m.edgeBytes || (m.edges ? m.edges.byteLength : 0);
     srCache = m.srCache || null;
     srKey = m.srKey || '';
+    srResObj = null;
     return true;
 }
 
@@ -9975,15 +10073,12 @@ function evictMeshCache(protectedSig) {
         clearCacheEntries();
         return;
     }
-    let totalBytes = 0;
-    for (const entry of meshCache.values()) {
-        if (entry) totalBytes += entry.bytes || 0;
-    }
-    if (meshCache.size <= meshCacheMaxEntries && totalBytes <= meshCacheMaxBytes) return;
+    if (meshCache.size <= meshCacheMaxEntries && meshCacheBytes <= meshCacheMaxBytes) return;
+    let totalBytes = meshCacheBytes;
     let liveOwners = null;
     const dropEntry = (k, e) => {
         totalBytes -= (e && e.bytes) || 0;
-        meshCache.delete(k);
+        meshCacheRemove(k);
         if (spareMesh === e) spareMesh = null;
         freeMeshGL(e);
     };
@@ -10020,13 +10115,8 @@ function keepMesh(sig, protectedSig) {
         spareMesh = null;
         return;
     }
-    if (meshCache.has(sig)) {
-        const prev = meshCache.get(sig);
-        if (prev !== m) freeMeshGL(prev);
-        meshCache.delete(sig);
-    }
     spareMesh = m;
-    meshCache.set(sig, m);
+    meshCachePut(sig, m);
     evictMeshCache(protectedSig);
     if (typeof window !== 'undefined') {
         window.__spareMesh = spareMesh
@@ -10040,39 +10130,10 @@ function restoreMesh(sig) {
         m = meshCache.get(sig);
     }
     if (!m) return false;
-    // 🔴 A MESH CACHED BEFORE THE TABLE EXISTED IS NOT A RESTORE - IT IS THE
-    // TABLE THROWN AWAY. activateStations(null) clears the live one and puts
-    // nothing back, so returning to a value whose mesh was cached while the
-    // station path was off leaves the next change with no table at all, and
-    // that change rebuilds. A slider's OWN DEFAULT is always such a value: the
-    // page built its mesh at load, long before anything asked for a table, so
-    // sliding back to where the handle started threw the table away and the
-    // next move paid a full rebuild.
-    //
-    // Reported as "why would sheet flat cause a rebuild?" - and it is not
-    // Flat. Measured on 1TIM by dragging one slider over its range three
-    // times: every pass rebuilt once, always on the first step, and the gate
-    // named `noStations` with the topology unmoved. Descending from the
-    // handle's resting value rebuilt nothing at all, which is the tell - the
-    // rebuild follows the VALUE the mesh was cached at, not the direction or
-    // the size of the step.
-    //
-    // Refusing the restore costs one rebuild, which is what was being paid
-    // anyway, and it is the last one: the build that follows installs a table
-    // and the mesh kept under that signature carries it, so the second visit
-    // to the same value is free. Only when there IS a live table to lose -
-    // with none, a restore takes nothing away and the ordinary decline
-    // handles it.
     if (stationDraw && residentStations && !m.residentStations) return false;
     // Remove `sig` before `keepMesh(appSig, sig)` so the newly active resident
     // mesh does not occupy a cache slot during cyclic K+1 viewer switching.
-    if (meshCache.has(sig)) meshCache.delete(sig);
-    // 🔴 AND IT DOES NOT CARRY THE STATION TABLE. The slot holds a mesh -
-    // fills, edges, centroids, the residue map - and on the station path the
-    // ribbon's GEOMETRY is not in any of those: it is in the station textures,
-    // which describe whatever frame was drawn last. So a restore is only half
-    // the picture, and the caller must not let it claim the signature until
-    // the other half has been written. See the note at the call site.
+    if (meshCache.has(sig)) meshCacheRemove(sig);
     keepMesh(appSig, sig);         // the exchange
     const ok = activateMesh(m);
     spareMesh = ok ? m : null;
@@ -10083,7 +10144,7 @@ function releaseOwner(renderer) {
     if (!renderer) return;
     for (const [k, e] of [...meshCache.entries()]) {
         if (e && e.owner === renderer) {
-            meshCache.delete(k);
+            meshCacheRemove(k);
             if (spareMesh === e) spareMesh = null;
             freeMeshGL(e);
         }
@@ -11744,7 +11805,7 @@ function evictTubeCache(protectedSig) {
         if (tubeCache.size <= maxN && totalBytes <= meshCacheMaxBytes) break;
         if (k === protectedSig || k === tubeSig || (tubeLive && e === tubeLive)) continue;
         totalBytes -= (e && e.bytes) || 0;
-        tubeCache.delete(k);
+        tubeCacheRemove(k);
         if (spareTube === e) spareTube = null;
         if (gl && e) {
             if (e.glBuf && e.glBuf !== bufTube) gl.deleteBuffer(e.glBuf);
@@ -11794,9 +11855,8 @@ function keepTube(sig) {
             if (old !== spareTube && gl && old && old.glBuf && old.glBuf !== spareTube.glBuf && old.glBuf !== bufTube) {
                 gl.deleteBuffer(old.glBuf);
             }
-            tubeCache.delete(sig);
         }
-        tubeCache.set(sig, spareTube);
+        tubeCachePut(sig, spareTube);
         evictTubeCache(sig);
     }
     if (typeof window !== 'undefined') {
@@ -11809,8 +11869,8 @@ function restoreTube(sig) {
     let m = (spareTube && spareTube.sig === sig) ? spareTube : null;
     if (!m && sig && tubeCache.has(sig)) {
         m = tubeCache.get(sig);
-        tubeCache.delete(sig);
-        tubeCache.set(sig, m);
+        tubeCacheRemove(sig);
+        tubeCachePut(sig, m);
     }
     if (!m) return false;
     if (tubeSig && tubeSig !== sig) keepTube(tubeSig);
@@ -12999,7 +13059,11 @@ function prepareRenderTarget(renderer, ctx, w, h, compose) {
         installOverlayHooks();
         overlayMode = true;
         const cv = renderer.canvas;
-        const cr = cv.getBoundingClientRect();
+        const pos = cv.style.position;
+        const S = (typeof window !== 'undefined') ? window.py2dmolScheduler : null;
+        const cr = (pos === 'relative' || pos === 'absolute' || pos === 'fixed')
+            && S && S.peekTickRect ? (S.peekTickRect(renderer) || cv.getBoundingClientRect())
+            : cv.getBoundingClientRect();
         if (cr.width > 0 && cr.height > 0) {
             const vw0 = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 800);
             const vh0 = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 600);
@@ -13385,7 +13449,7 @@ function clearResident() { resident = null; }
 function hasGL() { return !!gl; }
 function clearGL() {
     if (gl) gl.__py2dmolCtxId = 0;
-    gl = null; spareMesh = null; meshCache.clear();
+    gl = null; spareMesh = null; meshCache.clear(); meshCacheBytes = 0; cachedHandleRefs.clear();
     tubeLive = null; spareTube = null; tubeCache.clear(); tubeSig = null; bufTube = null;
     lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false; visStamp = ''; visStateStamp = '';
     ownerHandoffTimes = []; directSuppressUntil = 0; lastRenderOwner = null; directRadius = '';
