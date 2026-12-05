@@ -6009,8 +6009,14 @@ function makeResident(faces, scale, prm, lines) {
     // quad is emitted in projected space and unprojected, so it has to be.
     // Group 1 is refreshed by refreshSticksFrom, which is where it wanted to be
     // all along.
-    const groups = [[], [], []];
-    for (const f of faces) groups[faceGroup(f)].push(f);
+    const g0 = []; const g1 = []; const g2 = [];
+    for (let fi = 0; fi < faces.length; fi++) {
+        const f = faces[fi];
+        if (f.disc) g1.push(f);
+        else if (f.stick) (f.sc ? g2 : g1).push(f);
+        else g0.push(f);
+    }
+    const groups = [g0, g1, g2];
     // 🔴 WHETHER THE SIDE CHAINS ARE STATIONED IS NEEDED BEFORE THE LOOP, NOT
     // AFTER IT. It used to be read where the parts are concatenated, which is
     // past the point where each part is BUILT - and the build has to know,

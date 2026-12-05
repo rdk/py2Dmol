@@ -1322,9 +1322,12 @@ fn tubeColorFrag(inp: TubeVSOut, skirt: bool) -> TubeFragOut {
       cap = need;
       recreated = true;
       if (mapInit) {
-        new Uint8Array(buf.getMappedRange(0, data.byteLength)).set(
-          new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-        );
+        const dst = buf.getMappedRange(0, data.byteLength);
+        if (data instanceof Float32Array) {
+          new Float32Array(dst).set(data);
+        } else {
+          new Uint8Array(dst).set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+        }
         buf.unmap();
         return { buf, cap, recreated };
       }
