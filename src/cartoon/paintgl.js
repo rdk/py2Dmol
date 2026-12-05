@@ -8073,10 +8073,28 @@ function installParts(parts, scale) {
             if (p.edges && p.edges.length > 0) nEdge += p.edges.length;
         }
     }
+    // Allocate fresh GL handles whenever the previous live buffers are retained in meshCache.
+    activeCacheEntry = null;
+    if (!buf3 || isCachedHandle('glFillBuf', buf3)) buf3 = trackGL(gl.createBuffer());
+    if (!nEdge && isCachedHandle('glEdgeBuf', bufInk)) bufInk = null;
+    if (palTex && isCachedHandle('glPalTex', palTex)) {
+        palTex = null; palW = 0; palH = 0; appPalSig = '';
+    }
+    if (visTex && isCachedHandle('glVisTex', visTex)) {
+        visTex = null; visW = 0; visH = 0; visData = null; visStamp = ''; visStateStamp = '';
+    }
     const singleFill = (fillParts === 1);
     const singleCen = (cenParts === 1 && !stationDraw);
-    const fill = singleFill ? onlyFillPart.fill : new Uint32Array(nFill);
+    const glFillReady = isLiveGL(buf3);
+    const useSubFill = !singleFill && glFillReady && nFill > 65536
+        && typeof gl.bufferSubData === 'function'
+        && !stationDraw && !window.__gpuDiag && !window.__meshDigest;
+    const fill = (singleFill || useSubFill) ? (singleFill ? onlyFillPart.fill : null) : new Uint32Array(nFill);
     const cen = singleCen ? onlyCenPart.centroids : new Float32Array(nCen);
+    if (useSubFill) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf3);
+        gl.bufferData(gl.ARRAY_BUFFER, nFill * 4, gl.STATIC_DRAW);
+    }
     let fo = 0; let co = 0;
     residentPartSpans = [];
     let eSpan = 0; let fBase = 0;
@@ -8087,15 +8105,21 @@ function installParts(parts, scale) {
         if (sp) {
             for (let si = 0; si < sp.length; si += 1) {
                 const q = sp[si];
-                if (!singleFill && q.fill.length) fill.set(q.fill, fo);
-                fo += q.fill.length;
+                if (q.fill.length) {
+                    if (useSubFill) gl.bufferSubData(gl.ARRAY_BUFFER, fo * 4, q.fill);
+                    else if (!singleFill) fill.set(q.fill, fo);
+                    fo += q.fill.length;
+                }
                 if (!singleCen && q.centroids.length) cen.set(q.centroids, co);
                 co += q.centroids.length;
                 eSpan += q.edges ? q.edges.length : 0;
             }
         } else {
-            if (!singleFill && p.fill.length) fill.set(p.fill, fo);
-            fo += p.fill.length;
+            if (p.fill.length) {
+                if (useSubFill) gl.bufferSubData(gl.ARRAY_BUFFER, fo * 4, p.fill);
+                else if (!singleFill) fill.set(p.fill, fo);
+                fo += p.fill.length;
+            }
             if (!singleCen && p.centroids.length) cen.set(p.centroids, co);
             co += p.centroids.length;
             eSpan += p.edges ? p.edges.length : 0;
@@ -8108,18 +8132,10 @@ function installParts(parts, scale) {
         });
         fBase += p.count;
     }
-    // Allocate fresh GL handles whenever the previous live buffers are retained in meshCache.
-    activeCacheEntry = null;
-    if (!buf3 || isCachedHandle('glFillBuf', buf3)) buf3 = trackGL(gl.createBuffer());
-    if (!nEdge && isCachedHandle('glEdgeBuf', bufInk)) bufInk = null;
-    if (palTex && isCachedHandle('glPalTex', palTex)) {
-        palTex = null; palW = 0; palH = 0; appPalSig = '';
+    if (!useSubFill) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, buf3);
+        gl.bufferData(gl.ARRAY_BUFFER, fill, gl.STATIC_DRAW);
     }
-    if (visTex && isCachedHandle('glVisTex', visTex)) {
-        visTex = null; visW = 0; visH = 0; visData = null; visStamp = ''; visStateStamp = '';
-    }
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf3);
-    gl.bufferData(gl.ARRAY_BUFFER, fill, gl.STATIC_DRAW);
     // THE INSTANCE ROWS, FOR A CONSUMER THAT WANTS TO CHECK THEM. Behind the
     // same flag as __faces, because it is the whole mesh - 1.3 MB on a
     // mid-sized protein - and pinning that for the life of the page is what
@@ -8220,11 +8236,11 @@ function installParts(parts, scale) {
     // not leave one of them pinned for a restore that can never happen.
     // Release duplicate CPU float arrays once uploaded into resident GL VBOs;
     // keep `ed` only when `edSrc` is present for station-table edge updates.
-    const meshBytes = fill.byteLength + (ed ? ed.byteLength : 0);
+    const fillByteLen = nFill * 4;
+    const meshBytes = fillByteLen + (ed ? ed.byteLength : 0);
     const hold = keepArrays && meshBytes <= MESH_KEEP_MAX_BYTES;
-    const glFillReady = isLiveGL(buf3);
     const glEdgeReady = !ed || isLiveGL(bufInk);
-    lastFillBytes = (hold || glFillReady) ? fill.byteLength : 0;
+    lastFillBytes = (hold || glFillReady) ? fillByteLen : 0;
     lastEdgeBytes = (hold || (ed && glEdgeReady)) ? (ed ? ed.byteLength : 0) : 0;
     lastFill = (hold && !glFillReady) ? fill : null;
     lastEdges = (hold && (!glEdgeReady || edSrc)) ? ed : null;

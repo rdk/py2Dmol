@@ -1606,7 +1606,12 @@ function installMolParts(Cls) {
     return from;
 }
 
+let _cachedRendererCls = null;
+let _cachedRendererParts = null;
+
 function initializePy2DmolViewer(containerElement, viewerId) {
+    const _molParts = (typeof window !== 'undefined' && window.py2dmolMolParts) || null;
+    if (!_cachedRendererCls || _cachedRendererParts !== _molParts || (_molParts && !_molParts._sealed)) {
 
 
     // ============================================================================
@@ -14937,6 +14942,10 @@ function initializePy2DmolViewer(containerElement, viewerId) {
 
     // ...and the methods that live in sibling files, onto the class just made
     installMolParts(Pseudo3DRenderer);
+    _cachedRendererCls = Pseudo3DRenderer;
+    _cachedRendererParts = _molParts;
+    }
+    const RendererCls = _cachedRendererCls;
 
     // ...and the container wired to it: the canvas, the controls, the data
     // the page arrived with, and the public API. See parts/ui.js.
@@ -14954,9 +14963,9 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 + ' loaded - use one of the embed bundles.');
             return;
         }
-        wireEmbedUI(containerElement, viewerId, Pseudo3DRenderer);
+        wireEmbedUI(containerElement, viewerId, RendererCls);
         return;
     }
-    wireViewerUI(containerElement, viewerId, Pseudo3DRenderer);
+    wireViewerUI(containerElement, viewerId, RendererCls);
 
 } // <-- End of initializePy2DmolViewer
