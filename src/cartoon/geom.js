@@ -2607,6 +2607,17 @@ function buildSheetFrames(coords, n, sec, positionTypes, ladders, opts) {
 }
 
 function buildSheetFramesOpen(coords, n, sec, positionTypes, ladders, opts) {
+    let hasStrand = false;
+    for (let i = 0; i < n; i++) {
+        if (sec[i] === 'E' && (!positionTypes || positionTypes[i] === 'P')) { hasStrand = true; break; }
+    }
+    if (!hasStrand) {
+        return {
+            local: new Float64Array(n * 3),
+            flatLocal: new Float64Array(n * 3),
+            onSheet: new Uint8Array(n),
+        };
+    }
     const flatCycles = (opts && opts.cycles !== undefined) ? opts.cycles : SHEET_FLAT_CYCLES;
     const relaxSweeps = (opts && opts.relax !== undefined) ? opts.relax : SHEET_FRAME_RELAX;
     const alongW = (opts && opts.along !== undefined) ? opts.along : SHEET_ALONG_W;
@@ -2652,29 +2663,32 @@ function buildSheetFramesOpen(coords, n, sec, positionTypes, ladders, opts) {
         i = j;
     }
 
+    if (!stretches.length) {
+        return {
+            local: new Float64Array(n * 3),
+            flatLocal: new Float64Array(n * 3),
+            onSheet: new Uint8Array(n),
+        };
+    }
+
     const tanOf = (pv, i, lo, hi) => {
         const a = pv[Math.max(lo, i - 1)], b = pv[Math.min(hi, i + 1)];
         const x = b[0] - a[0], y = b[1] - a[1], z = b[2] - a[2];
-        const l = len3(x, y, z);
+        const l = Math.sqrt(x * x + y * y + z * z);
         return l > 1e-9 ? [x / l, y / l, z / l] : null;
     };
-    // The renderer lays the strip on the ORIGINAL trace, so the frame it is
-    // handed has to be built against that tangent. pv - PyMOL's smoothed
-    // copy - is for the flattening cycles only: taking the side vector
-    // against the smoothed tangent instead threw away most of what the
-    // surface fit had just bought (partner faces 5 deg -> 21).
     const orthoNorm = (v, t) => {
         if (!v || !t) return v;
         const d = v[0] * t[0] + v[1] * t[1] + v[2] * t[2];
         const x = v[0] - t[0] * d, y = v[1] - t[1] * d, z = v[2] - t[2] * d;
-        const l = len3(x, y, z);
+        const l = Math.sqrt(x * x + y * y + z * z);
         return l > 1e-9 ? [x / l, y / l, z / l] : v;
     };
 
     // --- 2. flatten sheets: positions and normals together ---
     const pv = new Array(n);
-    for (let i = 0; i < n; i++) { const p = at(i); pv[i] = [p.x, p.y, p.z]; }
     for (const [lo, hi] of stretches) {
+        for (let i = lo; i <= hi; i++) { const p = coords[i]; pv[i] = [p.x, p.y, p.z]; }
         for (let c = 0; c < flatCycles; c++) {
             const tmpP = [], tmpN = [];
             for (let i = lo + 1; i <= hi - 1; i++) {
@@ -7753,24 +7767,24 @@ function _drEvalStationsGpu(
             nx = fw0 * s1[0] + fw1 * s2[0];
             ny = fw0 * s1[1] + fw1 * s2[1];
             nz = fw0 * s1[2] + fw1 * s2[2];
-            tm = len3(tx, ty, tz) || 1;
+            tm = Math.sqrt(tx * tx + ty * ty + tz * tz) || 1;
             const td = (nx * tx + ny * ty + nz * tz) / (tm * tm);
             nx -= tx * td; ny -= ty * td; nz -= tz * td;
-            const nl = len3(nx, ny, nz) || 1;
+            const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
             nx /= nl; ny /= nl; nz /= nl;
         } else {
             const h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + u, h01 = -2 * t3 + 3 * t2, h11 = t3 - t2;
             nx = h00 * s1[0] + h10 * nTanA[0] + h01 * s2[0] + h11 * nTanB[0];
             ny = h00 * s1[1] + h10 * nTanA[1] + h01 * s2[1] + h11 * nTanB[1];
             nz = h00 * s1[2] + h10 * nTanA[2] + h01 * s2[2] + h11 * nTanB[2];
-            const m0 = len3(nx, ny, nz) || 1;
+            const m0 = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
             nx /= m0; ny /= m0; nz /= m0;
-            tm = len3(tx, ty, tz) || 1;
+            tm = Math.sqrt(tx * tx + ty * ty + tz * tz) || 1;
         }
         let bx = ty * nz - tz * ny;
         let by = tz * nx - tx * nz;
         let bz = tx * ny - ty * nx;
-        const bm = len3(bx, by, bz) || 1;
+        const bm = Math.sqrt(bx * bx + by * by + bz * bz) || 1;
         const ubx = bx / bm, uby = by / bm, ubz = bz / bm;
         let hwU = hw, htU = ht;
         if (profiled) {
@@ -7799,7 +7813,7 @@ function _drEvalStationsGpu(
         let vx = 0, vy = 0, vz = 1;
         if (persp) {
             vx = -q0[0]; vy = -q0[1]; vz = fl - q0[2];
-            const vm = len3(vx, vy, vz) || 1;
+            const vm = Math.sqrt(vx * vx + vy * vy + vz * vz) || 1;
             vx /= vm; vy /= vm; vz /= vm;
         }
         const k = stWriteIdx++;
@@ -7809,13 +7823,15 @@ function _drEvalStationsGpu(
         _grStRot[rb + 6] = c2x; _grStRot[rb + 7] = c2y; _grStRot[rb + 8] = c2z;
         _grStRot[rb + 9] = c3x; _grStRot[rb + 10] = c3y; _grStRot[rb + 11] = c3z;
         const fb = k * 9;
+        const invTm = 1 / tm;
+        const utx = tx * invTm, uty = ty * invTm, utz = tz * invTm;
         _grStFr[fb] = ubx; _grStFr[fb + 1] = uby; _grStFr[fb + 2] = ubz;
         _grStFr[fb + 3] = nx; _grStFr[fb + 4] = ny; _grStFr[fb + 5] = nz;
-        _grStFr[fb + 6] = tx / tm; _grStFr[fb + 7] = ty / tm; _grStFr[fb + 8] = tz / tm;
+        _grStFr[fb + 6] = utx; _grStFr[fb + 7] = uty; _grStFr[fb + 8] = utz;
         const db = k * 6;
         _grStDots[db] = nx * vx + ny * vy + nz * vz;
         _grStDots[db + 1] = ubx * vx + uby * vy + ubz * vz;
-        _grStDots[db + 2] = (tx * vx + ty * vy + tz * vz) / tm;
+        _grStDots[db + 2] = utx * vx + uty * vy + utz * vz;
         _grStDots[db + 3] = ubx * kvx + uby * kvy + ubz * kvz;
         _grStDots[db + 4] = ubx * LIGHT[0] + uby * LIGHT[1] + ubz * LIGHT[2];
         _grStDots[db + 5] = nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2];

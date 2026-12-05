@@ -1503,7 +1503,7 @@ function _stepCIFParserDirect(st, wantBio, modelResMap) {
         };
         residue.atoms.push(atom);
         if (!residue.caAtom && atomNameVal === 'CA') residue.caAtom = atom;
-        if (!residue.c4Atom && (atomNameVal === "C4'" || atomNameVal === 'C4*')) residue.c4Atom = atom;
+        else if (!residue.c4Atom && (atomNameVal === "C4'" || atomNameVal === 'C4*')) residue.c4Atom = atom;
         atomCount++;
     }
     if (allowedChains && atomCount === 0 && preFilterAtoms > 0) return -1;
