@@ -10638,6 +10638,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
         _snapshotCleanFrame(ctx) {
             this._previewLive = false;
             if (this._exportPxScale) return;
+            if (this.autoRotate) return;
             const c = this.canvas;
             if (!c || !c.width || !c.height) return;
             if (!ctx || ctx.canvas !== c) return;              // an export target
@@ -10680,6 +10681,15 @@ function initializePy2DmolViewer(containerElement, viewerId) {
         /** Blit the clean frame back and put the overlays on it. */
         _repaintOverlays() {
             const ctx = this.ctx || (this.canvas && this.canvas.getContext('2d'));
+            if (ctx && this.gpuDrewLastFrame && !this._exportPxScale) {
+                ctx.save();
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+                ctx.restore();
+                if (this.canvas) this.canvas._gpuOverlayClean = true;
+                this._paintOverlays(ctx, this._exportPxScale || 1);
+                return;
+            }
             if (!ctx || !this._previewLive || !this._previewCanvas) {
                 this.render('overlay repaint');
                 return;
@@ -10736,8 +10746,12 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 band = new Set(hov);
                 if (sel) for (const i of sel) band.add(i);
             }
-            this._paintSelectionHalo(ctx, pxScale, band);
-            if (!this._exportPxScale) this._paintHoverReadout(ctx, pxScale);
+            const hasHalo = !!(band && band.size);
+            const hasTip = !this._exportPxScale && !!(this.hoverInfo && this.hoverInfo.text);
+            if (!hasHalo && !hasTip) return;
+            if (ctx && ctx.canvas) ctx.canvas._gpuOverlayClean = false;
+            if (hasHalo) this._paintSelectionHalo(ctx, pxScale, band);
+            if (hasTip) this._paintHoverReadout(ctx, pxScale);
         }
 
         /** The hovered positions, from either field, or null. */
@@ -13765,32 +13779,36 @@ function initializePy2DmolViewer(containerElement, viewerId) {
          *   would otherwise each carry a band and fade one of them.
          */
         _drawFrame(ctx, displayWidth, displayHeight, overlays = true) {
-            // Clear the full canvas in device pixels, independent of current transform
-            ctx.save();
-            ctx.setTransform(1, 0, 0, 1, 0, 0);
-            // 🔴 THE CONTEXT'S OWN CANVAS, NOT THE VIEWER'S. An export renders
-            // into a DIFFERENT canvas - a 300 dpi PNG is 3.1x the on-screen
-            // one - and an SVG context has no canvas at all, so this read the
-            // screen's size in both. Transparent, it only ever cleared a
-            // buffer that was already clear; asked for paper, the fill covered
-            // the top-left third of the image and the rest came out cut out.
             const cw = (ctx.canvas && ctx.canvas.width) || displayWidth;
             const ch = (ctx.canvas && ctx.canvas.height) || displayHeight;
-            if (this.isTransparent) {
-                ctx.clearRect(0, 0, cw, ch);
-            } else {
-                ctx.fillStyle = this.backgroundColor || '#ffffff';
-                ctx.fillRect(0, 0, cw, ch);
-            }
-            ctx.restore();
+            const clear2D = () => {
+                ctx.save();
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                if (this.isTransparent) {
+                    ctx.clearRect(0, 0, cw, ch);
+                } else {
+                    ctx.fillStyle = this.backgroundColor || '#ffffff';
+                    ctx.fillRect(0, 0, cw, ch);
+                }
+                ctx.restore();
+                if (ctx.canvas) ctx.canvas._gpuOverlayClean = false;
+            };
+            let need2DClear = !!(ctx && ctx.canvas && ctx === this.ctx
+                && ctx.canvas._gpuOverlayClean && this.gpuDrewLastFrame
+                && overlays && !this._exportPxScale && !this.isTransparent
+                && this.useGPU === true && !this.drawMode);
+            const ensure2DClear = () => { if (need2DClear) { need2DClear = false; clear2D(); } };
+            if (!need2DClear) clear2D();
 
             // Check segment length
             if (this.coords.length === 0 || this.segmentIndices.length === 0 || !this.currentObjectName) {
+                ensure2DClear();
                 return;
             }
 
             const object = this.objectsData[this.currentObjectName];
             if (!object) {
+                ensure2DClear();
                 console.warn("Render called but object data is missing.");
                 return;
             }
@@ -13824,7 +13842,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             const drawStyle = (groups.size === 1)
                 ? groups.keys().next().value : this.style;
             const deferRot = this._gpuWillTake(ctx, drawStyle);
-            if (deferRot) this._rotPending = true; else this._rotateCoords(object, c);
+            if (deferRot) this._rotPending = true; else { ensure2DClear(); this._rotateCoords(object, c); }
             const rotated = this.rotatedCoords;
 
             // Segment generation is now just data lookup
@@ -13913,6 +13931,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 // GPU was available in one and not the other.
                 this.gpuDrewLastFrame = !!gpuOk;
                 if (!gpuOk) {
+                    ensure2DClear();
                     // it declined: the 2D renderer below is built on rotatedCoords
                     this._ensureRotated();
                     // ...and tell us where the ribbon ran, if anything is
@@ -13961,6 +13980,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             // read to know which renderer they just measured.
             this.gpuDrewLastFrame = deferRot ? tubeGPUTook : false;
             if (deferRot && !tubeGPUTook) {
+                ensure2DClear();
                 // declined - the 2D pass below reads what was skipped above
                 this._ensureRotated();
             } else if (deferRot) {
@@ -13968,6 +13988,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 if (overlays) this._paintOverlays(ctx, this._exportPxScale || 1, true);
                 return;
             }
+            ensure2DClear();
 
             // Get visibility mask early to build visible segment list
             const visiblePositions = this.visiblePositions;

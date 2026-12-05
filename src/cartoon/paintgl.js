@@ -10295,6 +10295,7 @@ function bufferFits(w, h) {
 let isSoftwareGL = false;
 let progSw = null;
 const swCache = new Map();
+const _swRotBuf = new Float32Array(9);
 
 const VS_SW_RIBBON = `#version 300 es
 precision highp float;
@@ -10536,9 +10537,10 @@ function renderAppSw(renderer, ctx, displayWidth, displayHeight, colors, prm, ta
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     const p = ensureSwProg();
     gl.useProgram(p);
-    gl.uniformMatrix3fv(gl.getUniformLocation(p, 'uRot'), false, new Float32Array([
-        R[0][0], R[1][0], R[2][0], R[0][1], R[1][1], R[2][1], R[0][2], R[1][2], R[2][2],
-    ]));
+    _swRotBuf[0] = R[0][0]; _swRotBuf[1] = R[1][0]; _swRotBuf[2] = R[2][0];
+    _swRotBuf[3] = R[0][1]; _swRotBuf[4] = R[1][1]; _swRotBuf[5] = R[2][1];
+    _swRotBuf[6] = R[0][2]; _swRotBuf[7] = R[1][2]; _swRotBuf[8] = R[2][2];
+    gl.uniformMatrix3fv(gl.getUniformLocation(p, 'uRot'), false, _swRotBuf);
     gl.uniform2f(gl.getUniformLocation(p, 'uSize'), activeW, activeH);
     gl.uniform2f(gl.getUniformLocation(p, 'uZRange'), zMin, zMax);
     gl.uniform3f(gl.getUniformLocation(p, 'uShift'), sh[0], sh[1], sh[2]);
@@ -12681,8 +12683,9 @@ function releaseDirectGroup() {
         directGroup.hostEl.style.isolation = directGroup.__groupIsolation;
         delete directGroup.__groupIsolation;
     }
-    for (const v of directGroup.viewers) {
+    if (directGroup.viewers) for (const v of directGroup.viewers) {
         if (v && v.canvas && v.__groupPaper !== undefined) {
+            v.canvas._gpuOverlayClean = false;
             v.canvas.style.background = v.__groupPaper;
             delete v.__groupPaper;
         }
@@ -12943,6 +12946,7 @@ function releaseOverlay() {
             const r = v && v.renderer;
             const cv = r && r.canvas;
             if (cv && r.__overlayPaper !== undefined) {
+                cv._gpuOverlayClean = false;
                 cv.style.background = r.__overlayPaper;
                 cv.style.position = r.__overlayPos || '';
                 cv.style.zIndex = r.__overlayZ || '';
@@ -13076,10 +13080,13 @@ function presentDirectGroup(renderer, ctx) {
     syncDirectGroupCss();
     directGroupShown = true;
     directGroupDrew.add(renderer);
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-    ctx.restore();
+    if (cv._gpuOverlayClean !== true) {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+        ctx.restore();
+        cv._gpuOverlayClean = true;
+    }
 }
 
 function presentOverlay(renderer, ctx) {
@@ -13095,10 +13102,13 @@ function presentOverlay(renderer, ctx) {
     if (cv.style.zIndex !== '3') cv.style.zIndex = '3';
     if (cv.style.background !== 'transparent') cv.style.background = 'transparent';
     overlayDrawn.add(renderer);
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-    ctx.restore();
+    if (cv._gpuOverlayClean !== true) {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+        ctx.restore();
+        cv._gpuOverlayClean = true;
+    }
 }
 
 function finishRenderTarget(renderer, ctx, compose, info) {
@@ -13128,6 +13138,7 @@ function releaseDirect() {
     detachDirectObservers();
     if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
     if (directOwner && directOwner.canvas && directOwner.__directPaper !== undefined) {
+        directOwner.canvas._gpuOverlayClean = false;
         directOwner.canvas.style.background = directOwner.__directPaper;
         delete directOwner.__directPaper;
         const parent = directOwner.canvas.parentNode;
@@ -13193,10 +13204,13 @@ function presentApp(renderer, ctx) {
     attachDirectObservers(cv);
     if (appCv.parentNode !== cv.parentNode || cv.nextSibling !== appCv) cv.parentNode.insertBefore(appCv, cv.nextSibling);
     // the paper the 2D pass painted comes off, and the overlays go on over the layer
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-    ctx.restore();
+    if (cv._gpuOverlayClean !== true) {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+        ctx.restore();
+        cv._gpuOverlayClean = true;
+    }
     directDrew = true;
 }
 // WHERE THE LAYER GOES: over the canvas's CONTENT box (inside its border, which
@@ -13279,6 +13293,7 @@ function keepOwnerFrame(renderer) {
     if (!directShown || !appCv || !directOwner || directOwner === renderer) return;
     const ctx = directOwner.ctx;
     if (ctx && ctx.drawImage) {
+        if (ctx.canvas) ctx.canvas._gpuOverlayClean = false;
         ctx.save();
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
@@ -13332,6 +13347,7 @@ function blitApp(ctx, sx, sy, sw, sh) {
     const cw = Math.min(dw, Math.max(0, appCv.width - ox));
     const ch = Math.min(dh, Math.max(0, appCv.height - oy));
     if (cw > 0 && ch > 0) ctx.drawImage(appCv, ox, oy, cw, ch, 0, 0, dw, dh);
+    if (ctx.canvas) ctx.canvas._gpuOverlayClean = false;
     if (prev) ctx.setTransform(prev.a, prev.b, prev.c, prev.d, prev.e, prev.f);
     return true;
 }
