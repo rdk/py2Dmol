@@ -4383,7 +4383,7 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
         const x = inv00 * v[0] + inv01 * v[1] + inv02 * v[2];
         const y = inv10 * v[0] + inv11 * v[1] + inv12 * v[2];
         const z = inv20 * v[0] + inv21 * v[1] + inv22 * v[2];
-        const l = Math.hypot(x, y, z) || 1;
+        const l = Math.sqrt(x * x + y * y + z * z) || 1;
         const k = sgn / l;
         return [x * k, y * k, z * k];
     };
@@ -4863,7 +4863,7 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
                 const nx = v1y * v2z - v1z * v2y;
                 const ny = v1z * v2x - v1x * v2z;
                 const nz = v1x * v2y - v1y * v2x;
-                const nl = Math.hypot(nx, ny, nz) || 1;
+                const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
                 on[0] = nx / nl; on[1] = ny / nl; on[2] = nz / nl;
             } else {
                 const broad4 = f.surf < 2;
@@ -6145,8 +6145,8 @@ function stationMeshOf(prims, trace, rot, centre, rich, liveCentre) {
             wmx -= S2[o + 8]; wmy -= S2[o + 9]; wmz -= S2[o + 10];
             kSum += S2[o + 11];
         }
-        const nl = Math.hypot(nmx, nmy, nmz) || 1;
-        const wl = Math.hypot(wmx, wmy, wmz) || 1;
+        const nl = Math.sqrt(nmx * nmx + nmy * nmy + nmz * nmz) || 1;
+        const wl = Math.sqrt(wmx * wmx + wmy * wmy + wmz * wmz) || 1;
         pieceRoom(po + 8);
         const PP = scratch.pieces;
         PP[po] = nmx / nl; PP[po + 1] = nmy / nl; PP[po + 2] = nmz / nl;
@@ -10383,7 +10383,10 @@ function buildSwRibbonEntry(renderer, colors, prm) {
         chainId[i] = cid;
         if (!colCnt[i] && i > 0) { rCol[i] = rCol[i - 1]; gCol[i] = gCol[i - 1]; bCol[i] = bCol[i - 1]; }
     }
-    const dist = (a, b) => Math.hypot(co[a].x - co[b].x, co[a].y - co[b].y, co[a].z - co[b].z);
+    const dist = (a, b) => {
+        const dx = co[a].x - co[b].x, dy = co[a].y - co[b].y, dz = co[a].z - co[b].z;
+        return Math.sqrt(dx * dx + dy * dy + dz * dz);
+    };
     for (let a = 0; a < n; ) {
         if (ss[a] !== 2) { a++; continue; }
         let b = a;
@@ -10413,7 +10416,7 @@ function buildSwRibbonEntry(renderer, colors, prm) {
         const i0 = (i > 0 && !brk[i - 1]) ? i - 1 : i;
         const i1 = !brk[i] ? i + 1 : i;
         let ax = sx[i1] - sx[i0], ay = sy[i1] - sy[i0], az = sz[i1] - sz[i0];
-        const al = Math.hypot(ax, ay, az) || 1;
+        const al = Math.sqrt(ax * ax + ay * ay + az * az) || 1;
         ax /= al; ay /= al; az /= al;
         let dx = pwx, dy = pwy, dz = pwz;
         if (i > 0 && !brk[i - 1] && !brk[i]) {
@@ -10421,14 +10424,14 @@ function buildSwRibbonEntry(renderer, colors, prm) {
             else {
                 const mx = (sx[i - 1] + sx[i + 1]) * 0.5 - sx[i], my = (sy[i - 1] + sy[i + 1]) * 0.5 - sy[i], mz = (sz[i - 1] + sz[i + 1]) * 0.5 - sz[i];
                 const bx = my * az - mz * ay, by = mz * ax - mx * az, bz = mx * ay - my * ax;
-                const bl = Math.hypot(bx, by, bz);
+                const bl = Math.sqrt(bx * bx + by * by + bz * bz);
                 if (bl > 1e-4) { dx = bx / bl; dy = by / bl; dz = bz / bl; }
             }
         }
         const d = dx * ax + dy * ay + dz * az;
         dx -= d * ax; dy -= d * ay; dz -= d * az;
-        let wl = Math.hypot(dx, dy, dz);
-        if (wl < 1e-4) { const cx2 = ay, cy2 = -ax; wl = Math.hypot(cx2, cy2) || 1; dx = cx2 / wl; dy = cy2 / wl; dz = 0; }
+        let wl = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (wl < 1e-4) { const cx2 = ay, cy2 = -ax; wl = Math.sqrt(cx2 * cx2 + cy2 * cy2) || 1; dx = cx2 / wl; dy = cy2 / wl; dz = 0; }
         else { dx /= wl; dy /= wl; dz /= wl; }
         if (i > 0 && !brk[i - 1] && (dx * pwx + dy * pwy + dz * pwz) < 0) { dx = -dx; dy = -dy; dz = -dz; }
         wx[i] = dx; wy[i] = dy; wz[i] = dz; pwx = dx; pwy = dy; pwz = dz;
@@ -10452,11 +10455,11 @@ function buildSwRibbonEntry(renderer, colors, prm) {
             const t = s / subdivs;
             const px2 = cm(sx[i0], sx[i], sx[i + 1], sx[i3], t), py2 = cm(sy[i0], sy[i], sy[i + 1], sy[i3], t), pz2 = cm(sz[i0], sz[i], sz[i + 1], sz[i3], t);
             let tx2 = ct(sx[i0], sx[i], sx[i + 1], sx[i3], t), ty2 = ct(sy[i0], sy[i], sy[i + 1], sy[i3], t), tz2 = ct(sz[i0], sz[i], sz[i + 1], sz[i3], t);
-            const tl = Math.hypot(tx2, ty2, tz2) || 1; tx2 /= tl; ty2 /= tl; tz2 /= tl;
+            const tl = Math.sqrt(tx2 * tx2 + ty2 * ty2 + tz2 * tz2) || 1; tx2 /= tl; ty2 /= tl; tz2 /= tl;
             let w0x = wx[i] + (wx[i + 1] - wx[i]) * t, w0y = wy[i] + (wy[i + 1] - wy[i]) * t, w0z = wz[i] + (wz[i + 1] - wz[i]) * t;
-            const wl = Math.hypot(w0x, w0y, w0z) || 1; w0x /= wl; w0y /= wl; w0z /= wl;
+            const wl = Math.sqrt(w0x * w0x + w0y * w0y + w0z * w0z) || 1; w0x /= wl; w0y /= wl; w0z /= wl;
             let nx = ty2 * w0z - tz2 * w0y, ny = tz2 * w0x - tx2 * w0z, nz = tx2 * w0y - ty2 * w0x;
-            const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+            const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1; nx /= nl; ny /= nl; nz /= nl;
             w0x = ny * tz2 - nz * ty2; w0y = nz * tx2 - nx * tz2; w0z = nx * ty2 - ny * tx2;
             stP.push([px2, py2, pz2]); stW.push([w0x, w0y, w0z]); stN.push([nx, ny, nz]);
             stHw.push(isArr ? (hwA * 1.5 + (0.06 - hwA * 1.5) * t) : (hwA + (hwB - hwA) * t));
@@ -12813,37 +12816,34 @@ function renderTubeAppWgpu(WGPU, renderer, ctx, displayWidth, displayHeight, S) 
     const ratio = dw > 0 ? w / dw : pxRatio;
     const prm = paramsFromRenderer(renderer);
     const useAO = !!(renderer.shadowEnabled !== false && !isMotionCoarse(renderer, ctx, null));
-    WGPU.queueDraw(renderer, {
-        isSpin: fh.isSpin,
-        w, h, dpr: pxRatio, ratio,
-        rot, shift: sh, scaleDev,
-        fl: focalLength(),
-        zMin: rg[0] + dz, zMax: rg[1] + dz,
-        shadeMin: rg[0] + dz, shadeMax: rg[1] + dz,
-        persp: isPersp(),
-        prm,
-        paper: fh.paper, bgRgb: fh.bgRgb, inkBase: fh.inkBase,
-        inkFloor: 0.2,
-        showRibbon: true, showSticks: true,
-        clearAlpha: renderer.isTransparent ? 0 : 1,
-        clipNear: cNear, clipFar: cFar, clipFade: cFade, clipActive: cOn,
-        growPx: ((S.outlineWidthPx || 0) > 0) ? (S.outlineWidthPx || 0) * 0.5 : 0,
-        pushZ: 0.0008,
-        skirtZ: typeof renderer.cartoonSkirtZ === 'number' ? renderer.cartoonSkirtZ : SKIRT_Z,
-        capZ: typeof renderer.cartoonCapZ === 'number' ? renderer.cartoonCapZ : CAP_Z,
-        endCaps: renderer.outlineMode !== 'partial',
-        depthCue: renderer.cartoonTubeDepthCue === true && !useAO,
-        useAO,
-        aoStrength: typeof renderer.shadowStrength === 'number' ? renderer.shadowStrength : 0.5,
-        aoIntensity: typeof renderer.shadowIntensity === 'number' ? renderer.shadowIntensity : 0.95,
-        aoRadius: 12.0,
-        aoMaxW: 16.0,
-        aoSelfBias: Math.max(0.6, (renderer.lineWidth || 3) * 0.5 * 1.1),
-        stateOn: fh.stateOn,
-        hoverTint: fh.hoverTint,
-        selectTint: fh.selectTint,
-        dimTint: fh.dimTint,
-    });
+    const tf = we.tubeFrameBuf || (we.tubeFrameBuf = {});
+    tf.isSpin = fh.isSpin;
+    tf.w = w; tf.h = h; tf.dpr = pxRatio; tf.ratio = ratio;
+    tf.rot = rot; tf.shift = sh; tf.scaleDev = scaleDev;
+    tf.fl = focalLength();
+    tf.zMin = rg[0] + dz; tf.zMax = rg[1] + dz;
+    tf.shadeMin = rg[0] + dz; tf.shadeMax = rg[1] + dz;
+    tf.persp = isPersp();
+    tf.prm = prm;
+    tf.paper = fh.paper; tf.bgRgb = fh.bgRgb; tf.inkBase = fh.inkBase;
+    tf.inkFloor = 0.2;
+    tf.showRibbon = true; tf.showSticks = true;
+    tf.clearAlpha = renderer.isTransparent ? 0 : 1;
+    tf.clipNear = cNear; tf.clipFar = cFar; tf.clipFade = cFade; tf.clipActive = cOn;
+    tf.growPx = ((S.outlineWidthPx || 0) > 0) ? (S.outlineWidthPx || 0) * 0.5 : 0;
+    tf.pushZ = 0.0008;
+    tf.skirtZ = typeof renderer.cartoonSkirtZ === 'number' ? renderer.cartoonSkirtZ : SKIRT_Z;
+    tf.capZ = typeof renderer.cartoonCapZ === 'number' ? renderer.cartoonCapZ : CAP_Z;
+    tf.endCaps = renderer.outlineMode !== 'partial';
+    tf.depthCue = renderer.cartoonTubeDepthCue === true && !useAO;
+    tf.useAO = useAO;
+    tf.aoStrength = typeof renderer.shadowStrength === 'number' ? renderer.shadowStrength : 0.5;
+    tf.aoIntensity = typeof renderer.shadowIntensity === 'number' ? renderer.shadowIntensity : 0.95;
+    tf.aoRadius = 12.0; tf.aoMaxW = 16.0;
+    tf.aoSelfBias = Math.max(0.6, (renderer.lineWidth || 3) * 0.5 * 1.1);
+    tf.stateOn = fh.stateOn;
+    tf.hoverTint = fh.hoverTint; tf.selectTint = fh.selectTint; tf.dimTint = fh.dimTint;
+    WGPU.queueDraw(renderer, tf);
     return true;
 }
 
