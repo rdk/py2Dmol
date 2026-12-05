@@ -1324,6 +1324,58 @@ void buildFromStations() {
     return out;
 })();
 
+const VS3D_PACKED = (() => {
+    let out = VS3D;
+    const drop = [
+        'in vec3 aC0; in vec3 aC1; in vec3 aC2; in vec3 aC3;\nin vec3 aNA; in vec3 aNB; in vec3 aTA; in vec3 aTB;\nin vec3 aBase;',
+        'in vec4 aFlags0;',
+        'in vec4 aFlags1;',
+        'in vec4 aFlags2;',
+        'in vec3 aDots;',
+        'in vec3 aFlatN;',
+        'in vec3 aFlatShade;',
+    ];
+    for (const d of drop) {
+        if (out.indexOf(d) < 0) {
+            throw new Error('VS3D_PACKED missing attr decl: ' + d.slice(0, 40));
+        }
+        out = out.replace(d, '');
+    }
+    const hdr = `in vec3 aC0; in vec3 aC1; in vec3 aC2; in vec3 aC3;
+in vec4 aNOct; in vec4 aTOct; in vec4 aFOct; in vec4 aDotsK;
+in vec4 aBaseIn; in vec4 aBits; in vec2 aIds;
+vec3 decOct(vec2 e) {
+  vec3 n = vec3(e.xy, 1.0 - abs(e.x) - abs(e.y));
+  float t = max(-n.z, 0.0);
+  n.xy += vec2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
+  return normalize(n);
+}
+`;
+    const unpack = `void main() {
+  vec3 aNA = decOct(aNOct.xy);
+  vec3 aNB = decOct(aNOct.zw);
+  vec3 aTA = decOct(aTOct.xy);
+  vec3 aTB = decOct(aTOct.zw);
+  vec3 aFlatN = decOct(aFOct.xy);
+  vec3 aFlatShade = decOct(aFOct.zw);
+  vec3 aDots = aDotsK.xyz;
+  vec3 aBase = aBaseIn.rgb;
+  float bx = aBits.x;
+  float aTopB = mod(bx, 2.0) > 0.5 ? 1.0 : 0.0;
+  float aStickB = mod(floor(bx * 0.5), 2.0) > 0.5 ? 1.0 : 0.0;
+  float aSideB = mod(floor(bx * 0.25), 2.0) > 0.5 ? 1.0 : 0.0;
+  float aCapB = mod(floor(bx * 0.125), 2.0) > 0.5 ? 1.0 : 0.0;
+  float aSheetAB = mod(floor(bx * 0.0625), 2.0) > 0.5 ? 1.0 : 0.0;
+  float aSheetBB = mod(floor(bx * 0.03125), 2.0) > 0.5 ? 1.0 : 0.0;
+  vec4 aFlags0 = vec4(aDotsK.w, aTopB, aBits.z * 0.01, aStickB);
+  vec4 aFlags1 = vec4(aSideB, aCapB, aSheetAB, aIds.x);
+  vec4 aFlags2 = vec4(aIds.y, aBaseIn.w, aBits.y, aSheetBB);
+`;
+    const mainAt = 'void main() {\n';
+    if (out.indexOf(mainAt) < 0) throw new Error('VS3D_PACKED missing main');
+    return out.replace(mainAt, hdr + unpack);
+})();
+
 // GPU HIDDEN-LINE OUTLINE.
 //
 // The point of difference from the renderer's `zbuf` ink backend, which was
@@ -1558,6 +1610,41 @@ void main() {
       : (uInkTint <= 0.0 ? vec3(uInkBase) : elem * 0.7 * uInkTint);
   vInk = (f < 1.0 ? (ink * f + uPaperInk * (1.0 - f)) : ink) / 255.0;
 }`;
+
+const VSINK_PACKED = (() => {
+    let out = VSINK;
+    const drop = [
+        'in vec3 aP0; in vec3 aP1; in vec3 aN0; in vec3 aN1; in float aAlways;',
+        'in float aEdgeStick;',
+        'in float aEdgePal;',
+        'in vec3 aEdgeCol;',
+        'in float aEdgeW;',
+        'in float aEdgeRes;',
+    ];
+    for (const d of drop) {
+        if (out.indexOf(d) < 0) {
+            throw new Error('VSINK_PACKED missing attr decl: ' + d.slice(0, 40));
+        }
+        out = out.replace(d, '');
+    }
+    const hdr = `in vec3 aP0; in vec3 aP1;
+in vec4 aN0In; in vec4 aN1In;
+in vec2 aEdgeIds; in vec4 aEdgeColFlags; in float aEdgeW;
+`;
+    const unpack = `void main() {
+  vec3 aN0 = aN0In.xyz;
+  vec3 aN1 = aN1In.xyz;
+  float aEdgeRes = aEdgeIds.x;
+  float aEdgePal = aEdgeIds.y;
+  vec3 aEdgeCol = aEdgeColFlags.rgb;
+  float ew = aEdgeColFlags.w;
+  float aAlways = mod(ew, 8.0) - 1.0;
+  float aEdgeStick = mod(floor(ew * 0.125), 4.0);
+`;
+    const mainAt = 'void main() {\n';
+    if (out.indexOf(mainAt) < 0) throw new Error('VSINK_PACKED missing main');
+    return out.replace(mainAt, hdr + unpack);
+})();
 
 /* ======================================================= THE TUBE STYLE
  * A different drawing and a much simpler one. Where the cartoon builds a mesh
@@ -2420,15 +2507,73 @@ const bufVaoMap = new Map();
 const uLocCache = new WeakMap();
 const aLocCache = new WeakMap();
 const p3ALocCache = new WeakMap();
+const pInkALocCache = new WeakMap();
 const pDrawULocCache = new WeakMap();
+const FILL_BYTES = 96;
+const FILL_WORDS = 24;
+const FILL_I16S = 48;
+const EDGE_BYTES = 56;
+const EDGE_WORDS = 14;
+const EDGE_I16S = 28;
+const _IS_LE = (new Uint8Array(new Uint16Array([1]).buffer))[0] === 1;
+const _octTmpBuf = new ArrayBuffer(4);
+const _octTmpI16 = new Int16Array(_octTmpBuf);
+const _octTmpI32 = new Int32Array(_octTmpBuf);
+function _octPack(x, y, z) {
+    const ax = x < 0 ? -x : x, ay = y < 0 ? -y : y, az = z < 0 ? -z : z;
+    const s = ax + ay + az;
+    if (s <= 1e-12) return 0;
+    const inv = 1 / s;
+    let ox = x * inv, oy = y * inv;
+    if (z < 0) {
+        const tx = ox;
+        ox = (1 - (oy < 0 ? -oy : oy)) * (tx >= 0 ? 1 : -1);
+        oy = (1 - (tx < 0 ? -tx : tx)) * (oy >= 0 ? 1 : -1);
+    }
+    let q0 = Math.round(ox * 32767);
+    let q1 = Math.round(oy * 32767);
+    if (q0 > 32767) q0 = 32767; else if (q0 < -32767) q0 = -32767;
+    if (q1 > 32767) q1 = 32767; else if (q1 < -32767) q1 = -32767;
+    if (_IS_LE) return (q0 & 0xFFFF) | (q1 << 16);
+    _octTmpI16[0] = q0; _octTmpI16[1] = q1;
+    return _octTmpI32[0];
+}
+function _octPackInto(i16, idx, x, y, z) {
+    const ax = x < 0 ? -x : x, ay = y < 0 ? -y : y, az = z < 0 ? -z : z;
+    const s = ax + ay + az;
+    if (s <= 1e-12) { i16[idx] = 0; i16[idx + 1] = 0; return; }
+    const inv = 1 / s;
+    let ox = x * inv, oy = y * inv;
+    if (z < 0) {
+        const tx = ox;
+        ox = (1 - (oy < 0 ? -oy : oy)) * (tx >= 0 ? 1 : -1);
+        oy = (1 - (tx < 0 ? -tx : tx)) * (oy >= 0 ? 1 : -1);
+    }
+    let q0 = Math.round(ox * 32767);
+    let q1 = Math.round(oy * 32767);
+    if (q0 > 32767) q0 = 32767; else if (q0 < -32767) q0 = -32767;
+    if (q1 > 32767) q1 = 32767; else if (q1 < -32767) q1 = -32767;
+    i16[idx] = q0; i16[idx + 1] = q1;
+}
+function _octDecode(i16, idx, out) {
+    const x = i16[idx] * (1 / 32767), y = i16[idx + 1] * (1 / 32767);
+    const nz = 1 - (x < 0 ? -x : x) - (y < 0 ? -y : y);
+    let nx = x, ny = y;
+    if (nz < 0) {
+        const t = -nz;
+        nx += nx >= 0 ? -t : t;
+        ny += ny >= 0 ? -t : t;
+    }
+    const l = Math.hypot(nx, ny, nz) || 1;
+    out[0] = nx / l; out[1] = ny / l; out[2] = nz / l;
+}
 const P3_ATTR_NAMES = [
     'aC0', 'aC1', 'aC2', 'aC3',
-    'aNA', 'aNB', 'aTA', 'aTB',
-    'aFlatN', 'aFlatShade', 'aDots', 'aBase',
-    'aFlags0', 'aFlags1', 'aFlags2',
+    'aNOct', 'aTOct', 'aFOct', 'aDotsK',
+    'aBaseIn', 'aBits', 'aIds',
 ];
-const P3_ATTR_SIZES = new Int32Array([3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4]);
-const P3_ATTR_OFFS = new Int32Array([0, 12, 24, 36, 48, 60, 72, 84, 96, 108, 120, 132, 144, 160, 176]);
+const P3_ATTR_SIZES = new Int32Array([3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 2]);
+const P3_ATTR_OFFS = new Int32Array([0, 12, 24, 36, 48, 56, 64, 72, 80, 84, 88]);
 function getP3AttrLocs(p) {
     let locs = p3ALocCache.get(p);
     if (!locs) {
@@ -2437,6 +2582,127 @@ function getP3AttrLocs(p) {
         p3ALocCache.set(p, locs);
     }
     return locs;
+}
+function bindPackedFillVAO(p, baseOffBytes) {
+    const locs = getP3AttrLocs(p);
+    for (let i = 0; i < 4; i++) {
+        const l = locs[i];
+        if (l < 0) continue;
+        gl.enableVertexAttribArray(l);
+        gl.vertexAttribPointer(l, 3, gl.FLOAT, false, FILL_BYTES, baseOffBytes + P3_ATTR_OFFS[i]);
+        gl.vertexAttribDivisor(l, 1);
+    }
+    for (let i = 4; i < 8; i++) {
+        const l = locs[i];
+        if (l < 0) continue;
+        gl.enableVertexAttribArray(l);
+        gl.vertexAttribPointer(l, 4, gl.SHORT, true, FILL_BYTES, baseOffBytes + P3_ATTR_OFFS[i]);
+        gl.vertexAttribDivisor(l, 1);
+    }
+    for (let i = 8; i < 10; i++) {
+        const l = locs[i];
+        if (l < 0) continue;
+        gl.enableVertexAttribArray(l);
+        gl.vertexAttribPointer(l, 4, gl.UNSIGNED_BYTE, false, FILL_BYTES, baseOffBytes + P3_ATTR_OFFS[i]);
+        gl.vertexAttribDivisor(l, 1);
+    }
+    const lId = locs[10];
+    if (lId >= 0) {
+        gl.enableVertexAttribArray(lId);
+        gl.vertexAttribPointer(lId, 2, gl.FLOAT, false, FILL_BYTES, baseOffBytes + 88);
+        gl.vertexAttribDivisor(lId, 1);
+    }
+}
+const PINK_ATTR_NAMES = ['aP0', 'aP1', 'aN0In', 'aN1In', 'aEdgeIds', 'aEdgeColFlags', 'aEdgeW'];
+function getPInkAttrLocs(p) {
+    let locs = pInkALocCache.get(p);
+    if (!locs) {
+        locs = new Int32Array(PINK_ATTR_NAMES.length);
+        for (let i = 0; i < PINK_ATTR_NAMES.length; i++) locs[i] = aLoc(p, PINK_ATTR_NAMES[i]);
+        pInkALocCache.set(p, locs);
+    }
+    return locs;
+}
+function bindPackedInkVAO(p) {
+    const locs = getPInkAttrLocs(p);
+    if (locs[0] >= 0) { gl.enableVertexAttribArray(locs[0]); gl.vertexAttribPointer(locs[0], 3, gl.FLOAT, false, EDGE_BYTES, 0); gl.vertexAttribDivisor(locs[0], 1); }
+    if (locs[1] >= 0) { gl.enableVertexAttribArray(locs[1]); gl.vertexAttribPointer(locs[1], 3, gl.FLOAT, false, EDGE_BYTES, 12); gl.vertexAttribDivisor(locs[1], 1); }
+    if (locs[2] >= 0) { gl.enableVertexAttribArray(locs[2]); gl.vertexAttribPointer(locs[2], 4, gl.SHORT, true, EDGE_BYTES, 24); gl.vertexAttribDivisor(locs[2], 1); }
+    if (locs[3] >= 0) { gl.enableVertexAttribArray(locs[3]); gl.vertexAttribPointer(locs[3], 4, gl.SHORT, true, EDGE_BYTES, 32); gl.vertexAttribDivisor(locs[3], 1); }
+    if (locs[4] >= 0) { gl.enableVertexAttribArray(locs[4]); gl.vertexAttribPointer(locs[4], 2, gl.FLOAT, false, EDGE_BYTES, 40); gl.vertexAttribDivisor(locs[4], 1); }
+    if (locs[5] >= 0) { gl.enableVertexAttribArray(locs[5]); gl.vertexAttribPointer(locs[5], 4, gl.UNSIGNED_BYTE, false, EDGE_BYTES, 48); gl.vertexAttribDivisor(locs[5], 1); }
+    if (locs[6] >= 0) { gl.enableVertexAttribArray(locs[6]); gl.vertexAttribPointer(locs[6], 1, gl.FLOAT, false, EDGE_BYTES, 52); gl.vertexAttribDivisor(locs[6], 1); }
+}
+function _q15(v) {
+    const q = Math.round((v || 0) * 32767);
+    return q > 32767 ? 32767 : (q < -32767 ? -32767 : q);
+}
+function _u8(v) {
+    const q = Math.round(v || 0);
+    return q > 255 ? 255 : (q < 0 ? 0 : q);
+}
+function _unpackFillRows(packedWords) {
+    if (!packedWords || !packedWords.length) return new Float32Array(0);
+    const n = (packedWords.byteLength / FILL_BYTES) | 0;
+    const out = new Float32Array(n * 48);
+    const buf = packedWords.buffer, off = packedWords.byteOffset;
+    const f32 = new Float32Array(buf, off, n * FILL_WORDS);
+    const i16 = new Int16Array(buf, off, n * FILL_I16S);
+    const u8 = new Uint8Array(buf, off, n * FILL_BYTES);
+    const inv15 = 1 / 32767;
+    const tmp = [0, 0, 0];
+    for (let f = 0; f < n; f++) {
+        const w = f * FILL_WORDS, h = f * FILL_I16S, b = f * FILL_BYTES, o = f * 48;
+        for (let i = 0; i < 12; i++) out[o + i] = f32[w + i];
+        _octDecode(i16, h + 24, tmp); out[o + 12] = tmp[0]; out[o + 13] = tmp[1]; out[o + 14] = tmp[2];
+        _octDecode(i16, h + 26, tmp); out[o + 15] = tmp[0]; out[o + 16] = tmp[1]; out[o + 17] = tmp[2];
+        _octDecode(i16, h + 28, tmp); out[o + 18] = tmp[0]; out[o + 19] = tmp[1]; out[o + 20] = tmp[2];
+        _octDecode(i16, h + 30, tmp); out[o + 21] = tmp[0]; out[o + 22] = tmp[1]; out[o + 23] = tmp[2];
+        _octDecode(i16, h + 32, tmp); out[o + 24] = tmp[0]; out[o + 25] = tmp[1]; out[o + 26] = tmp[2];
+        _octDecode(i16, h + 34, tmp); out[o + 27] = tmp[0]; out[o + 28] = tmp[1]; out[o + 29] = tmp[2];
+        out[o + 30] = i16[h + 36] * inv15; out[o + 31] = i16[h + 37] * inv15; out[o + 32] = i16[h + 38] * inv15;
+        out[o + 33] = u8[b + 80]; out[o + 34] = u8[b + 81]; out[o + 35] = u8[b + 82];
+        const fl = u8[b + 84];
+        out[o + 36] = i16[h + 39] * inv15;
+        out[o + 37] = (fl & 1) ? 1 : 0;
+        out[o + 38] = u8[b + 86] * 0.01;
+        out[o + 39] = (fl & 2) ? 1 : 0;
+        out[o + 40] = (fl & 4) ? 1 : 0;
+        out[o + 41] = (fl & 8) ? 1 : 0;
+        out[o + 42] = (fl & 16) ? 1 : 0;
+        out[o + 43] = f32[w + 22];
+        out[o + 44] = f32[w + 23];
+        out[o + 45] = u8[b + 83];
+        out[o + 46] = u8[b + 85];
+        out[o + 47] = (fl & 32) ? 1 : 0;
+    }
+    return out;
+}
+function _unpackEdgeRows(packedWords) {
+    if (!packedWords || !packedWords.length) return new Float32Array(0);
+    const n = (packedWords.byteLength / EDGE_BYTES) | 0;
+    const out = new Float32Array(n * 20);
+    const buf = packedWords.buffer, off = packedWords.byteOffset;
+    const f32 = new Float32Array(buf, off, n * EDGE_WORDS);
+    const i16 = new Int16Array(buf, off, n * EDGE_I16S);
+    const u8 = new Uint8Array(buf, off, n * EDGE_BYTES);
+    const inv15 = 1 / 32767;
+    for (let e = 0; e < n; e++) {
+        const w = e * EDGE_WORDS, h = e * EDGE_I16S, b = e * EDGE_BYTES, o = e * 20;
+        for (let i = 0; i < 6; i++) out[o + i] = f32[w + i];
+        out[o + 6] = i16[h + 12] * inv15; out[o + 7] = i16[h + 13] * inv15; out[o + 8] = i16[h + 14] * inv15;
+        out[o + 9] = i16[h + 16] * inv15; out[o + 10] = i16[h + 17] * inv15; out[o + 11] = i16[h + 18] * inv15;
+        const ef = u8[b + 51];
+        out[o + 12] = (ef & 7) - 1;
+        out[o + 13] = (ef >> 3) & 3;
+        out[o + 14] = f32[w + 11];
+        out[o + 15] = u8[b + 48];
+        out[o + 16] = u8[b + 49];
+        out[o + 17] = u8[b + 50];
+        out[o + 18] = f32[w + 13];
+        out[o + 19] = f32[w + 10];
+    }
+    return out;
 }
 function getPDrawULocs(p) {
     let ul = pDrawULocCache.get(p);
@@ -3084,12 +3350,12 @@ let stationCoverCount = -1;
 let stationCoverMesh = null;
 // -1 is "draw them all", which is every path but a probe's bisect.
 let instanceLimit = -1;
-const EMPTY_FILL = new Float32Array(0);
+const EMPTY_FILL = new Uint32Array(0);
 // 🔴 MODULE SCOPE, because two functions need it. It was a const inside
 // buildMeshPart's edge block and installParts reads it as well now - a
 // ReferenceError thrown mid-rebuild, which surfaced as the station table
 // failing to install with no reason given, four calls away.
-const ED_FLOATS = 20;           // p0, p1, n0, n1, always, stick, pal, col, w, res
+const ED_FLOATS = 14;           // 14 x 32-bit words (56 bytes packed edge row)
 // AN EDGE'S PROVENANCE, seven integers a row: the two endpoint corners, the
 // two faces whose normals it holds, how many faces are incident, the crease
 // cosine it is judged by in millionths, and whether the letter decides it.
@@ -3589,8 +3855,8 @@ function ensureCartoonProgs(needInk) {
     if (!gl) return;
     const specs = [];
     const targets = [];
-    if (!prog3) { specs.push(['prog3', VS3D, FS]); targets.push('prog3'); }
-    if (needInk && !progInk) { specs.push(['progInk', VSINK, FSINK]); targets.push('progInk'); }
+    if (!prog3) { specs.push(['prog3', VS3D_PACKED, FS]); targets.push('prog3'); }
+    if (needInk && !progInk) { specs.push(['progInk', VSINK_PACKED, FSINK]); targets.push('progInk'); }
     if (!specs.length) return;
     const res = linkProgs(specs);
     for (let i = 0; i < targets.length; i++) {
@@ -4433,6 +4699,11 @@ let _rcN = new Float64Array(0);
 let _rcT = new Float64Array(0);
 let _rcW = new Float64Array(0);
 let _rcGhMeta = new Int32Array(0);
+let _rcNOct = new Int32Array(0);
+let _rcNNOct = new Int32Array(0);
+let _rcWPOct = new Int32Array(0);
+let _rcWNOct = new Int32Array(0);
+let _rcTOct = new Int32Array(0);
 let _rcCapInterior = new Uint8Array(0);
 let _rcCapNrm = new Float64Array(0);
 
@@ -4614,8 +4885,16 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
     if (_rcN.length < stCount * 3) _rcN = new Float64Array(stCount * 3);
     if (_rcT.length < stCount * 3) _rcT = new Float64Array(stCount * 3);
     if (_rcW.length < stCount * 3) _rcW = new Float64Array(stCount * 3);
+    if (_rcNOct.length < stCount) {
+        _rcNOct = new Int32Array(stCount);
+        _rcNNOct = new Int32Array(stCount);
+        _rcWPOct = new Int32Array(stCount);
+        _rcWNOct = new Int32Array(stCount);
+        _rcTOct = new Int32Array(stCount);
+    }
     if (wantOutline && _rcH.length < stCount * 4) _rcH = new Uint32Array(stCount * 4);
     const stM = _rcM, stN = _rcN, stT = _rcT, stW = _rcW, stH = _rcH;
+    const stNOct = _rcNOct, stNNOct = _rcNNOct, stWPOct = _rcWPOct, stWNOct = _rcWNOct, stTOct = _rcTOct;
     const stRot = col.stRot, stFr = col.stFr, stDots = col.stDots, stThin = col.stThin;
 
     let rad2 = 0;
@@ -4645,30 +4924,43 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
         const ny0 = i10 * ubx + i11 * uby + i12 * ubz;
         const nz0 = i20 * ubx + i21 * uby + i22 * ubz;
         const nl0 = 1 / (Math.sqrt(nx0 * nx0 + ny0 * ny0 + nz0 * nz0) || 1);
-        stN[ob] = nx0 * nl0; stN[ob + 1] = ny0 * nl0; stN[ob + 2] = nz0 * nl0;
+        const snx = nx0 * nl0, sny = ny0 * nl0, snz = nz0 * nl0;
+        stN[ob] = snx; stN[ob + 1] = sny; stN[ob + 2] = snz;
+        stNOct[s] = _octPack(snx, sny, snz);
+        stNNOct[s] = _octPack(-snx, -sny, -snz);
 
         const tvx = stFr[fb + 6], tvy = stFr[fb + 7], tvz = stFr[fb + 8];
         const tx0 = i00 * tvx + i01 * tvy + i02 * tvz;
         const ty0 = i10 * tvx + i11 * tvy + i12 * tvz;
         const tz0 = i20 * tvx + i21 * tvy + i22 * tvz;
         const tl0 = 1 / (Math.sqrt(tx0 * tx0 + ty0 * ty0 + tz0 * tz0) || 1);
-        stT[ob] = tx0 * tl0; stT[ob + 1] = ty0 * tl0; stT[ob + 2] = tz0 * tl0;
+        const stx = tx0 * tl0, sty = ty0 * tl0, stz = tz0 * tl0;
+        stT[ob] = stx; stT[ob + 1] = sty; stT[ob + 2] = stz;
+        stTOct[s] = _octPack(stx, sty, stz);
 
         const wax = stFr[fb + 3], way = stFr[fb + 4], waz = stFr[fb + 5];
         const wx0 = i00 * wax + i01 * way + i02 * waz;
         const wy0 = i10 * wax + i11 * way + i12 * waz;
         const wz0 = i20 * wax + i21 * way + i22 * waz;
         const wl0 = -1 / (Math.sqrt(wx0 * wx0 + wy0 * wy0 + wz0 * wz0) || 1);
-        stW[ob] = wx0 * wl0; stW[ob + 1] = wy0 * wl0; stW[ob + 2] = wz0 * wl0;
+        const swx = wx0 * wl0, swy = wy0 * wl0, swz = wz0 * wl0;
+        stW[ob] = swx; stW[ob + 1] = swy; stW[ob + 2] = swz;
+        stWPOct[s] = _octPack(swx, swy, swz);
+        stWNOct[s] = _octPack(-swx, -swy, -swz);
     }
     const rad = Math.sqrt(rad2);
     mark('rails');
     mark('pieceFrames');
     mark('normals');
 
-    const data = new Float32Array(nFaces * 48);
+    const data = new Uint32Array(nFaces * FILL_WORDS);
+    const fillBuf = data.buffer;
+    const df32 = new Float32Array(fillBuf);
+    const di32 = new Int32Array(fillBuf);
+    const di16 = new Int16Array(fillBuf);
+    const du8 = new Uint8Array(fillBuf);
     const cen = new Float32Array(nFaces * 3);
-    let foIdx = 0, ci2 = 0;
+    let ci2 = 0;
 
     const nPieces = col.pieceCount;
     const pI = col.pI, pC = col.pC;
@@ -4906,10 +5198,11 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
     };
 
     const ownLo = new Uint32Array(4), ownHi = new Uint32Array(4);
+    const TX_OCT = _octPack(1, 0, 0);
     let capIdx = 0;
-    let o = 0;
+    let foIdx = 0;
     let kh = computeKeepHdr !== undefined ? (computeKeepHdr >>> 0) : 0;
-    const doHash = computeKeepHdr !== undefined && (nFaces * 192 <= MESH_KEEP_MAX_BYTES);
+    const doHash = computeKeepHdr !== undefined && (nFaces * FILL_BYTES <= MESH_KEEP_MAX_BYTES);
 
     for (let p = 0; p < nPieces; p++) {
         const ib = p * 8, cb = p * 9;
@@ -4919,7 +5212,7 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
         const pSS = (flags >> 6) & 3;
         const co = (flags & 16) !== 0;
         const sqLoop = (flags & 32) !== 0;
-        const r = pC[cb], g2 = pC[cb + 1], b = pC[cb + 2];
+        const r = _u8(pC[cb]), g2 = _u8(pC[cb + 1]), b = _u8(pC[cb + 2]);
         const kAvg = pC[cb + 3], oB = pC[cb + 4], oLb = pC[cb + 5];
         const oT = pC[cb + 6], oN = pC[cb + 7], oLn = pC[cb + 8];
         const sideWhite = richMode && pSS === 2;
@@ -4940,6 +5233,12 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
         const nl2 = 1 / (Math.hypot(nmx, nmy, nmz) || 1);
         wmx *= wl; wmy *= wl; wmz *= wl;
         nmx *= nl2; nmy *= nl2; nmz *= nl2;
+        const nmOct = _octPack(nmx, nmy, nmz);
+        const wmPosOct = _octPack(wmx, wmy, wmz);
+        const wmNegOct = _octPack(-wmx, -wmy, -wmz);
+        const kAvgQ = _q15(kAvg);
+        const oBQ = _q15(oB), oLbQ = _q15(oLb), oTQ = _q15(oT);
+        const oNQ = _q15(oN), oNNegQ = _q15(-oN), oLnQ = _q15(oLn), oLnNegQ = _q15(-oLn);
 
         // Caps first, matching facesOf ordering
         if (flags & 3) {
@@ -4979,21 +5278,19 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
                     }
                 }
                 const c0 = mb, c1 = mb + 3, c2 = mb + 9, c3 = mb + 6;
-                data[o++] = stM[c0]; data[o++] = stM[c0 + 1]; data[o++] = stM[c0 + 2];
-                data[o++] = stM[c1]; data[o++] = stM[c1 + 1]; data[o++] = stM[c1 + 2];
-                data[o++] = stM[c2]; data[o++] = stM[c2 + 1]; data[o++] = stM[c2 + 2];
-                data[o++] = stM[c3]; data[o++] = stM[c3 + 1]; data[o++] = stM[c3 + 2];
-                data[o++] = cnx; data[o++] = cny; data[o++] = cnz;
-                data[o++] = cnx; data[o++] = cny; data[o++] = cnz;
-                data[o++] = 1; data[o++] = 0; data[o++] = 0;
-                data[o++] = 1; data[o++] = 0; data[o++] = 0;
-                data[o++] = cnx; data[o++] = cny; data[o++] = cnz;
-                data[o++] = cnx; data[o++] = cny; data[o++] = cnz;
-                data[o++] = 0; data[o++] = 0; data[o++] = 0;
-                data[o++] = sr; data[o++] = sg; data[o++] = sb2;
-                data[o++] = 0; data[o++] = 1; data[o++] = 1; data[o++] = 0;
-                data[o++] = 0; data[o++] = 1; data[o++] = 0; data[o++] = res;
-                data[o++] = palInk; data[o++] = capMode; data[o++] = 0; data[o++] = 0;
+                const fw = foIdx * 24, fh = foIdx * 48, fb = foIdx * 96;
+                df32[fw] = stM[c0]; df32[fw + 1] = stM[c0 + 1]; df32[fw + 2] = stM[c0 + 2];
+                df32[fw + 3] = stM[c1]; df32[fw + 4] = stM[c1 + 1]; df32[fw + 5] = stM[c1 + 2];
+                df32[fw + 6] = stM[c2]; df32[fw + 7] = stM[c2 + 1]; df32[fw + 8] = stM[c2 + 2];
+                df32[fw + 9] = stM[c3]; df32[fw + 10] = stM[c3 + 1]; df32[fw + 11] = stM[c3 + 2];
+                const capOct = _octPack(cnx, cny, cnz);
+                di32[fw + 12] = capOct; di32[fw + 13] = capOct;
+                di32[fw + 14] = TX_OCT; di32[fw + 15] = TX_OCT;
+                di32[fw + 16] = capOct; di32[fw + 17] = capOct;
+                di16[fh + 36] = 0; di16[fh + 37] = 0; di16[fh + 38] = 0; di16[fh + 39] = 0;
+                du8[fb + 80] = sr; du8[fb + 81] = sg; du8[fb + 82] = sb2; du8[fb + 83] = capMode;
+                du8[fb + 84] = 9; du8[fb + 85] = 0; du8[fb + 86] = 100; du8[fb + 87] = 0;
+                df32[fw + 22] = res; df32[fw + 23] = palInk;
                 cen[ci2++] = (stM[c0] + stM[c1] + stM[c2] + stM[c3]) * 0.25;
                 cen[ci2++] = (stM[c0 + 1] + stM[c1 + 1] + stM[c2 + 1] + stM[c3 + 1]) * 0.25;
                 cen[ci2++] = (stM[c0 + 2] + stM[c1 + 2] + stM[c2 + 2] + stM[c3 + 2]) * 0.25;
@@ -5043,11 +5340,7 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
             const stepQuad = !!(gA && gB);
             const aB3 = sA * 3, bB3 = sB * 3;
             const nAx = stN[aB3], nAy = stN[aB3 + 1], nAz = stN[aB3 + 2];
-            const nBx = stN[bB3], nBy = stN[bB3 + 1], nBz = stN[bB3 + 2];
             const wAx = stW[aB3], wAy = stW[aB3 + 1], wAz = stW[aB3 + 2];
-            const wBx = stW[bB3], wBy = stW[bB3 + 1], wBz = stW[bB3 + 2];
-            const tAx = stT[aB3], tAy = stT[aB3 + 1], tAz = stT[aB3 + 2];
-            const tBx = stT[bB3], tBy = stT[bB3 + 1], tBz = stT[bB3 + 2];
             const thA = stThin[sA], thB = stThin[sB];
             const mA = sA * 12, mB = sB * 12;
             const hA = sA * 4, hB = sB * 4;
@@ -5059,35 +5352,37 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
                 const c2 = mB + (si === 0 ? 6 : si === 1 ? 9 : si === 2 ? 3 : 9);
                 const c3 = mB + (si === 0 ? 0 : si === 1 ? 3 : si === 2 ? 0 : 6);
                 const sgn = isSide ? (si === 2 ? -1 : 1) : 0;
-                const fnAx = isSide ? wAx * sgn : nAx, fnAy = isSide ? wAy * sgn : nAy, fnAz = isSide ? wAz * sgn : nAz;
-                const fnBx = isSide ? wBx * sgn : nBx, fnBy = isSide ? wBy * sgn : nBy, fnBz = isSide ? wBz * sgn : nBz;
-                const fox = isSide ? fnAx : (top ? nAx : -nAx);
-                const foy = isSide ? fnAy : (top ? nAy : -nAy);
-                const foz = isSide ? fnAz : (top ? nAz : -nAz);
-                const nfx = isSide ? wmx * sgn : nmx, nfy = isSide ? wmy * sgn : nmy, nfz = isSide ? wmz * sgn : nmz;
                 const cr = isSide ? sr : r, cg = isSide ? sg : g2, cbv = isSide ? sb2 : b;
-                const fOB = isSide ? (si === 2 ? oN : -oN) : oB;
-                const fOLb = isSide ? (si === 2 ? oLn : -oLn) : oLb;
                 const shA = isSide ? 0 : thA, shB = isSide ? 0 : thB;
                 const x0 = stM[c0], y0 = stM[c0 + 1], z0 = stM[c0 + 2];
                 const x1 = stM[c1], y1 = stM[c1 + 1], z1 = stM[c1 + 2];
                 const x2 = stM[c2], y2 = stM[c2 + 1], z2 = stM[c2 + 2];
                 const x3 = stM[c3], y3 = stM[c3 + 1], z3 = stM[c3 + 2];
-                data[o++] = x0; data[o++] = y0; data[o++] = z0;
-                data[o++] = x1; data[o++] = y1; data[o++] = z1;
-                data[o++] = x2; data[o++] = y2; data[o++] = z2;
-                data[o++] = x3; data[o++] = y3; data[o++] = z3;
-                data[o++] = fnAx; data[o++] = fnAy; data[o++] = fnAz;
-                data[o++] = fnBx; data[o++] = fnBy; data[o++] = fnBz;
-                data[o++] = tAx; data[o++] = tAy; data[o++] = tAz;
-                data[o++] = tBx; data[o++] = tBy; data[o++] = tBz;
-                data[o++] = fox; data[o++] = foy; data[o++] = foz;
-                data[o++] = nfx; data[o++] = nfy; data[o++] = nfz;
-                data[o++] = fOB; data[o++] = fOLb; data[o++] = oT;
-                data[o++] = cr; data[o++] = cg; data[o++] = cbv;
-                data[o++] = kAvg; data[o++] = top; data[o++] = 1; data[o++] = 0;
-                data[o++] = isSide ? 1 : 0; data[o++] = 0; data[o++] = shA; data[o++] = res;
-                data[o++] = palSlot; data[o++] = isSide ? sColMode : bColMode; data[o++] = 0; data[o++] = shB;
+                const fw = foIdx * 24, fh = foIdx * 48, fb = foIdx * 96;
+                df32[fw] = x0; df32[fw + 1] = y0; df32[fw + 2] = z0;
+                df32[fw + 3] = x1; df32[fw + 4] = y1; df32[fw + 5] = z1;
+                df32[fw + 6] = x2; df32[fw + 7] = y2; df32[fw + 8] = z2;
+                df32[fw + 9] = x3; df32[fw + 10] = y3; df32[fw + 11] = z3;
+                const naOct = isSide ? (sgn < 0 ? stWNOct[sA] : stWPOct[sA]) : stNOct[sA];
+                const nbOct = isSide ? (sgn < 0 ? stWNOct[sB] : stWPOct[sB]) : stNOct[sB];
+                di32[fw + 12] = naOct;
+                di32[fw + 13] = nbOct;
+                di32[fw + 14] = stTOct[sA];
+                di32[fw + 15] = stTOct[sB];
+                di32[fw + 16] = isSide ? naOct : (top ? stNOct[sA] : stNNOct[sA]);
+                di32[fw + 17] = isSide ? (sgn < 0 ? wmNegOct : wmPosOct) : nmOct;
+                di16[fh + 36] = isSide ? (si === 2 ? oNQ : oNNegQ) : oBQ;
+                di16[fh + 37] = isSide ? (si === 2 ? oLnQ : oLnNegQ) : oLbQ;
+                di16[fh + 38] = oTQ;
+                di16[fh + 39] = kAvgQ;
+                du8[fb + 80] = cr; du8[fb + 81] = cg; du8[fb + 82] = cbv;
+                du8[fb + 83] = isSide ? sColMode : bColMode;
+                du8[fb + 84] = top | (isSide ? 4 : 0) | (shA ? 16 : 0) | (shB ? 32 : 0);
+                du8[fb + 85] = 0;
+                du8[fb + 86] = 100;
+                du8[fb + 87] = 0;
+                df32[fw + 22] = res;
+                df32[fw + 23] = palSlot;
                 cen[ci2++] = (x0 + x1 + x2 + x3) * 0.25;
                 cen[ci2++] = (y0 + y1 + y2 + y3) * 0.25;
                 cen[ci2++] = (z0 + z1 + z2 + z3) * 0.25;
@@ -5110,8 +5405,10 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
                         if (qnx * qnx + qny * qny + qnz * qnz < 1e-12) skipFace = true;
                     }
                     if (!skipFace) {
-                        // Match donor normal from k=0 for stepQuad when ns > 2
-                        let inkX = fox, inkY = foy, inkZ = foz;
+                        const fnAx = isSide ? wAx * sgn : nAx, fnAy = isSide ? wAy * sgn : nAy, fnAz = isSide ? wAz * sgn : nAz;
+                        let inkX = isSide ? fnAx : (top ? nAx : -nAx);
+                        let inkY = isSide ? fnAy : (top ? nAy : -nAy);
+                        let inkZ = isSide ? fnAz : (top ? nAz : -nAz);
                         if (stepQuad && k > 0) {
                             const dfB = st0 * 3;
                             inkX = isSide ? stW[dfB] * sgn : (top ? stN[dfB] : -stN[dfB]);
@@ -5231,8 +5528,11 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
         const creaseDeg = P0.creaseDeg, creaseCos = Math.cos(creaseDeg * Math.PI / 180);
         const richDeg = RICH_CREASE_DEG, richCos = RICH_CREASE_COS;
         edgeRichPreset = !!P0.rich;
-        const ed = new Float32Array(edgeTotal * ED_FLOATS);
-        let eo = 0, nBoundary = 0, nCrease = 0, nNonManifold = 0, nGhostOnly = 0;
+        const ed = new Uint32Array(edgeTotal * ED_FLOATS);
+        const edBuf = ed.buffer;
+        const ef32 = new Float32Array(edBuf), ei32 = new Int32Array(edBuf);
+        const ei16 = new Int16Array(edBuf), eu8 = new Uint8Array(edBuf);
+        let ei = 0, nBoundary = 0, nCrease = 0, nNonManifold = 0, nGhostOnly = 0;
         const edgeFlipFirst = !!window.__edgeFlipFirst;
         for (let g = 0; g < gN; g++) for (let e = gHead[g]; e >= 0; e = eNext[e]) {
             const eb = e * E_I, ef = e * E_F, bits = eIn[eb + 4];
@@ -5246,29 +5546,30 @@ function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
             const b0z = (bits & EB_N1) ? eF[ef + 11] : a0z;
             let always = 0;
             if (eIn[eb + 2] < 2) { always = 2; nBoundary++; }
-            if (edgeFlipFirst && eo === 0) always = always === 2 ? 5 : 2;
+            if (edgeFlipFirst && ei === 0) always = always === 2 ? 5 : 2;
             else {
                 const d2 = Math.abs(a0x * b0x + a0y * b0y + a0z * b0z);
                 const cDeg = (bits & EB_FULL) ? richDeg : creaseDeg;
                 const cCos = (bits & EB_FULL) ? richCos : creaseCos;
                 if (cDeg < 180 && d2 < cCos) { always = 2; nCrease++; }
             }
-            ed[eo++] = eF[ef]; ed[eo++] = eF[ef + 1]; ed[eo++] = eF[ef + 2];
-            ed[eo++] = eF[ef + 3]; ed[eo++] = eF[ef + 4]; ed[eo++] = eF[ef + 5];
-            ed[eo++] = a0x; ed[eo++] = a0y; ed[eo++] = a0z;
-            ed[eo++] = b0x; ed[eo++] = b0y; ed[eo++] = b0z;
-            ed[eo++] = always;
-            ed[eo++] = (bits & EB_OUTER) ? 2 : 0;
-            ed[eo++] = eIn[eb + 3];
+            const ew = ei * EDGE_WORDS, eh = ei * EDGE_I16S, ebu = ei * EDGE_BYTES;
+            ef32[ew] = eF[ef]; ef32[ew + 1] = eF[ef + 1]; ef32[ew + 2] = eF[ef + 2];
+            ef32[ew + 3] = eF[ef + 3]; ef32[ew + 4] = eF[ef + 4]; ef32[ew + 5] = eF[ef + 5];
+            ei16[eh + 12] = _q15(a0x); ei16[eh + 13] = _q15(a0y); ei16[eh + 14] = _q15(a0z);
+            ei16[eh + 16] = _q15(b0x); ei16[eh + 17] = _q15(b0y); ei16[eh + 18] = _q15(b0z);
+            ef32[ew + 10] = eIn[eb + E_RES];
+            ef32[ew + 11] = eIn[eb + 3];
             const hasCol = (bits & EB_COL) !== 0;
-            ed[eo++] = hasCol ? eF[ef + 12] : 0;
-            ed[eo++] = hasCol ? eF[ef + 13] : 0;
-            ed[eo++] = hasCol ? eF[ef + 14] : 0;
-            ed[eo++] = 0;
-            ed[eo++] = eIn[eb + E_RES];
+            eu8[ebu + 48] = hasCol ? _u8(eF[ef + 12]) : 0;
+            eu8[ebu + 49] = hasCol ? _u8(eF[ef + 13]) : 0;
+            eu8[ebu + 50] = hasCol ? _u8(eF[ef + 14]) : 0;
+            eu8[ebu + 51] = ((always + 1) & 7) | ((bits & EB_OUTER) ? 16 : 0);
+            ef32[ew + 13] = 0;
+            ei++;
         }
-        partEdges = eo / ED_FLOATS;
-        edUp = ed.subarray(0, eo);
+        partEdges = ei;
+        edUp = ed.subarray(0, ei * ED_FLOATS);
         window.__edgeStats = { edges: partEdges, boundary: nBoundary, crease: nCrease, faces: nFaces,
             interiorDropped: 0, nonManifoldDropped: nNonManifold, ghostOnly: nGhostOnly,
             tableEdges: edgeTotal, groups: gN, caps: 0, ribs: nRibs };
@@ -5287,7 +5588,7 @@ function _mergeMeshParts(a, b) {
     if (!a || !a.count) return b;
     if (!b || !b.count) return a;
     const count = a.count + b.count;
-    const fill = new Float32Array(a.fill.length + b.fill.length);
+    const fill = new Uint32Array(a.fill.length + b.fill.length);
     fill.set(a.fill, 0);
     fill.set(b.fill, a.fill.length);
     const centroids = new Float32Array(a.centroids.length + b.centroids.length);
@@ -5296,7 +5597,7 @@ function _mergeMeshParts(a, b) {
     const edgeCount = a.edgeCount + b.edgeCount;
     let edges = null;
     if (edgeCount > 0) {
-        edges = new Float32Array(edgeCount * ED_FLOATS);
+        edges = new Uint32Array(edgeCount * ED_FLOATS);
         let eoff = 0;
         if (a.edges && a.edges.length) { edges.set(a.edges, 0); eoff = a.edges.length; }
         if (b.edges && b.edges.length) edges.set(b.edges, eoff);
@@ -5403,7 +5704,11 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKe
     // face's flat-shading normal - 31 in all. KEEP THIS IN STEP WITH `stride`
     // and the bind offsets below: a mismatch does not error, it silently
     // reads the wrong attribute, and an unbound one reads (0,0,0).
-    const data = rowsUnused ? EMPTY_FILL : new Float32Array(faces.length * 48);
+    const data = rowsUnused ? EMPTY_FILL : new Uint32Array(faces.length * FILL_WORDS);
+    const df32 = rowsUnused ? null : new Float32Array(data.buffer);
+    const di32 = rowsUnused ? null : new Int32Array(data.buffer);
+    const di16 = rowsUnused ? null : new Int16Array(data.buffer);
+    const du8 = rowsUnused ? null : new Uint8Array(data.buffer);
     // 🔴 THE STATION TABLE, WHERE THIS PART IS DRAWN FROM IT. A rib face's
     // outward normal is its station's own frame - `normalOf` in
     // refreshEdgesFromStations derives exactly that, and the fast path has been
@@ -5972,6 +6277,7 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKe
     // which also holds faces that were skipped - is what the outline compares
     // against.
     mark('normals');
+    let foIdx = 0;
     for (let fi = 0; fi < faces.length; fi++) {
         const f = faces[fi];
         if (!f._emitOK) continue;
@@ -5995,44 +6301,34 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKe
         const c = f.c;
         const nA = f._nA; const nB = f._nB;
         const tA = f._tA; const tB = f._tB;
-        // ONE INSTANCE PER FACE, 48 floats. It used to be six VERTICES of 36
-        // floats each - 216 - and of those 36 only the position and the
-        // normal/tangent pair differ between a face's corners at all. The other
-        // 21 were written six times over.
-        //
-        // On 9FOG that array was 111 MB, and filling and uploading it was 420 ms
-        // of a 894 ms build. Per face it is now 48 floats: the four corners, the
-        // two ends' frames, and one copy of everything else. The shader picks a
-        // corner off gl_VertexID, which is what the outline pass already does.
-        //
-        // `aBaseIn` went with it - it was bound and uploaded and never read.
         const fo = f._outN || nA;              // outward normal, for culling
         const nf = f._nFlat || nA;             // flat shading normal
-        data[o++] = M[mb]; data[o++] = M[mb + 1]; data[o++] = M[mb + 2];
-        data[o++] = M[mb + 3]; data[o++] = M[mb + 4]; data[o++] = M[mb + 5];
-        data[o++] = M[mb + 6]; data[o++] = M[mb + 7]; data[o++] = M[mb + 8];
-        data[o++] = M[mb + 9]; data[o++] = M[mb + 10]; data[o++] = M[mb + 11];
-        data[o++] = nA[0]; data[o++] = nA[1]; data[o++] = nA[2];
-        data[o++] = nB[0]; data[o++] = nB[1]; data[o++] = nB[2];
-        data[o++] = tA[0]; data[o++] = tA[1]; data[o++] = tA[2];
-        data[o++] = tB[0]; data[o++] = tB[1]; data[o++] = tB[2];
-        data[o++] = fo[0]; data[o++] = fo[1]; data[o++] = fo[2];
-        data[o++] = nf[0]; data[o++] = nf[1]; data[o++] = nf[2];
-        data[o++] = f.oB || 0; data[o++] = f.oLb || 0; data[o++] = f.oT || 0;
-        data[o++] = c.r; data[o++] = c.g; data[o++] = c.b;
-        // flags0: k, top, iMul, stick
-        data[o++] = f.kAvg || 0; data[o++] = f.top === undefined ? 1 : f.top;
-        data[o++] = f.iMul === undefined ? 1 : f.iMul;
-        data[o++] = f.stick ? 1 : 0;
-        // flags1: side, cap, sheet, residue
-        data[o++] = f.side ? 1 : 0; data[o++] = f.cap ? 1 : 0;
-        data[o++] = f.sheetA ? 1 : 0; data[o++] = f.res || 0;
-        // flags2: palette slot, colour mode, double-sided, coincident at the FAR station
-        data[o++] = f.pal === undefined ? -1 : f.pal;
-        data[o++] = f.colMode || 0;
-        data[o++] = (f.two ? 1 : 0) + (f.unlit ? 2 : 0) + (f.plate ? 4 : 0)
-            + (f.disc ? 8 : 0);
-        data[o++] = f.sheetB ? 1 : 0;
+        const fw = foIdx * FILL_WORDS, fh = foIdx * FILL_I16S, fb = foIdx * FILL_BYTES;
+        df32[fw] = M[mb]; df32[fw + 1] = M[mb + 1]; df32[fw + 2] = M[mb + 2];
+        df32[fw + 3] = M[mb + 3]; df32[fw + 4] = M[mb + 4]; df32[fw + 5] = M[mb + 5];
+        df32[fw + 6] = M[mb + 6]; df32[fw + 7] = M[mb + 7]; df32[fw + 8] = M[mb + 8];
+        df32[fw + 9] = M[mb + 9]; df32[fw + 10] = M[mb + 10]; df32[fw + 11] = M[mb + 11];
+        di32[fw + 12] = _octPack(nA[0], nA[1], nA[2]);
+        di32[fw + 13] = _octPack(nB[0], nB[1], nB[2]);
+        di32[fw + 14] = _octPack(tA[0], tA[1], tA[2]);
+        di32[fw + 15] = _octPack(tB[0], tB[1], tB[2]);
+        di32[fw + 16] = _octPack(fo[0], fo[1], fo[2]);
+        di32[fw + 17] = _octPack(nf[0], nf[1], nf[2]);
+        di16[fh + 36] = _q15(f.oB);
+        di16[fh + 37] = _q15(f.oLb);
+        di16[fh + 38] = _q15(f.oT);
+        di16[fh + 39] = _q15(f.kAvg);
+        du8[fb + 80] = _u8(c.r); du8[fb + 81] = _u8(c.g); du8[fb + 82] = _u8(c.b);
+        du8[fb + 83] = (f.colMode || 0) & 255;
+        const fTop = f.top === undefined ? 1 : (f.top > 0.5 ? 1 : 0);
+        du8[fb + 84] = fTop | (f.stick ? 2 : 0) | (f.side ? 4 : 0) | (f.cap ? 8 : 0)
+            | (f.sheetA ? 16 : 0) | (f.sheetB ? 32 : 0);
+        du8[fb + 85] = (f.two ? 1 : 0) + (f.unlit ? 2 : 0) + (f.plate ? 4 : 0) + (f.disc ? 8 : 0);
+        du8[fb + 86] = _u8((f.iMul === undefined ? 1 : f.iMul) * 100);
+        du8[fb + 87] = 0;
+        df32[fw + 22] = f.res || 0;
+        df32[fw + 23] = f.pal === undefined ? -1 : f.pal;
+        foIdx++;
         const fq = f.q;
         if (fq.length === 4) {
             const z0 = fq[0][2], z1 = fq[1][2], z2 = fq[2][2], z3 = fq[3][2];
@@ -6430,7 +6726,12 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKe
         edgeRichPreset = !!P0.rich;
         const edgeTotal = eN;
         const edgeFlipFirst = !!window.__edgeFlipFirst;
-        const ed = new Float32Array((edgeTotal + contactEdges.length * 2) * ED_FLOATS);
+        const ed = new Uint32Array((edgeTotal + contactEdges.length * 2) * ED_FLOATS);
+        const edBuf = ed.buffer;
+        const ef32 = new Float32Array(edBuf);
+        const ei32 = new Int32Array(edBuf);
+        const ei16 = new Int16Array(edBuf);
+        const eu8 = new Uint8Array(edBuf);
         // ...and its provenance, four integers a row. Only the surface edges
         // have one: a contact is an annotation with its own endpoints and no
         // station behind it, so those rows are left at -1 and the refresh skips
@@ -6458,7 +6759,7 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKe
             ? new Int32Array((edgeTotal + contactEdges.length * 2) * ED_SRC).fill(-1)
             : null;
         let so = 0;
-        let eo = 0;
+        let ei = 0;
         let nBoundary = 0;
         let nCrease = 0;
         let nNonManifold = 0;
@@ -6553,7 +6854,7 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKe
             // which is what proves the diff is element by element rather than
             // a length or a count comparison. Off in every build but the
             // probe's - see tests/station_edges.py.
-            if (edgeFlipFirst && eo === 0) always = always === 2 ? 5 : 2;
+            if (edgeFlipFirst && ei === 0) always = always === 2 ? 5 : 2;
             else {
                 // |dot| because the two winding normals of a closed pair point
                 // opposite ways by construction; the ANGLE between the surfaces is
@@ -6608,63 +6909,41 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKe
                 // refreshEdgesFromStations picks between them from the letter
                 // THIS frame.
                 edgeSrc[so++] = creaseDeg < 180 ? Math.round(creaseCos * 1e6) : -1;
-                // ...and whether the letter decides it at all. 1 = a strip's
-                // cross edge, drawn while its piece is a Richardson strand and
-                // clipped otherwise; 0 = an edge whose existence is geometry.
                 edgeSrc[so++] = byLetter ? 1 : 0;
             }
-            ed[eo++] = eF[ef]; ed[eo++] = eF[ef + 1]; ed[eo++] = eF[ef + 2];
-            ed[eo++] = eF[ef + 3]; ed[eo++] = eF[ef + 4]; ed[eo++] = eF[ef + 5];
-            ed[eo++] = a2[0]; ed[eo++] = a2[1]; ed[eo++] = a2[2];
-            ed[eo++] = b2[0]; ed[eo++] = b2[1]; ed[eo++] = b2[2];
-            ed[eo++] = always;
-            // bit 1 = stick, bit 2 = use the extreme-corner rule
-            ed[eo++] = ((bits & EB_STICK) ? 1 : 0) + ((bits & EB_OUTER) ? 2 : 0);
-            ed[eo++] = eIn[eb + 3];
+            const ew = ei * EDGE_WORDS, eh = ei * EDGE_I16S, ebu = ei * EDGE_BYTES;
+            ef32[ew] = eF[ef]; ef32[ew + 1] = eF[ef + 1]; ef32[ew + 2] = eF[ef + 2];
+            ef32[ew + 3] = eF[ef + 3]; ef32[ew + 4] = eF[ef + 4]; ef32[ew + 5] = eF[ef + 5];
+            ei16[eh + 12] = _q15(a2[0]); ei16[eh + 13] = _q15(a2[1]); ei16[eh + 14] = _q15(a2[2]);
+            ei16[eh + 16] = _q15(b2[0]); ei16[eh + 17] = _q15(b2[1]); ei16[eh + 18] = _q15(b2[2]);
+            ef32[ew + 10] = eIn[eb + E_RES];
+            ef32[ew + 11] = eIn[eb + 3];
             const hasCol = (bits & EB_COL) !== 0;
-            ed[eo++] = hasCol ? eF[ef + 12] : 0;
-            ed[eo++] = hasCol ? eF[ef + 13] : 0;
-            ed[eo++] = hasCol ? eF[ef + 14] : 0;
-            ed[eo++] = 0;              // 0 = take uWidth, the outline's own weight
-            ed[eo++] = eIn[eb + E_RES];     // ...and whose residue it outlines
+            eu8[ebu + 48] = hasCol ? _u8(eF[ef + 12]) : 0;
+            eu8[ebu + 49] = hasCol ? _u8(eF[ef + 13]) : 0;
+            eu8[ebu + 50] = hasCol ? _u8(eF[ef + 14]) : 0;
+            eu8[ebu + 51] = ((always + 1) & 7) | ((bits & EB_STICK) ? 8 : 0) | ((bits & EB_OUTER) ? 16 : 0);
+            ef32[ew + 13] = 0;
+            ei++;
         }
-        // ---- CONTACTS ride through the same pass ---------------------------
-        // A contact is a flat bright stroke, not a surface: it is drawn from
-        // both sides, at its own width, in its own colour, and it is the one
-        // thing here that is annotation rather than structure. All of which is
-        // an ink instance with aAlways = 3, so it needs no second program - and
-        // it gets the depth test and the slope bias for free, which is what
-        // makes it pass behind the ribbon where it should.
-        // BORDER FIRST, CORE OVER IT. The ink pass writes colour with the
-        // depth mask off, so within one draw call the later instance simply
-        // paints over the earlier one - which is the same order the 2D pass
-        // strokes them in, and the reason neither needs a depth offset.
         const putContact = (c, always, col, w) => {
-            ed[eo++] = c.p0[0]; ed[eo++] = c.p0[1]; ed[eo++] = c.p0[2];
-            ed[eo++] = c.p1[0]; ed[eo++] = c.p1[1]; ed[eo++] = c.p1[2];
-            ed[eo++] = 0; ed[eo++] = 0; ed[eo++] = 1;      // normals: unused
-            ed[eo++] = 0; ed[eo++] = 0; ed[eo++] = 1;
-            ed[eo++] = always; ed[eo++] = 0; ed[eo++] = -1;   // not a stick, no slot
-            ed[eo++] = col[0]; ed[eo++] = col[1]; ed[eo++] = col[2];
-            ed[eo++] = w;
-            // A CONTACT IS ANNOTATION LAID ACROSS THE CHAIN and is not ghosted
-            // with either end: -1 is the row saying "no residue", which the
-            // shader reads as full coverage.
-            ed[eo++] = -1;
+            const ew = ei * EDGE_WORDS, eh = ei * EDGE_I16S, ebu = ei * EDGE_BYTES;
+            ef32[ew] = c.p0[0]; ef32[ew + 1] = c.p0[1]; ef32[ew + 2] = c.p0[2];
+            ef32[ew + 3] = c.p1[0]; ef32[ew + 4] = c.p1[1]; ef32[ew + 5] = c.p1[2];
+            ei16[eh + 12] = 0; ei16[eh + 13] = 0; ei16[eh + 14] = 32767;
+            ei16[eh + 16] = 0; ei16[eh + 17] = 0; ei16[eh + 18] = 32767;
+            ef32[ew + 10] = -1;
+            ef32[ew + 11] = -1;
+            eu8[ebu + 48] = _u8(col[0]); eu8[ebu + 49] = _u8(col[1]); eu8[ebu + 50] = _u8(col[2]);
+            eu8[ebu + 51] = (always + 1) & 7;
+            ef32[ew + 13] = w;
+            ei++;
         };
         if (wantOutline) for (const c of contactEdges) if (!c.noInk) putContact(c, 4, c.c, c.wA);
         for (const c of contactEdges) putContact(c, 3, c.c, c.wA);
-        // `continue` above leaves the tail of `ed` unwritten, so the instance count
-        // is what was actually filled, not the map size
-        partEdges = eo / ED_FLOATS;
-        // A CONTACT IS NOT AN OUTLINE. It rides through the ink pass because it
-        // is a stroke with a depth test, but it is annotation - it has to be
-        // drawn whether or not the drawing has outlines. The build already knew
-        // that (wantEdges above); the DRAW was gated on the outline alone, so
-        // the 3d preset, whose outline width is 0, showed no contacts at all
-        // on this path while the 2D pass drew them.
+        partEdges = ei;
         hasContacts = contactEdges.length > 0;
-        edUp = ed.subarray(0, eo);
+        edUp = ed.subarray(0, ei * ED_FLOATS);
         edSrcUp = edgeSrc ? edgeSrc.subarray(0, so) : null;
         window.__edgeStats = { edges: partEdges, boundary: nBoundary, crease: nCrease,
             faces: faces.length, interiorDropped: nInterior, nonManifoldDropped: nNonManifold,
@@ -7252,8 +7531,8 @@ function stationMeshOf(prims, trace, rot, centre, rich, liveCentre) {
 // WHERE THE SLOT SITS IN AN INSTANCE ROW. 48 floats: four corners, six frame
 // vectors, the three occlusion dots, the colour, and three flag words - the
 // slot is the first float of the third. Keep in step with the emit pass.
-const FILL_STRIDE = 48;
-const FILL_PAL_AT = 44;
+const FILL_STRIDE = 24;
+const FILL_PAL_AT = 23;
 
 /**
  * THE CONTACT STROKES, AS A KEY, for the part that carries them.
@@ -7442,7 +7721,7 @@ function makeResident(faces, scale, prm, lines, ribCap) {
         }
         const hasRibCap = (g === 0 && ribCap && ribCap.pieceCount > 0 && !rowsUnused);
         const totalFaceN = hasRibCap ? (ribCap.faceCount + face.length) : face.length;
-        const canKeep = rowsUnused || (totalFaceN * 192 <= MESH_KEEP_MAX_BYTES && !(hasRibCap && face.length > 0));
+        const canKeep = rowsUnused || (totalFaceN * FILL_BYTES <= MESH_KEEP_MAX_BYTES && !(hasRibCap && face.length > 0));
         const lKey = (g === 1) ? linesKeyOf(ln) : 0;
         const extraKey = lKey ^ (rowsUnused ? 0x5bf03635 : 0);
         const hdrHash = canKeep ? _ribbonHdrHash(totalFaceN, P0) : 0;
@@ -7519,11 +7798,13 @@ function makeResident(faces, scale, prm, lines, ribCap) {
  * palette change, never a fill and never a shape.
  */
 function patchPalette(part, face, RB) {
+    if (!part.fill || !part.fill.length) return;
+    const ff32 = new Float32Array(part.fill.buffer, part.fill.byteOffset, part.fill.length);
     let patched = 0;
     for (let i = 0; i < face.length; i++) {
         const want = face[i].pal === undefined ? -1 : face[i].pal;
         const at = i * FILL_STRIDE + FILL_PAL_AT;
-        if (part.fill[at] !== want) { part.fill[at] = want; patched++; }
+        if (ff32[at] !== want) { ff32[at] = want; patched++; }
     }
     if (RB) RB.palPatched = (RB.palPatched || 0) + patched;
 }
@@ -7560,7 +7841,7 @@ function installParts(parts, scale) {
     }
     const singleFill = (fillParts === 1);
     const singleCen = (cenParts === 1 && !stationDraw);
-    const fill = singleFill ? parts[onlyFillIdx].fill : new Float32Array(nFill);
+    const fill = singleFill ? parts[onlyFillIdx].fill : new Uint32Array(nFill);
     const cen = singleCen ? parts[onlyCenIdx].centroids : new Float32Array(nCen);
     let fo = 0; let co = 0;
     residentPartSpans = [];
@@ -7602,7 +7883,7 @@ function installParts(parts, scale) {
     // comments in this file were written against them on the strength of that
     // sentence. What is here is the array itself, which is strictly more than
     // a hash and is what a tolerance comparison needs.
-    if (window.__gpuDiag) window.__fill = fill;
+    if (window.__gpuDiag) window.__fill = _unpackFillRows(fill);
     // ...and kept for the station path, which needs the row it lifts its flags
     // and colours out of. Only while that path is switched on: it is the whole
     // mesh, 1.3 MB on a mid-sized protein, and pinning it for everyone to hold
@@ -7630,7 +7911,7 @@ function installParts(parts, scale) {
         if (edgeParts === 1 && !anyEdgeSrc) {
             ed = parts[onlyEdgeIdx].edges;
         } else {
-            ed = new Float32Array(nEdge);
+            ed = new Uint32Array(nEdge);
             edSrc = anyEdgeSrc ? new Int32Array(nEdge / ED_FLOATS * ED_SRC).fill(-1) : null;
             let eo = 0;
             let so = 0;
@@ -7671,7 +7952,7 @@ function installParts(parts, scale) {
     // large structure. See tests/station_edges.py.
     if (window.__edgeCapture) {
         window.__edgeCaptured = ed && edSrc
-            ? { ed: Float32Array.from(ed), edSrc: Int32Array.from(edSrc) }
+            ? { ed: _unpackEdgeRows(ed), edSrc: Int32Array.from(edSrc) }
             : null;
         window.__edgeCaptures = (window.__edgeCaptures || 0) + 1;
     }
@@ -7707,8 +7988,10 @@ function installParts(parts, scale) {
             }
             return acc;
         };
-        window.__meshDigest = { fill: rowHash(fill, 48), fillN: fill.length / 48,
-            edges: ed ? rowHash(ed, 19) : 0, edgeN: ed ? ed.length / 19 : 0 };
+        const uFill = _unpackFillRows(fill);
+        const uEd = ed ? _unpackEdgeRows(ed) : null;
+        window.__meshDigest = { fill: rowHash(uFill, 48), fillN: uFill.length / 48,
+            edges: uEd ? rowHash(uEd, 19) : 0, edgeN: uEd ? uEd.length / 19 : 0 };
     }
 
     // one texel per residue, sized to the structure
@@ -8289,20 +8572,37 @@ function makeResidentStations(mesh, fill) {
     // over 47,533 rows, which is what makes the choice a matter of route.
     const fromFill = fill.length > 0;
     const rows = fromFill
-        ? Math.min(mesh.faceCount, Math.floor(fill.length / 48))
+        ? Math.min(mesh.faceCount, Math.floor(fill.byteLength / FILL_BYTES))
         : mesh.faceCount;
     const data = fromFill ? new Float32Array(rows * STATION_ROW)
         : stationRowsFromFaces(stationFillFaces, rows);
     if (!data) return null;
+    const fBuf = fromFill ? fill.buffer : null;
+    const fOff = fromFill ? fill.byteOffset : 0;
+    const fi16 = fromFill ? new Int16Array(fBuf, fOff, rows * FILL_I16S) : null;
+    const fu8 = fromFill ? new Uint8Array(fBuf, fOff, rows * FILL_BYTES) : null;
+    const ff32 = fromFill ? new Float32Array(fBuf, fOff, rows * FILL_WORDS) : null;
     for (let f = 0; f < rows; f++) {
         const o = f * STATION_ROW;
         data[o] = mesh.faceStation[f];
         data[o + 1] = mesh.faceSurf[f];
         data[o + 2] = mesh.facePiece[f];
         if (!fromFill) continue;
-        const q = f * 48;
-        data[o + 3] = fill[q + 33]; data[o + 4] = fill[q + 34]; data[o + 5] = fill[q + 35];
-        for (let k = 0; k < 12; k++) data[o + 6 + k] = fill[q + 36 + k];
+        const fw = f * FILL_WORDS, fh = f * FILL_I16S, fb = f * FILL_BYTES;
+        data[o + 3] = fu8[fb + 80]; data[o + 4] = fu8[fb + 81]; data[o + 5] = fu8[fb + 82];
+        data[o + 6] = fi16[fh + 39] / 32767;
+        const fl = fu8[fb + 84];
+        data[o + 7] = (fl & 1) ? 1 : 0;
+        data[o + 8] = fu8[fb + 86] * 0.01;
+        data[o + 9] = (fl & 2) ? 1 : 0;
+        data[o + 10] = (fl & 4) ? 1 : 0;
+        data[o + 11] = (fl & 8) ? 1 : 0;
+        data[o + 12] = (fl & 16) ? 1 : 0;
+        data[o + 13] = ff32[fw + 22];
+        data[o + 14] = ff32[fw + 23];
+        data[o + 15] = fu8[fb + 83];
+        data[o + 16] = fu8[fb + 85];
+        data[o + 17] = (fl & 32) ? 1 : 0;
     }
     // 🔴 THE SAME FIFTEEN FLOATS, DERIVED THE OTHER WAY, AND COMPARED. The row
     // above is lifted out of the instance row on the argument that facesOf
@@ -8510,7 +8810,7 @@ function installStations(mesh, fill) {
     // ...counted from whichever source the rows will come from. An empty fill
     // means the ribbon's rows were never built (see makeResident), and the face
     // list is then what has to cover the table.
-    const rows = (fill && fill.length) ? Math.floor(fill.length / 48)
+    const rows = (fill && fill.length) ? Math.floor(fill.length / FILL_STRIDE)
         : (stationFillFaces ? stationFillFaces.length : 0);
     if (!mesh || !mesh.faceCount || mesh.faceCount > rows) {
         stationRefusal = `the station table describes ${mesh ? mesh.faceCount : 0}`
@@ -8763,6 +9063,7 @@ function clipOpenWelds(mesh, ed) {
         }
         return false;
     };
+    const eu8 = new Uint8Array(ed.buffer, ed.byteOffset, ed.byteLength);
     let clipped = 0;
     for (let x = 0; x < oppWeldRows.length; x += 1) {
         const r = oppWeldRows[x];
@@ -8776,7 +9077,7 @@ function clipOpenWelds(mesh, ed) {
         stationCornerInto(mesh, faceA, ((oa % 12) / 3) | 0, _weldA);
         stationCornerInto(mesh, faceB, ((ob % 12) / 3) | 0, _weldB);
         if (!near(_weldA, other) || !near(_weldB, other)) {
-            ed[r * ED_FLOATS + 12] = -1;
+            eu8[r * EDGE_BYTES + 51] &= ~7;
             clipped += 1;
         }
     }
@@ -8798,6 +9099,11 @@ function refreshEdgesFromStations(mesh) {
     if (!ed || !edSrc) { lastEdgeRefresh.why = 'no ed or edSrc'; return false; }
     const st = mesh.stations;
     const rows = ed.length / ED_FLOATS;
+    const edBuf = ed.buffer, edOff = ed.byteOffset;
+    const ef32 = new Float32Array(edBuf, edOff, rows * EDGE_WORDS);
+    const ei16 = new Int16Array(edBuf, edOff, rows * EDGE_I16S);
+    const eu8 = new Uint8Array(edBuf, edOff, rows * EDGE_BYTES);
+    const inv15 = 1 / 32767;
     lastEdgeRefresh.rows = rows;
     if (edSrc.length < rows * ED_SRC) {
         lastEdgeRefresh.why = `edSrc holds ${edSrc.length} for ${rows} rows`;
@@ -8935,105 +9241,65 @@ function refreshEdgesFromStations(mesh) {
             pax = pa[0]; pay = pa[1]; paz = pa[2];
             pbx = pb[0]; pby = pb[1]; pbz = pb[2];
         }
-        const base = r * ED_FLOATS;
-        // 🔴 THE SELF-CHECK IS OFF UNLESS ASKED FOR. `worstMoved` is how far
-        // this rule moved what the edge pass had written, and it is only
-        // MEANINGFUL at install - refreshed against the very mesh it was built
-        // from it must be zero, and on any other frame it is whatever the
-        // geometry moved. It was being computed on every row of every frame: six
-        // reads, six absolute values and six comparisons a row, 15,688 rows on
-        // 1TIM, for a number nothing reads unless a probe asks. `window
-        // .__edgeSelfCheck = 1` turns it back on.
+        const ew = r * EDGE_WORDS, eh = r * EDGE_I16S, ebu = r * EDGE_BYTES;
         if (selfCheck) {
             pa[0] = pax; pa[1] = pay; pa[2] = paz;
             pb[0] = pbx; pb[1] = pby; pb[2] = pbz;
             for (let a = 0; a < 3; a += 1) {
-                const d0 = Math.abs(ed[base + a] - pa[a]);
-                const d1 = Math.abs(ed[base + 3 + a] - pb[a]);
+                const d0 = Math.abs(ef32[ew + a] - pa[a]);
+                const d1 = Math.abs(ef32[ew + 3 + a] - pb[a]);
                 if (d0 > worstMoved) worstMoved = d0;
                 if (d1 > worstMoved) worstMoved = d1;
             }
         }
-        ed[base] = pax; ed[base + 1] = pay; ed[base + 2] = paz;
-        ed[base + 3] = pbx; ed[base + 4] = pby; ed[base + 5] = pbz;
+        ef32[ew] = pax; ef32[ew + 1] = pay; ef32[ew + 2] = paz;
+        ef32[ew + 3] = pbx; ef32[ew + 4] = pby; ef32[ew + 5] = pbz;
         if (fa >= 0 && fa < faceCount && edgeNormalOk[fa]) {
             const b = fa * 3;
             if (selfCheck) {
                 for (let a = 0; a < 3; a += 1) {
-                    const d = Math.abs(ed[base + 6 + a] - edgeNormals[b + a]);
+                    const d = Math.abs(ei16[eh + 12 + a] * inv15 - edgeNormals[b + a]);
                     if (d > worstMoved) worstMoved = d;
                 }
             }
-            ed[base + 6] = edgeNormals[b];
-            ed[base + 7] = edgeNormals[b + 1];
-            ed[base + 8] = edgeNormals[b + 2];
+            ei16[eh + 12] = _q15(edgeNormals[b]);
+            ei16[eh + 13] = _q15(edgeNormals[b + 1]);
+            ei16[eh + 14] = _q15(edgeNormals[b + 2]);
         }
         if (fb >= 0 && fb < faceCount && edgeNormalOk[fb]) {
             const b = fb * 3;
             if (selfCheck) {
                 for (let a = 0; a < 3; a += 1) {
-                    const d = Math.abs(ed[base + 9 + a] - edgeNormals[b + a]);
+                    const d = Math.abs(ei16[eh + 16 + a] * inv15 - edgeNormals[b + a]);
                     if (d > worstMoved) worstMoved = d;
                 }
             }
-            ed[base + 9] = edgeNormals[b];
-            ed[base + 10] = edgeNormals[b + 1];
-            ed[base + 11] = edgeNormals[b + 2];
+            ei16[eh + 16] = _q15(edgeNormals[b]);
+            ei16[eh + 17] = _q15(edgeNormals[b + 1]);
+            ei16[eh + 18] = _q15(edgeNormals[b + 2]);
         }
-        // 🔴 AND THE CREASE TEST IS REDONE, because the angle between two faces
-        // moves with them. A boundary is topological - fewer than two incident
-        // faces - and keeps whatever it was given; a crease is an angle, and
-        // frozen at the build frame it draws a line where the surfaces have
-        // since flattened, or drops one where they have folded. It was 0.0624%
-        // of the pixels at a worst channel of 86: a handful of outline segments
-        // flickering on and off through an animation.
-        //
-        // The edge SET does not change - only this flag - so the topology the
-        // whole path depends on is untouched.
-        // 🔴 AND THE THRESHOLD FOLLOWS THE LETTER, THIS FRAME. A strand's
-        // broad face and its pale side meet at 90 degrees and that corner has
-        // to be inked; a loop bends a few degrees between stations and must not
-        // be. Which rule applies is therefore a question about the letter, and
-        // the letter moves - so it is asked here rather than baked. `cCosM` is
-        // the look's plain threshold, or -1 where the plain rule is off.
         const isStrandEdge = (fa >= 0 && fa < faceCount && edgeFaceStrand[fa] !== 0)
             || (fb >= 0 && fb < faceCount && edgeFaceStrand[fb] !== 0);
         const richNow = edgeRichPreset && isStrandEdge;
         const cM = richNow ? RICH_CREASE_M : cCosM;
-        // 🔴 AND "NO RULE" IS A VERDICT, NOT A REASON TO KEEP THE OLD ONE.
-        // This was gated on `cCosM >= 0`, so an edge whose crease rule is off
-        // this frame was simply not revisited and kept whatever the build
-        // frame decided - which for a residue that WAS a strand is 2, an inked
-        // crease, on a loop. The rule being off means there is no crease here;
-        // that is 0, and it has to be written.
         if (nCount >= 2) {
-            const was = ed[base + 12];
+            const was = (eu8[ebu + 51] & 7) - 1;
             let now = 0;
             if (cM >= 0) {
-                const d2 = Math.abs(ed[base + 6] * ed[base + 9]
-                    + ed[base + 7] * ed[base + 10] + ed[base + 8] * ed[base + 11]);
+                const d2 = Math.abs(
+                    (ei16[eh + 12] * ei16[eh + 16]
+                        + ei16[eh + 13] * ei16[eh + 17]
+                        + ei16[eh + 14] * ei16[eh + 18]) * (inv15 * inv15));
                 now = (d2 < cM / 1e6) ? 2 : 0;
             }
             if (was !== now) alwaysMoved += 1;
-            ed[base + 12] = now;
+            eu8[ebu + 51] = (eu8[ebu + 51] & ~7) | ((now + 1) & 7);
         }
-        // 🔴 AND A CROSS EDGE IS DECIDED BY THE LETTER, THIS FRAME. A
-        // Richardson strand draws the crease between its broad face and its
-        // pale side; a loop does not, and used to say so by not having a row at
-        // all - so a residue becoming a strand changed the edge SET, which is a
-        // rebuild. The row exists either way now and this turns it on and off:
-        // -1 is clipped in the vertex shader before it costs a fragment.
-        //
-        // EITHER piece, because the row is welded from two faces and the bit
-        // was OR'd across them at build - a cross edge between a strand's last
-        // face and the loop's first belongs to the strand.
         if (byLetter) {
-            const was2 = ed[base + 12];
-            const now2 = isStrandEdge ? (ed[base + 12] < 0 ? 2 : ed[base + 12]) : -1;
+            const was2 = (eu8[ebu + 51] & 7) - 1;
+            const now2 = isStrandEdge ? (was2 < 0 ? 2 : was2) : -1;
             if (was2 !== now2) alwaysMoved += 1;
-            ed[base + 12] = now2;
-            // ...and the one-sided ones are looked at again below, once every
-            // row's geometry for this frame is written.
+            eu8[ebu + 51] = (eu8[ebu + 51] & ~7) | ((now2 + 1) & 7);
             if (nCount < 2) {
                 const ia = ((oa % 12) / 3) | 0;
                 oneSidedAt[oneSidedN] = mesh.faceStation[faceA]
@@ -9041,9 +9307,6 @@ function refreshEdgesFromStations(mesh) {
                 oneSided[oneSidedN++] = r;
             }
         }
-        // ...and every row is filed under its face's station, so a lone edge can
-        // find whatever else lies where it does without comparing itself
-        // against all seven thousand.
         {
             const st0 = mesh.faceStation[faceA];
             if (st0 >= 0 && st0 < stationN) {
@@ -9052,38 +9315,11 @@ function refreshEdgesFromStations(mesh) {
         }
         touched += 1;
     }
-    // 🔴 A LONE CROSS EDGE ASKS WHETHER THE OTHER SLAB HAS ARRIVED, THIS FRAME.
-    //
-    // A strip's cross edge gets two incident faces only where the two slabs'
-    // corners COINCIDE, because the edge table is keyed by position. A piece
-    // boundary normally carries a real gap - measured over every lone cross
-    // edge on _traj_3ptb.pdb, the nearest opposing row is 0.08 to 0.73 A away,
-    // median 0.25 - so the slab really does step and the line at the shoulder
-    // is right. One face means boundary, and a boundary is drawn.
-    //
-    // The letter can close that gap. When the loop between two strands becomes
-    // a strand the two halves land on each other, the surface is continuous,
-    // and the line should go - but the verdict was baked at build and the crease
-    // test cannot revisit it, being gated on having two faces. That is a line
-    // across a merged sheet, at the gap that closed.
-    //
-    // So ask the build's own question again, against this frame's geometry: is
-    // there another row in the same place? Zero against a median of 0.25 A is
-    // not a close call, and only the lone cross edges are compared - 240 of
-    // 7,016 rows here - so the pass is a few thousand distance tests and no
-    // allocation.
     if (oneSidedN > 0) {
         const TOL = 0.02;
-        // 🔴 BUCKETED BY STATION, because a pair that coincides is a pair at a
-        // piece boundary and the two halves are one station apart - so the
-        // candidates for a row at station S are the lone rows at S-1, S and
-        // S+1, and never the whole list. Comparing every lone row against every
-        // other is 228 of them on _traj_3ptb.pdb and fine; it is quadratic, and
-        // the count follows the number of secondary-structure elements, so a
-        // thousand-residue cartoon would pay for it.
         for (let x = 0; x < oneSidedN; x += 1) {
-            const rx = oneSided[x]; const bx = rx * ED_FLOATS;
-            if (ed[bx + 12] < 0) continue;              // already clipped
+            const rx = oneSided[x]; const bx = rx * EDGE_WORDS;
+            if ((eu8[rx * EDGE_BYTES + 51] & 7) === 0) continue;
             const at = oneSidedAt[x];
             let found = false;
             for (let dz = -2; dz <= 2 && !found; dz += 1) {
@@ -9091,18 +9327,17 @@ function refreshEdgesFromStations(mesh) {
                 if (cell < 0 || cell >= stationN) continue;
                 for (let ry = allRowHead[cell]; ry >= 0; ry = allRowNext[ry]) {
                 if (ry === rx) continue;
-                const by = ry * ED_FLOATS;
-                // either orientation - the two halves are wound opposite ways
+                const by = ry * EDGE_WORDS;
                 const s0 = Math.max(
-                    Math.abs(ed[bx] - ed[by]), Math.abs(ed[bx + 1] - ed[by + 1]),
-                    Math.abs(ed[bx + 2] - ed[by + 2]), Math.abs(ed[bx + 3] - ed[by + 3]),
-                    Math.abs(ed[bx + 4] - ed[by + 4]), Math.abs(ed[bx + 5] - ed[by + 5]));
+                    Math.abs(ef32[bx] - ef32[by]), Math.abs(ef32[bx + 1] - ef32[by + 1]),
+                    Math.abs(ef32[bx + 2] - ef32[by + 2]), Math.abs(ef32[bx + 3] - ef32[by + 3]),
+                    Math.abs(ef32[bx + 4] - ef32[by + 4]), Math.abs(ef32[bx + 5] - ef32[by + 5]));
                 const s1 = Math.max(
-                    Math.abs(ed[bx] - ed[by + 3]), Math.abs(ed[bx + 1] - ed[by + 4]),
-                    Math.abs(ed[bx + 2] - ed[by + 5]), Math.abs(ed[bx + 3] - ed[by]),
-                    Math.abs(ed[bx + 4] - ed[by + 1]), Math.abs(ed[bx + 5] - ed[by + 2]));
+                    Math.abs(ef32[bx] - ef32[by + 3]), Math.abs(ef32[bx + 1] - ef32[by + 4]),
+                    Math.abs(ef32[bx + 2] - ef32[by + 5]), Math.abs(ef32[bx + 3] - ef32[by]),
+                    Math.abs(ef32[bx + 4] - ef32[by + 1]), Math.abs(ef32[bx + 5] - ef32[by + 2]));
                 if (s0 < TOL || s1 < TOL) {
-                    ed[bx + 12] = -1; alwaysMoved += 1;
+                    eu8[rx * EDGE_BYTES + 51] &= ~7; alwaysMoved += 1;
                     found = true; break;
                 }
                 }
@@ -9746,9 +9981,9 @@ function refreshSticksFrom(prims, scale, prm) {
         const eLen = part.edges ? part.edges.length : 0;
         if (part.fill.length !== span.fillLen || eLen !== span.edgeLen
             || part.centroids.length !== span.cenLen) {
-            lastStickRefresh.why = `part ${si} rebuilt to ${part.fill.length / 48}`
+            lastStickRefresh.why = `part ${si} rebuilt to ${part.fill.length / FILL_STRIDE}`
                 + ` rows and ${eLen / ED_FLOATS} edges, against`
-                + ` ${span.fillLen / 48} and ${span.edgeLen / ED_FLOATS}`;
+                + ` ${span.fillLen / FILL_STRIDE} and ${span.edgeLen / ED_FLOATS}`;
             return false;
         }
         made.push({ span, part });
@@ -9764,7 +9999,7 @@ function refreshSticksFrom(prims, scale, prm) {
             invalidateShadeRange(false);
         }
         if (part.rad > rad) rad = part.rad;
-        lastStickRefresh.rows += part.fill.length / 48;
+        lastStickRefresh.rows += part.fill.length / FILL_STRIDE;
         // 🔴 THE OUTLINE GOES INTO THE KEPT ARRAY AS WELL AS THE BUFFER.
         // refreshEdgesFromStations rewrites the ribbon's edges in residentEdges.ed
         // and then uploads the WHOLE array - so a stick edge written only to the
@@ -9966,7 +10201,7 @@ function drawResident(cv, prm, prmAO) {
         gl.clearDepth(1.0);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     }
-    const stride = (useStations ? STATION_ROW : 48) * 4;
+    const stride = (useStations ? STATION_ROW : FILL_STRIDE) * 4;
     const ul = getPDrawULocs(P);
     const activeVbo = useStations ? residentStations.buf : buf3;
     let activeVao = null;
@@ -9984,16 +10219,7 @@ function drawResident(cv, prm, prmAO) {
             bindVaoAttr('aFlags0', 4, 24); bindVaoAttr('aFlags1', 4, 40); bindVaoAttr('aFlags2', 4, 56);
         });
     } else {
-        activeVao = getOrCreateVAO(P, activeVbo, () => {
-            const locs = getP3AttrLocs(P);
-            for (let i = 0; i < 15; i++) {
-                const l = locs[i];
-                if (l < 0) continue;
-                gl.enableVertexAttribArray(l);
-                gl.vertexAttribPointer(l, P3_ATTR_SIZES[i], gl.FLOAT, false, stride, P3_ATTR_OFFS[i]);
-                gl.vertexAttribDivisor(l, 1);
-            }
-        });
+        activeVao = getOrCreateVAO(P, activeVbo, () => bindPackedFillVAO(P, 0));
     }
     if (useStations) {
         gl.activeTexture(gl.TEXTURE4);
@@ -10101,29 +10327,13 @@ function drawResident(cv, prm, prmAO) {
     tmEnd(tmS);
     if (useStations && residentStations.count < resident.count) {
         const restAt = (residentPartSpans && residentPartSpans[1]
-            ? residentPartSpans[1].fillAt : residentStations.count * 48) * 4;
+            ? residentPartSpans[1].fillAt : residentStations.count * FILL_STRIDE) * 4;
         gl.useProgram(prog3);
-        getOrCreateVAO('rest:' + restAt, buf3, () => {
-            const bindRest = (name, size, off) => {
-                const l = aLoc(prog3, name);
-                if (l < 0) return;
-                gl.enableVertexAttribArray(l);
-                gl.vertexAttribPointer(l, size, gl.FLOAT, false, 48 * 4, restAt + off);
-                gl.vertexAttribDivisor(l, 1);
-            };
-            bindRest('aC0', 3, 0); bindRest('aC1', 3, 12);
-            bindRest('aC2', 3, 24); bindRest('aC3', 3, 36);
-            bindRest('aNA', 3, 48); bindRest('aNB', 3, 60);
-            bindRest('aTA', 3, 72); bindRest('aTB', 3, 84);
-            bindRest('aFlatN', 3, 96); bindRest('aFlatShade', 3, 108);
-            bindRest('aDots', 3, 120); bindRest('aBase', 3, 132);
-            bindRest('aFlags0', 4, 144); bindRest('aFlags1', 4, 160);
-            bindRest('aFlags2', 4, 176);
-        });
+        getOrCreateVAO('rest:' + restAt, buf3, () => bindPackedFillVAO(prog3, restAt));
         mirrorUniforms(P, prog3);
         gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0,
             resident.count - residentStations.count);
-        if (restAt !== residentStations.count * 48 * 4) {
+        if (restAt !== residentStations.count * FILL_BYTES) {
             window.__tailSpanDiffered = (window.__tailSpanDiffered || 0) + 1;
         }
         gl.bindVertexArray(null);
@@ -10148,19 +10358,7 @@ function drawInk(cv, prm) {
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LESS);
     gl.depthMask(false);            // ink must not occlude ink
-    const stride = ED_FLOATS * 4;
-    getOrCreateVAO(progInk, bufInk, () => {
-        const binds = [['aP0', 3, 0], ['aP1', 3, 12], ['aN0', 3, 24],
-            ['aN1', 3, 36], ['aAlways', 1, 48], ['aEdgeStick', 1, 52], ['aEdgePal', 1, 56],
-            ['aEdgeCol', 3, 60], ['aEdgeW', 1, 72], ['aEdgeRes', 1, 76]];
-        for (const [nm, sz, off] of binds) {
-            const l = aLoc(progInk, nm);
-            if (l < 0) continue;
-            gl.enableVertexAttribArray(l);
-            gl.vertexAttribPointer(l, sz, gl.FLOAT, false, stride, off);
-            gl.vertexAttribDivisor(l, 1);
-        }
-    });
+    getOrCreateVAO(progInk, bufInk, () => bindPackedInkVAO(progInk));
     const R = currentRot();
     const ulI = getPInkULocs(progInk);
     gl.uniformMatrix3fv(ulI.uRot, false, setRotMat3(R));
@@ -15136,6 +15334,15 @@ window.py2dmolCartoonGPU = {
             gl.deleteFramebuffer(fb);
             return ok ? Array.from(out) : null;
         };
+        const readPackedU32 = (b, words) => {
+            if (!b || !(words > 0)) return null;
+            const out = new Uint32Array(words);
+            gl.bindBuffer(gl.ARRAY_BUFFER, b);
+            gl.getBufferSubData(gl.ARRAY_BUFFER, 0, out);
+            return out;
+        };
+        const rawFill = readPackedU32(buf3, resident ? resident.count * FILL_WORDS : 0);
+        const rawEdge = readPackedU32(bufInk, edgeCount * EDGE_WORDS);
         return {
             palette: readByte(palTex, palW, palH),
             vis: readByte(visTex, visW, visH),
@@ -15145,20 +15352,14 @@ window.py2dmolCartoonGPU = {
                 Math.max(1, residentStations.pieceCount * 2)) : null,
             rowBuf: residentStations ? readBuf(residentStations.buf,
                 residentStations.count * STATION_ROW) : null,
-            fillBuf: readBuf(buf3, resident ? resident.count * FILL_STRIDE : 0),
+            fillBuf: rawFill ? Array.from(_unpackFillRows(rawFill)) : null,
             // 🔴 AND THE OUTLINE BUFFER, which nothing compared for two
             // sessions. The ink pass draws whether or not the outline is
             // switched on - a contact is not an outline - so a probe that set
             // outlineMode off and concluded "it is not the outline" was
             // comparing pictures that both still had one.
-            inkBuf: readBuf(bufInk, edgeCount * ED_FLOATS),
-            // ...AND HOW WIDE A ROW IS, because a reader that knows it by
-            // heart is a third copy of a number that must agree. It was 19 in
-            // tests/sheet_merge.py and the row grew to 20 for the outline's
-            // residue: the probe strode into the middle of each row and
-            // reported 154 outlines drawn across a merged sheet - the fault it
-            // exists for, wearing the fix.
-            edgeFloats: ED_FLOATS,
+            inkBuf: rawEdge ? Array.from(_unpackEdgeRows(rawEdge)) : null,
+            edgeFloats: 20,
             edSrc: residentEdges && residentEdges.edSrc ? Array.from(residentEdges.edSrc) : null,
         };
     },
