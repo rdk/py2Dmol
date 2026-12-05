@@ -4423,14 +4423,34 @@ let _bmEmVal = new Int32Array(0);
 let _bmFsKeyA = new Uint32Array(0);
 let _bmFsKeyB = new Uint32Array(0);
 let _bmFsVal = new Int32Array(0);
+let _bmGhLo = new Uint32Array(0);
+let _bmGhHi = new Uint32Array(0);
+let _bmGhFi = new Uint32Array(0);
 
-function _bmPow2(n) {
-    let p = 1024;
+function _bmPow2(n, minPow) {
+    let p = minPow || 1024;
     while (p < n) p <<= 1;
     return p;
 }
 
-function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
+function _ribbonHashFromM(M, faces, hdrHash) {
+    let kh = hdrHash >>> 0;
+    for (let fi = 0; fi < faces.length; fi++) {
+        const f = faces[fi];
+        const mb = fi * 12;
+        kh = (Math.imul(kh, 31) + ((M[mb] * 64) | 0)) | 0;
+        kh = (Math.imul(kh, 31) + ((M[mb + 1] * 64) | 0)) | 0;
+        kh = (Math.imul(kh, 31) + ((M[mb + 2] * 64) | 0)) | 0;
+        kh = (Math.imul(kh, 31) + ((M[mb + 6] * 64) | 0)) | 0;
+        kh = (Math.imul(kh, 31) + ((M[mb + 7] * 64) | 0)) | 0;
+        kh = (Math.imul(kh, 31) + (f.c ? (f.c.r | 0) : 0)) | 0;
+        kh = (Math.imul(kh, 31) + ((f.res || 0) | 0)) | 0;
+        kh = (Math.imul(kh, 31) + (f.two ? 1 : 0)) | 0;
+    }
+    return kh >>> 0;
+}
+
+function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKeepHdr) {
     const P0 = prm || defaultParams();
     if (P0.ortho !== undefined) setOrtho(P0.ortho);
     // Stage timings, for finding what a build actually spends its time on.
@@ -4765,9 +4785,10 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
     ) >>> 0;
     const wantEdges = !!P0.ink || contactEdges.length > 0;
     const retainScratch = nFaces <= 65536;
+    const scProbeOn = !!window.__scProbe;
     let H = null;
     let hasH = null;
-    if (wantEdges) {
+    if (wantEdges && scProbeOn) {
         const needH = nFaces * 4;
         H = _bmH.length >= needH ? _bmH : new Uint32Array(needH);
         hasH = _bmHasH.length >= nFaces ? _bmHasH : new Uint8Array(nFaces);
@@ -4777,7 +4798,9 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
         }
         hasH.fill(0, 0, nFaces);
     }
-    let gCap = wantEdges ? Math.max(1024, (faces.length * 2.5) | 0) : 0;
+    const deferGhost = !stationDraw && !scProbeOn;
+    const edgeFactor = deferGhost ? (nFaces > 4096 ? 1.65 : 2.5) : 2.5;
+    let gCap = wantEdges ? Math.max(1024, (faces.length * edgeFactor) | 0) : 0;
     let gN = 0;
     let gHead = null;
     let gTail = null;
@@ -4804,9 +4827,11 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
     };
     const gGrow = () => {
         if (typeof window !== 'undefined') window.__gGrow = (window.__gGrow || 0) + 1;
-        gCap *= 2;
-        const h2 = new Int32Array(gCap); h2.set(gHead); gHead = h2;
-        const t2 = new Int32Array(gCap); t2.set(gTail); gTail = t2;
+        const oldN = gN > 0 ? gN - 1 : 0;
+        while (gCap < gN) gCap *= 2;
+        if (gHead.length >= gCap && gTail.length >= gCap) return;
+        const h2 = new Int32Array(gCap); h2.set(gHead.subarray(0, oldN)); gHead = h2;
+        const t2 = new Int32Array(gCap); t2.set(gTail.subarray(0, oldN)); gTail = t2;
         if (retainScratch && gCap <= 262144) { _bmGHead = h2; _bmGTail = t2; }
     };
     const E_F = 15;
@@ -4826,6 +4851,9 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
     if (wantEdges) {
         gHead = _bmGHead.length >= gCap ? _bmGHead : new Int32Array(gCap);
         gTail = _bmGTail.length >= gCap ? _bmGTail : new Int32Array(gCap);
+        if (gHead.length > gCap && gTail.length > gCap) {
+            gCap = Math.min(gHead.length, gTail.length);
+        }
         if (retainScratch) {
             if (gHead !== _bmGHead) _bmGHead = gHead;
             if (gTail !== _bmGTail) _bmGTail = gTail;
@@ -4845,6 +4873,13 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
         eIn = _bmEIn.length >= needEI ? _bmEIn : new Int32Array(needEI);
         eHi = _bmEHi.length >= eCap ? _bmEHi : new Uint32Array(eCap);
         eNext = _bmENext.length >= eCap ? _bmENext : new Int32Array(eCap);
+        const minSharedE = Math.min(
+            Math.floor(eF.length / E_F),
+            Math.floor(eIn.length / E_I),
+            eHi.length,
+            eNext.length
+        );
+        if (minSharedE > eCap) eCap = minSharedE;
         if (retainScratch) {
             if (eF !== _bmEF) _bmEF = eF;
             if (eIn !== _bmEIn) _bmEIn = eIn;
@@ -4854,11 +4889,12 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
     }
     const eGrow = () => {
         if (typeof window !== 'undefined') window.__eGrow = (window.__eGrow || 0) + 1;
-        eCap *= 2;
-        const f2 = new Float32Array(eCap * E_F); f2.set(eF); eF = f2;
-        const i2 = new Int32Array(eCap * E_I); i2.set(eIn); eIn = i2;
-        const h2 = new Uint32Array(eCap); h2.set(eHi); eHi = h2;
-        const n2 = new Int32Array(eCap); n2.set(eNext); eNext = n2;
+        const oldN = eN > 0 ? eN - 1 : 0;
+        while (eCap < eN) eCap *= 2;
+        const f2 = new Float32Array(eCap * E_F); f2.set(eF.subarray(0, oldN * E_F)); eF = f2;
+        const i2 = new Int32Array(eCap * E_I); i2.set(eIn.subarray(0, oldN * E_I)); eIn = i2;
+        const h2 = new Uint32Array(eCap); h2.set(eHi.subarray(0, oldN)); eHi = h2;
+        const n2 = new Int32Array(eCap); n2.set(eNext.subarray(0, oldN)); eNext = n2;
         if (retainScratch && eCap <= 262144) {
             _bmEF = f2; _bmEIn = i2; _bmEHi = h2; _bmENext = n2;
         }
@@ -5219,12 +5255,26 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
         //
         let hasStepQuad = false;
         let nCaps = 0; let nRibs = 0;
+        let nWeldCand = 0;
+        const weldCands = (!scProbeOn && wantOutline) ? new Int32Array(Math.min(nFaces, 65536)) : null;
+        let weldList = weldCands;
         for (let fi = 0; fi < faces.length; fi++) {
             const f = faces[fi];
             if (f.surf !== undefined) {
                 if (f.surf >= 4) nCaps += 1; else nRibs += 1;
             }
             if (f.gA && f.gB) hasStepQuad = true;
+            if (f.cap || f.stick || f.plate || f.surf === undefined) {
+                if (weldList) {
+                    if (nWeldCand >= weldList.length) {
+                        const wl2 = new Int32Array(nFaces);
+                        wl2.set(weldList);
+                        weldList = wl2;
+                    }
+                    weldList[nWeldCand] = fi;
+                }
+                nWeldCand += 1;
+            }
         }
         if (hasStepQuad) {
             const normDonor = new Map();
@@ -5243,8 +5293,8 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
             }
         }
         let nInterior = 0;
-        if (wantOutline) {
-            const fsCap = _bmPow2(nFaces * 2);
+        if (wantOutline && (scProbeOn || nWeldCand > 0)) {
+            const fsCap = _bmPow2(scProbeOn ? nFaces * 2 : nWeldCand * 2, scProbeOn ? 1024 : 64);
             const fsMask = fsCap - 1;
             const fsKeyA = _bmFsKeyA.length >= fsCap ? _bmFsKeyA : new Uint32Array(fsCap);
             const fsKeyB = _bmFsKeyB.length >= fsCap ? _bmFsKeyB : new Uint32Array(fsCap);
@@ -5255,19 +5305,22 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
                 if (fsVal !== _bmFsVal) _bmFsVal = fsVal;
             }
             fsVal.fill(-1, 0, fsCap);
-            const scProbeOn = !!window.__scProbe;
-            for (let fi = 0; fi < faces.length; fi++) {
+            const loopLim = scProbeOn ? faces.length : nWeldCand;
+            for (let wi = 0; wi < loopLim; wi++) {
+                const fi = scProbeOn ? wi : weldList[wi];
                 const f = faces[fi];
                 if (!hasM[fi]) continue;
+                if (f.sheetA && f.sheetB) continue;
                 const base = fi * 12;
                 const c0 = (Math.imul(Math.round(M[base] * hashQ), 73856093) ^ Math.imul(Math.round(M[base + 1] * hashQ), 19349663) ^ Math.imul(Math.round(M[base + 2] * hashQ), 83492791)) >>> 0;
                 const c1 = (Math.imul(Math.round(M[base + 3] * hashQ), 73856093) ^ Math.imul(Math.round(M[base + 4] * hashQ), 19349663) ^ Math.imul(Math.round(M[base + 5] * hashQ), 83492791)) >>> 0;
                 const c2 = (Math.imul(Math.round(M[base + 6] * hashQ), 73856093) ^ Math.imul(Math.round(M[base + 7] * hashQ), 19349663) ^ Math.imul(Math.round(M[base + 8] * hashQ), 83492791)) >>> 0;
                 const c3 = (Math.imul(Math.round(M[base + 9] * hashQ), 73856093) ^ Math.imul(Math.round(M[base + 10] * hashQ), 19349663) ^ Math.imul(Math.round(M[base + 11] * hashQ), 83492791)) >>> 0;
-                const hb = fi * 4;
-                H[hb] = c0; H[hb + 1] = c1; H[hb + 2] = c2; H[hb + 3] = c3;
-                hasH[fi] = 1;
-                if (f.sheetA && f.sheetB) continue;
+                if (H) {
+                    const hb = fi * 4;
+                    H[hb] = c0; H[hb + 1] = c1; H[hb + 2] = c2; H[hb + 3] = c3;
+                    hasH[fi] = 1;
+                }
                 const a = (c0 + c1 + c2 + c3) >>> 0;
                 const b = (1 ^ c0 ^ c1 ^ c2 ^ c3) >>> 0;
                 if (scProbeOn) f._fkey = a * 4294967296 + b;
@@ -5311,6 +5364,19 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
         const ownLo = new Uint32Array(4);
         const ownHi = new Uint32Array(4);
         const richMode = !!P0.rich;
+        let ghLo = null; let ghHi = null; let ghFi = null;
+        let ghCap = 0; let ghN = 0;
+        if (wantOutline && deferGhost && nRibs > 0) {
+            ghCap = Math.max(64, nRibs * 2);
+            ghLo = _bmGhLo.length >= ghCap ? _bmGhLo : new Uint32Array(ghCap);
+            ghHi = _bmGhHi.length >= ghCap ? _bmGhHi : new Uint32Array(ghCap);
+            ghFi = _bmGhFi.length >= ghCap ? _bmGhFi : new Uint32Array(ghCap);
+            if (retainScratch) {
+                if (ghLo !== _bmGhLo) _bmGhLo = ghLo;
+                if (ghHi !== _bmGhHi) _bmGhHi = ghHi;
+                if (ghFi !== _bmGhFi) _bmGhFi = ghFi;
+            }
+        }
         for (let fi = 0; wantOutline && fi < faces.length; fi++) {
             const f = faces[fi];
             if (!hasM[fi] || f._interior) continue;
@@ -5325,7 +5391,7 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
             const fSc = !!f.sc;
             const fRes = f.res || 0;
             let h0, h1, h2, h3;
-            if (hasH[fi]) {
+            if (hasH && hasH[fi]) {
                 const hb = fi * 4;
                 h0 = H[hb]; h1 = H[hb + 1]; h2 = H[hb + 2]; h3 = H[hb + 3];
             } else {
@@ -5350,10 +5416,24 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
                     if (dup) continue;
                     if (ownN < 4) { ownLo[ownN] = lo; ownHi[ownN] = other; ownN++; }
                 }
+                const ghost = alongOnly && (i2 === 0 || i2 === 2);
+                if (ghost && deferGhost) {
+                    if (ghN >= ghCap) {
+                        ghCap = Math.max(ghCap * 2, ghN + 64);
+                        const l2 = new Uint32Array(ghCap); l2.set(ghLo.subarray(0, ghN)); ghLo = l2;
+                        const h2b = new Uint32Array(ghCap); h2b.set(ghHi.subarray(0, ghN)); ghHi = h2b;
+                        const f2b = new Uint32Array(ghCap); f2b.set(ghFi.subarray(0, ghN)); ghFi = f2b;
+                        if (retainScratch) { _bmGhLo = ghLo; _bmGhHi = ghHi; _bmGhFi = ghFi; }
+                    }
+                    ghLo[ghN] = lo;
+                    ghHi[ghN] = other;
+                    ghFi[ghN] = (fi << 2) | i2;
+                    ghN++;
+                    continue;
+                }
                 const oa = mBase + i2 * 3;
                 const ob = mBase + ((i2 + 1) & 3) * 3;
                 const seamCross = (i2 === 0 && f.gA) || (i2 === 2 && f.gB);
-                const ghost = alongOnly && (i2 === 0 || i2 === 2);
                 const crossEdge = !fStick && richMode && (i2 === 0 || i2 === 2)
                     && f.surf !== undefined && f.surf < 4;
                 let slot = (Math.imul(lo, 2654435761) >>> 0) & emMask;
@@ -5427,6 +5507,45 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
                 }
                 eIn[eb + 4] = bits;
             }
+        }
+        // Probe deferred ghost cross-edges against existing real edges only (never allocating dead ghost-only entries).
+        for (let gi = 0; gi < ghN; gi++) {
+            const lo = ghLo[gi];
+            let slot = (Math.imul(lo, 2654435761) >>> 0) & emMask;
+            let g = emVal[slot];
+            while (g >= 0 && emKey[slot] !== lo) {
+                slot = (slot + 1) & emMask;
+                g = emVal[slot];
+            }
+            if (g < 0) continue;
+            const other = ghHi[gi];
+            let e = -1;
+            for (let x = gHead[g]; x >= 0; x = eNext[x]) {
+                if (eHi[x] === other) { e = x; break; }
+            }
+            if (e < 0) continue;
+            const pack = ghFi[gi];
+            const f = faces[pack >>> 2];
+            const i2 = pack & 3;
+            const eb = e * E_I;
+            const ef = e * E_F;
+            let bits = eIn[eb + 4];
+            if (f.noInk) bits |= EB_NOINK;
+            if ((i2 === 0 && f.gA) || (i2 === 2 && f.gB)) bits |= EB_SEAM;
+            if (richMode) bits |= EB_CROSS; else bits |= EB_ALONG;
+            const fPal = f.palInk === undefined ? f.pal : f.palInk;
+            if (eIn[eb + 3] < 0 && fPal !== undefined && fPal >= 0) eIn[eb + 3] = fPal;
+            eIn[eb + 1]++;
+            const nc = eIn[eb + 2];
+            const fInkN = f._inkN;
+            if (nc === 0) {
+                if (fInkN) { eF[ef + 6] = fInkN[0]; eF[ef + 7] = fInkN[1]; eF[ef + 8] = fInkN[2]; bits |= EB_N0; }
+                eIn[eb + 2] = 1;
+            } else if (nc === 1) {
+                if (fInkN) { eF[ef + 9] = fInkN[0]; eF[ef + 10] = fInkN[1]; eF[ef + 11] = fInkN[2]; bits |= EB_N1; }
+                eIn[eb + 2] = 2;
+            }
+            eIn[eb + 4] = bits;
         }
 
         mark('table');
@@ -5742,10 +5861,13 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
         cen[ci2++] = ax * 0.25; cen[ci2++] = ay * 0.25; cen[ci2++] = az * 0.25;
     }
     // the last stage needs an end as much as the others need a start
+    const partBytes = data.byteLength + (edUp ? edUp.byteLength : 0);
+    const _ribHash = (computeKeepHdr !== undefined && partBytes <= MESH_KEEP_MAX_BYTES)
+        ? _ribbonHashFromM(M, faces, computeKeepHdr) : 0;
     mark('end');
     return { count: faces.length, rad, scale, centroids: cen,
         fill: data, edges: edUp, edgeSrc: edSrcUp, edgeCount: partEdges, hasContacts,
-        bytes: data.byteLength + (edUp ? edUp.byteLength : 0) };
+        bytes: partBytes, _ribHash };
 }
 
 /**
@@ -5789,7 +5911,7 @@ let otherPart = null;            // ...and the ligands, plates and contacts
  * ribbons that agree on 8,514 faces' sampled fields and differ elsewhere,
  * which is not a thing geometry does. 0.6 ms against 10.
  */
-function ribbonHashOf(faces, scale, prm) {
+function _ribbonHdrHash(nF, prm) {
     let h = 2166136261 >>> 0;
     const mix = (v) => {
         const q = Math.round(v * 1000) | 0;
@@ -5797,10 +5919,7 @@ function ribbonHashOf(faces, scale, prm) {
         h ^= (q >>> 8) & 255; h = Math.imul(h, 16777619) >>> 0;
         h ^= (q >>> 16) & 255; h = Math.imul(h, 16777619) >>> 0;
     };
-    const nF = faces ? faces.length : 0;
     mix(nF);
-    // Only parameters that actually affect mesh geometry in buildMeshPart.
-    // Draw uniforms like inkWidth, shadeAmt, hiGain, etc. must not invalidate the ribbon mesh cache!
     if (prm) {
         if (typeof prm.ortho === 'number') mix(prm.ortho);
         mix(prm.rich ? 1 : 0);
@@ -5808,6 +5927,12 @@ function ribbonHashOf(faces, scale, prm) {
         if (typeof prm.creaseDeg === 'number') mix(prm.creaseDeg);
         if (prm.frame === 'welded') mix(1); else mix(2);
     }
+    return h >>> 0;
+}
+
+function ribbonHashOf(faces, scale, prm) {
+    const nF = faces ? faces.length : 0;
+    let h = _ribbonHdrHash(nF, prm);
     if (!nF) return h >>> 0;
     const VR = currentRot();
     const inv = matT(VR);
@@ -6454,24 +6579,14 @@ function makeResident(faces, scale, prm, lines) {
             window.__ribbonRowsBuilt = (window.__ribbonRowsBuilt || 0)
                 + (rowsUnused ? 0 : 1);
         }
-        const hash = ribbonHashOf(face, scale, P0)
-            // 🔴 AND GROUP 1 CARRIES THE CONTACTS, WHICH ARE NOT FACES.
-            // `other` is hashed over its own faces - ligands, base plates - and
-            // a contact is a STROKE built beside them from `lines`, so adding
-            // or removing one moves nothing the hash looks at: the part is
-            // handed back from cache and the contact never appears. Measured on
-            // tests/embed.py: `lines` reached buildMeshPart 14 times on the
-            // one-slot build and 0 times here, and BOTH setContacts and
-            // setContacts([]) failed, which is the tell that it is the key
-            // rather than the drawing. The mesh cache is innocent - it missed
-            // twice across the same call.
-            ^ (g === 1 ? linesKeyOf(ln) : 0)
-            ^ (rowsUnused ? 0x5bf03635 : 0);
-        let part = (slot && slot.hash === hash) ? slot.part : null;
-        // REPORTED FROM WHAT HAPPENED, not from the comparison: a probe that
-        // reads the slot cannot tell a reuse from a rebuild that happened to
-        // leave the same slot behind, and it said "reused" through a mutation
-        // that rebuilt every time.
+        const canKeep = rowsUnused || (face.length * 192 <= MESH_KEEP_MAX_BYTES);
+        const lKey = (g === 1) ? linesKeyOf(ln) : 0;
+        const extraKey = lKey ^ (rowsUnused ? 0x5bf03635 : 0);
+        const hdrHash = canKeep ? _ribbonHdrHash(face.length, P0) : 0;
+        const mayHitSlot = !!(slot && canKeep && slot.nF === face.length && slot.scale === scale
+            && slot.hdrHash === hdrHash && slot.extraKey === extraKey);
+        const hash = mayHitSlot ? ((ribbonHashOf(face, scale, P0) ^ extraKey) >>> 0) : 0;
+        let part = (mayHitSlot && slot.hash === hash) ? slot.part : null;
         const cameFromCache = !!part;
         if (g === 0) {
             RB.ribbonReused = cameFromCache;
@@ -6482,22 +6597,15 @@ function makeResident(faces, scale, prm, lines) {
         }
         if (g === 1) RB.otherReused = cameFromCache;
         if (!part) {
-            part = buildMeshPart(face, scale, P0, ln, rowsUnused);
+            part = buildMeshPart(face, scale, P0, ln, rowsUnused, 0, canKeep ? hdrHash : undefined);
             if (g === 0) {
-                // the ribbon's own phase record, before the others overwrite
-                // it - they share `__mrPhase` and the last one wins, which is
-                // the side-chain part with no faces in it.
-                //
-                // 🔴 KEPT UNCONDITIONALLY, and it used to need __heapProbe.
-                // That flag also turns on two window.gc() calls per phase, so
-                // asking for the ribbon's phases meant measuring them through
-                // a collector - and without it the only record left was the
-                // wrong part's. Copying eight numbers costs nothing.
                 window.__mrRibbon = Object.assign({}, window.__mrPhase);
-                // ...and the edge table's own tally, for the same reason
                 window.__edgeStatsRibbon = Object.assign({}, window.__edgeStats);
             }
-            const keep = (part.bytes <= MESH_KEEP_MAX_BYTES) ? { hash, part } : null;
+            const finalHash = canKeep ? ((part._ribHash ^ extraKey) >>> 0) : 0;
+            const keep = (canKeep && part.bytes <= MESH_KEEP_MAX_BYTES)
+                ? { hash: finalHash, part, nF: face.length, scale, hdrHash, extraKey }
+                : null;
             if (g === 0) ribbonPart = keep; else otherPart = keep;
         } else {
             patchPalette(part, face, RB);
