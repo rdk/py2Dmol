@@ -10297,8 +10297,33 @@ function bufferFits(w, h) {
     return gl.drawingBufferWidth >= w && gl.drawingBufferHeight >= h;
 }
 
-function createAppCanvas() {
+function createAppCanvas(w, h, compose) {
     const cv = document.createElement('canvas');
+    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+        let useVO = viewportOverlayOn;
+        if (!useVO && !compose && directWant && directHolds <= 0 && !directGroup
+            && window.py2dmol_viewers) {
+            let gpuCount = 0;
+            for (const k in window.py2dmol_viewers) {
+                const r = window.py2dmol_viewers[k] && window.py2dmol_viewers[k].renderer;
+                if (r && r.useGPU !== false && !r._disposed) {
+                    if (++gpuCount >= 2) { useVO = true; break; }
+                }
+            }
+        }
+        if (useVO) {
+            const de = document.documentElement;
+            const vwCss = Math.max(1, (de && de.clientWidth) || window.innerWidth || 1);
+            const vhCss = Math.max(1, (de && de.clientHeight) || window.innerHeight || 1);
+            const dpr = window.devicePixelRatio || 1;
+            const scaleMul = softwareGL ? Math.min(1, 1.0 / Math.max(1, dpr)) : 1;
+            cv.width = Math.max(1, Math.round(vwCss * dpr * scaleMul));
+            cv.height = Math.max(1, Math.round(vhCss * dpr * scaleMul));
+        } else if (w > 0 && h > 0) {
+            cv.width = bucketDim(w);
+            cv.height = bucketDim(h);
+        }
+    }
     cv.addEventListener('webglcontextlost', (e) => {
         e.preventDefault();
         releaseViewportOverlay();
@@ -10309,8 +10334,8 @@ function createAppCanvas() {
     return cv;
 }
 
-function ensureAppCanvasAndGL() {
-    if (!appCv) appCv = createAppCanvas();
+function ensureAppCanvasAndGL(w, h, compose) {
+    if (!appCv) appCv = createAppCanvas(w, h, compose);
     if (gl) return true;
     if (!initGL(appCv)) return false;
     return true;
@@ -10327,7 +10352,7 @@ function checkDeferredSoftwareGL(renderer, ctx, w, h, compose) {
         } catch (_) {}
         if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
         clearGL();
-        appCv = createAppCanvas();
+        appCv = createAppCanvas(w, h, compose);
         const nextInfo = prepareRenderTarget(renderer, ctx, w, h, compose);
         if (!nextInfo) return false;
         if (!initGL(appCv, { antialias: false })) {
@@ -10513,7 +10538,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
     if (ctx.canvas.__viewportProvisional && !compose) return false;
     try {
         let hadGl = !!gl;
-        if (!ensureAppCanvasAndGL()) { availCache = false; return false; }
+        if (!ensureAppCanvasAndGL(w, h, compose)) { availCache = false; return false; }
         let targetInfo = prepareRenderTarget(renderer, ctx, w, h, compose);
         if (!targetInfo) return false;
         const swTarget = checkDeferredSoftwareGL(renderer, ctx, w, h, compose);
@@ -11955,15 +11980,22 @@ function drawTube(cv, renderer, prm) {
     ensureTubeProg();
     gl.useProgram(progTube);
     const ulT = getPTubeULocs(progTube);
-    setActiveViewport(activeVX, activeVY, activeW, activeH, true);
-    gl.uniform2f(ulT.uViewportOrg, activeVX, activeVY);
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthFunc(gl.LESS);
-    gl.depthMask(true);
-    if (!composeKeepFrame) {
-        clearToPaper();
-        gl.clearDepth(1.0);
-        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    const outW = (renderer.outlineMode !== 'none')
+        ? Math.max(0, prm.outlineWidthPx || 0) : 0;
+    const rawWantAO = renderer.shadowEnabled !== false;
+    const coarseAO = rawWantAO && !!(prm && prm.motionCoarse);
+    const wantAO = rawWantAO && !coarseAO && ensureOcc(activeW, activeH);
+    if (!wantAO) {
+        setActiveViewport(activeVX, activeVY, activeW, activeH, true);
+        gl.uniform2f(ulT.uViewportOrg, activeVX, activeVY);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LESS);
+        gl.depthMask(true);
+        if (!composeKeepFrame) {
+            clearToPaper();
+            gl.clearDepth(1.0);
+            gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        }
     }
     const stride = TUBE_FLOATS * 4;
     const tubeVao = getOrCreateVAO(progTube, bufTube, () => {
@@ -12004,11 +12036,6 @@ function drawTube(cv, renderer, prm) {
     gl.uniform1f(ulT.uDepthCue, 0);
     gl.uniform2f(ulT.uSizeF, activeW, activeH);
 
-    const outW = (renderer.outlineMode !== 'none')
-        ? Math.max(0, prm.outlineWidthPx || 0) : 0;
-    const rawWantAO = renderer.shadowEnabled !== false;
-    const coarseAO = rawWantAO && !!(prm && prm.motionCoarse);
-    const wantAO = rawWantAO && !coarseAO && ensureOcc(activeW, activeH);
     if (coarseAO) {
         aoSkipsMotion++;
         renderer._needsAOSettle = true;
@@ -12289,7 +12316,7 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
     if (!(w > 0 && h > 0)) return false;
     try {
         let hadGl = !!gl;
-        if (!ensureAppCanvasAndGL()) { availCache = false; return false; }
+        if (!ensureAppCanvasAndGL(w, h, compose)) { availCache = false; return false; }
         let targetInfo = prepareRenderTarget(renderer, ctx, w, h, compose);
         if (!targetInfo) return false;
         const swTarget = checkDeferredSoftwareGL(renderer, ctx, w, h, compose);
