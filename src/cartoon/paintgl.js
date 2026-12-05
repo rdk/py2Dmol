@@ -2411,6 +2411,7 @@ function setAppState(sig, renderer, resized) {
     appSig = sig;
     appOwner = sig ? (renderer || null) : null;
     appResized = !!(sig && resized);
+    if (!sig) activeCacheEntry = null;
     if (sig && renderer) renderer._lastGpuSig = sig;
 }
 
@@ -2802,6 +2803,7 @@ function clearTubeCache() {
     const entries = Array.from(tubeCache.values());
     const sp = spareTube;
     spareTube = null;
+    activeTubeEntry = null;
     tubeCacheClear();
     for (const entry of entries) freeTubeGL(entry);
     if (sp) freeTubeGL(sp);
@@ -2863,6 +2865,7 @@ function clearCacheEntries() {
     const entries = Array.from(meshCache.values());
     const sp = spareMesh;
     spareMesh = null;
+    activeCacheEntry = null;
     meshCacheClear();
     for (const entry of entries) freeMeshGL(entry);
     if (sp) freeMeshGL(sp);
@@ -2941,6 +2944,7 @@ function setKeepMeshArrays(on) {
  */
 const MESH_KEEP_MAX_BYTES = 16 * 1024 * 1024;
 let spareMesh = null;            // { sig, fill, edges, edgeCount, resident, pal }
+let activeCacheEntry = null;
 const meshCache = new Map();     // sig -> mesh, caches recent meshes across focus/selection changes
 let progInk, bufInk, edgeCount = 0;
 // whether the resident edge buffer holds any contacts - see below
@@ -2982,6 +2986,7 @@ let composeKeepFrame = false;   // do not clear: something is already drawn
 let composeZ = null;            // the shared depth range, in view space
 let tubeLive = null;            // the value currently in bufTube
 let spareTube = null;           // ...and the one an eye can come back to
+let activeTubeEntry = null;
 const tubeCache = new Map();    // cacheKey -> tube entry for multi-owner reuse
 let tubeOwner = null;           // renderer currently owning bufTube
 let tubeTouch = null;           // per-position count of drawn segments, reused
@@ -3635,8 +3640,8 @@ function initGL(cv, opts) {
     visTex = null; visW = 0; visH = 0; visData = null; visStamp = ''; visStateStamp = '';
     palTex = null; palW = 0; palH = 0;
     paperTex = null; boundPaperTex = null;
-    spareMesh = null; meshCacheClear(); lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false;
-    spareTube = null; tubeCacheClear(); tubeLive = null; tubeSig = null; tubeOwner = null;
+    spareMesh = null; activeCacheEntry = null; meshCacheClear(); lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false;
+    spareTube = null; activeTubeEntry = null; tubeCacheClear(); tubeLive = null; tubeSig = null; tubeOwner = null;
     edgeCount = 0;
     residentHasContacts = false;
     residentPluginKey = '';
@@ -4048,6 +4053,7 @@ function initVisTexStorage() {
 // Copy-on-write when mutating a live visibility texture still referenced by meshCache.
 function detachCachedVisTex(preserveContents) {
     if (!gl || !visTex || !isCachedHandle('glVisTex', visTex)) return;
+    activeCacheEntry = null; activeTubeEntry = null;
     visTex = trackGL(gl.createTexture());
     if (visW > 0 && visH > 0) {
         visData = (preserveContents && visData)
@@ -4066,6 +4072,7 @@ function ensureVisTexture(n) {
     const h = Math.ceil(n / w) || 1;
     const shared = isCachedHandle('glVisTex', visTex);
     if (visTex && !shared && visW === w && visH === h) return;
+    activeCacheEntry = null; activeTubeEntry = null;
     visW = w; visH = h;
     visData = makeDefaultVisData(w * h, 255);
     visData._isDefaultSolid = true;
@@ -4089,6 +4096,7 @@ function setResidueCover(idx, v) {
     if (!visData || idx < 0 || idx >= texels) return;
     if (visData[idx * 2] === v) return;
     detachCachedVisTex(true);
+    activeCacheEntry = null; activeTubeEntry = null;
     visData._isDefaultSolid = false;
     visData[idx * 2] = v;
     gl.bindTexture(gl.TEXTURE_2D, visTex);
@@ -4136,6 +4144,7 @@ function applyResidueOpacity(renderer) {
         return;
     }
     detachCachedVisTex(true);
+    activeCacheEntry = null; activeTubeEntry = null;
     visData._isDefaultSolid = false;
     visData._stampMeta = { ver, sVer, w: visW, h: visH, mapSz, vid, obj };
     visStamp = 'v';
@@ -4219,6 +4228,7 @@ let palH = 0;
 let palScratch = null;
 function setPalette(cols) {
     if (!gl || !cols) return;
+    activeCacheEntry = null;
     const n = cols.length;
     const need = n * 3;
     const w = Math.min(4096, Math.max(1, need));
@@ -6570,6 +6580,7 @@ function installParts(parts, scale) {
         co += p.centroids.length;
     }
     // Allocate fresh GL handles whenever the previous live buffers are retained in meshCache.
+    activeCacheEntry = null;
     if (!buf3 || isCachedHandle('glFillBuf', buf3)) buf3 = trackGL(gl.createBuffer());
     if (!nEdge && isCachedHandle('glEdgeBuf', bufInk)) bufInk = null;
     if (palTex && isCachedHandle('glPalTex', palTex)) {
@@ -6739,6 +6750,7 @@ function canBuildCentroidHull() {
 }
 
 function invalidateShadeRange(animated) {
+    activeCacheEntry = null;
     srCache = null;
     srKey = '';
     if (resident) {
@@ -7250,6 +7262,7 @@ function stationsSnapshot(t) {
 // after a restore, so sharing them would let a later frame rewrite a cached
 // mesh from under itself.
 function activateStations(snap) {
+    activeCacheEntry = null;
     clearResidentStations();
     if (!gl || !snap || !snap.rows || !snap.stationPad || !snap.piecePad
         || !(snap.stationW > 0) || !(snap.pieceW > 0)) return;
@@ -9952,7 +9965,7 @@ function captureMesh(sig) {
     };
 }
 
-function restoreMeshGL(m, hasEdges) {
+function restoreMeshGL(m, hasEdges, skipUnsharedRelease) {
     const reuseFill = isLiveGL(m.glFillBuf);
     const reuseEdge = !hasEdges || isLiveGL(m.glEdgeBuf);
     if (reuseFill && reuseEdge) {
@@ -9960,7 +9973,9 @@ function restoreMeshGL(m, hasEdges) {
         const keepVis = !!(isLiveGL(m.glVisTex) && m.glVisData
             && m.glVisW > 0 && m.glVisH > 0);
         const visHandle = keepVis ? m.glVisTex : null;
-        releaseUnsharedLiveGL(m.glFillBuf, hasEdges ? m.glEdgeBuf : null, keepPal, visHandle);
+        if (!skipUnsharedRelease) {
+            releaseUnsharedLiveGL(m.glFillBuf, hasEdges ? m.glEdgeBuf : null, keepPal, visHandle);
+        }
         buf3 = m.glFillBuf;
         bufInk = hasEdges ? m.glEdgeBuf : null;
         palTex = keepPal;
@@ -9997,10 +10012,10 @@ function restoreMeshGL(m, hasEdges) {
     return true;
 }
 
-function activateMesh(m) {
+function activateMesh(m, skipUnsharedRelease) {
     if (!m || !gl) return false;
     const hasEdges = !!(m.hasEdges || m.edges);
-    if (!restoreMeshGL(m, hasEdges)) return false;
+    if (!restoreMeshGL(m, hasEdges, skipUnsharedRelease)) return false;
     edgeCount = hasEdges ? m.edgeCount : 0;
     // ...and the two things the edge refresh reads, which travel with the mesh
     // they describe. See the note in captureMesh.
@@ -10011,7 +10026,7 @@ function activateMesh(m) {
     // 🔴 ALWAYS, AND FROM DATA. This assigned the cached table only when there
     // was one - so a mesh cached without a table left the OUTGOING table in
     // place beside it - and assigned it by reference, handles and all.
-    activateStations(m.residentStations);
+    if (residentStations || m.residentStations) activateStations(m.residentStations);
     residentHasContacts = !!m.hasContacts;
     residentPluginKey = m.pluginKey || '';
     resident = m.resident;
@@ -10021,8 +10036,9 @@ function activateMesh(m) {
     // THE TWO THINGS SIZED BY THE STRUCTURE, not by the view: the residue map
     // a side-chain face is traced back through, and the visibility texture a
     // face is tested against. Both are per mesh and both shrink.
-    setResidueMap({ nBase: m.nBase, sidechainMap: m.scMap });
-    ensureVisTexture(m.nBase || 1);
+    const rm = m._resMap || (m._resMap = { nBase: m.nBase, sidechainMap: m.scMap });
+    setResidueMap(rm);
+    if (!visTex) ensureVisTexture(m.nBase || 1);
     lastFill = m.fill;
     lastEdges = m.edges;
     lastFillBytes = m.fillBytes || (m.fill ? m.fill.byteLength : 0);
@@ -10084,6 +10100,16 @@ function keepMesh(sig, protectedSig) {
         spareMesh = null;
         return;
     }
+    if (activeCacheEntry && activeCacheEntry.sig === sig && activeCacheEntry._inMeshCache
+        && activeCacheEntry.glFillBuf === buf3 && activeCacheEntry.glEdgeBuf === bufInk
+        && activeCacheEntry.glPalTex === palTex && activeCacheEntry.glVisTex === visTex) {
+        spareMesh = activeCacheEntry;
+        if (typeof window !== 'undefined') {
+            window.__spareMesh = activeCacheEntry._spareMeta
+                || (activeCacheEntry._spareMeta = { sig: activeCacheEntry.sig, bytes: activeCacheEntry.bytes });
+        }
+        return;
+    }
     const m = captureMesh(sig);
     if (!m || m.bytes > meshCacheMaxBytes) {
         spareMesh = null;
@@ -10099,7 +10125,8 @@ function keepMesh(sig, protectedSig) {
     evictMeshCache(protectedSig);
     if (typeof window !== 'undefined') {
         window.__spareMesh = spareMesh
-            ? { sig: spareMesh.sig, bytes: spareMesh.bytes } : null;
+            ? (spareMesh._spareMeta || (spareMesh._spareMeta = { sig: spareMesh.sig, bytes: spareMesh.bytes }))
+            : null;
     }
 }
 
@@ -10118,14 +10145,6 @@ function restoreMesh(sig) {
     // sliding back to where the handle started threw the table away and the
     // next move paid a full rebuild.
     //
-    // Reported as "why would sheet flat cause a rebuild?" - and it is not
-    // Flat. Measured on 1TIM by dragging one slider over its range three
-    // times: every pass rebuilt once, always on the first step, and the gate
-    // named `noStations` with the topology unmoved. Descending from the
-    // handle's resting value rebuilt nothing at all, which is the tell - the
-    // rebuild follows the VALUE the mesh was cached at, not the direction or
-    // the size of the step.
-    //
     // Refusing the restore costs one rebuild, which is what was being paid
     // anyway, and it is the last one: the build that follows installs a table
     // and the mesh kept under that signature carries it, so the second visit
@@ -10133,6 +10152,20 @@ function restoreMesh(sig) {
     // with none, a restore takes nothing away and the ordinary decline
     // handles it.
     if (stationDraw && residentStations && !m.residentStations) return false;
+    const capEntries = effectiveMeshCacheMaxEntries();
+    const canKeepInPlace = !!(!appResized && meshCache.has(sig)
+        && meshCache.size < capEntries && meshCacheBytesTotal <= meshCacheMaxBytes);
+    if (canKeepInPlace) {
+        const outReady = !!(activeCacheEntry && activeCacheEntry._inMeshCache
+            && activeCacheEntry.glFillBuf === buf3 && activeCacheEntry.glEdgeBuf === bufInk
+            && activeCacheEntry.glPalTex === palTex && activeCacheEntry.glVisTex === visTex);
+        if (!outReady && appSig && appSig !== sig) keepMesh(appSig, sig);
+        spareMesh = m;
+        const ok = activateMesh(m, outReady);
+        activeCacheEntry = (ok && m._inMeshCache) ? m : null;
+        if (!ok) spareMesh = null;
+        return ok;
+    }
     // Remove `sig` before `keepMesh(appSig, sig)` so the newly active resident
     // mesh does not occupy a cache slot during cyclic K+1 viewer switching.
     if (meshCache.has(sig)) meshCacheDelete(sig);
@@ -10143,13 +10176,20 @@ function restoreMesh(sig) {
     // the picture, and the caller must not let it claim the signature until
     // the other half has been written. See the note at the call site.
     keepMesh(appSig, sig);         // the exchange
-    const ok = activateMesh(m);
+    const ok = activateMesh(m, false);
+    activeCacheEntry = null;
     spareMesh = ok ? m : null;
     return ok;
 }
 
 function releaseOwner(renderer) {
     if (!renderer) return;
+    if (appOwner === renderer || (activeCacheEntry && activeCacheEntry.owner === renderer)) {
+        activeCacheEntry = null;
+    }
+    if (tubeOwner === renderer || (activeTubeEntry && activeTubeEntry.owner === renderer)) {
+        activeTubeEntry = null;
+    }
     for (const [k, e] of [...meshCache.entries()]) {
         if (e && e.owner === renderer) {
             meshCacheDelete(k);
@@ -11716,11 +11756,13 @@ function evictTubeCache(protectedKey) {
     }
 }
 
-function activateTube(m) {
+function activateTube(m, skipUnsharedRelease) {
+    activeTubeEntry = null;
+    activeCacheEntry = null;
     if (!m || !gl) return false;
     const reuseBuf = isLiveGL(m.glTubeBuf);
     if (reuseBuf) {
-        if (bufTube && bufTube !== m.glTubeBuf && !isCachedTubeHandle('glTubeBuf', bufTube)) {
+        if (!skipUnsharedRelease && bufTube && bufTube !== m.glTubeBuf && !isCachedTubeHandle('glTubeBuf', bufTube)) {
             dropGLBuf(bufTube);
         }
         bufTube = m.glTubeBuf;
@@ -11739,7 +11781,7 @@ function activateTube(m) {
         return false;
     }
     if (isLiveGL(m.glVisTex) && m.glVisData && m.glVisW > 0 && m.glVisH > 0) {
-        if (visTex && visTex !== m.glVisTex && !isCachedHandle('glVisTex', visTex)) {
+        if (!skipUnsharedRelease && visTex && visTex !== m.glVisTex && !isCachedHandle('glVisTex', visTex)) {
             dropGLTex(visTex);
         }
         visTex = m.glVisTex;
@@ -11748,7 +11790,7 @@ function activateTube(m) {
         visData = m.glVisData;
         visStamp = m.glVisStamp || '';
         visStateStamp = m.glVisStateStamp || '';
-    } else if (visTex && isCachedHandle('glVisTex', visTex)) {
+    } else if (!skipUnsharedRelease && visTex && isCachedHandle('glVisTex', visTex)) {
         visTex = null; visW = 0; visH = 0; visData = null; visStamp = ''; visStateStamp = '';
     }
     tubeLive = m;
@@ -11762,6 +11804,16 @@ function activateTube(m) {
 function keepTube(sig, protectedKey) {
     if (meshCacheMaxEntries <= 0 || meshCacheMaxBytes <= 0) {
         spareTube = null;
+        return;
+    }
+    if (activeTubeEntry && activeTubeEntry.sig === sig && activeTubeEntry._inTubeCache
+        && activeTubeEntry === tubeLive && activeTubeEntry.glTubeBuf === bufTube
+        && activeTubeEntry.glVisTex === visTex) {
+        spareTube = activeTubeEntry;
+        if (typeof window !== 'undefined') {
+            window.__spareTube = activeTubeEntry._spareMeta
+                || (activeTubeEntry._spareMeta = { sig: activeTubeEntry.sig, bytes: activeTubeEntry.bytes });
+        }
         return;
     }
     const m = captureTube(sig);
@@ -11780,7 +11832,8 @@ function keepTube(sig, protectedKey) {
     evictTubeCache(protectedKey);
     if (typeof window !== 'undefined') {
         window.__spareTube = spareTube
-            ? { sig: spareTube.sig, bytes: spareTube.bytes } : null;
+            ? (spareTube._spareMeta || (spareTube._spareMeta = { sig: spareTube.sig, bytes: spareTube.bytes }))
+            : null;
     }
 }
 
@@ -11789,9 +11842,24 @@ function restoreTube(sig, renderer) {
     let m = (spareTube && spareTube.cacheKey === ck) ? spareTube : null;
     if (!m && tubeCache.has(ck)) m = tubeCache.get(ck);
     if (!m) return false;
+    const capEntries = effectiveMeshCacheMaxEntries();
+    const canKeepInPlace = !!(tubeCache.has(ck) && tubeCache.size < capEntries
+        && tubeCacheBytesTotal <= meshCacheMaxBytes);
+    if (canKeepInPlace) {
+        const outReady = !!(activeTubeEntry && activeTubeEntry._inTubeCache
+            && activeTubeEntry === tubeLive && activeTubeEntry.glTubeBuf === bufTube
+            && activeTubeEntry.glVisTex === visTex);
+        if (!outReady && tubeSig) keepTube(tubeSig, ck);
+        spareTube = m;
+        const ok = activateTube(m, outReady);
+        activeTubeEntry = (ok && m._inTubeCache) ? m : null;
+        if (!ok) spareTube = null;
+        return ok;
+    }
     if (tubeCache.has(ck)) tubeCacheDelete(ck);
     keepTube(tubeSig, ck);
-    const ok = activateTube(m);
+    const ok = activateTube(m, false);
+    activeTubeEntry = null;
     spareTube = ok ? m : null;
     return ok;
 }
@@ -13842,16 +13910,16 @@ function nullCtx(w, h) {
 function setStdDev(v) { sceneStdDev = v; }
 function setCapturing(on) { capturing = !!on; }
 function getResident() { return resident; }
-function clearResident() { resident = null; }
+function clearResident() { resident = null; activeCacheEntry = null; }
 function hasGL() { return !!gl; }
 function clearGL() {
     liveGLHandles.clear();
     bufVaoMap.clear();
     clearGpuFences();
-    gl = null; paperTex = null; boundPaperTex = null; spareMesh = null; meshCacheClear();
+    gl = null; paperTex = null; boundPaperTex = null; spareMesh = null; activeCacheEntry = null; meshCacheClear();
     prog = null; prog3 = null; progStations = null; progInk = null; progTube = null; progAO = null; progBlur = null; progCopy = null;
     stationLinkError = null; stationProgAttempted = false; occExtChecked = false; occOk = false;
-    spareTube = null; tubeCacheClear(); tubeLive = null; tubeSig = null; tubeOwner = null; tubeCount = 0;
+    spareTube = null; activeTubeEntry = null; tubeCacheClear(); tubeLive = null; tubeSig = null; tubeOwner = null; tubeCount = 0;
     lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false; visStamp = ''; visStateStamp = '';
     ownerHandoffTimes = []; directSuppressUntil = 0; lastRenderOwner = null; directRadius = '';
     occTexW = 0; occTexH = 0; activeVX = 0; activeVY = 0; activeW = 0; activeH = 0; maxBackingCache = 0;

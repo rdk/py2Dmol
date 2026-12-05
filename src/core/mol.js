@@ -5358,6 +5358,11 @@ function initializePy2DmolViewer(containerElement, viewerId) {
          * painter that worked it out itself would be a second copy of it.
          */
         drawnOpacity() {
+            if (!this.shownObjects && !(this.overlayState && this.overlayState.enabled)
+                && !(this.multiState && this.multiState.enabled)) {
+                const o = this.objectsData && this.objectsData[this.currentObjectName];
+                if (!o || !o.opacity) return null;
+            }
             const names = this.drawnObjects ? this.drawnObjects() : [];
             let out = null;
             for (const name of names) {
@@ -10863,10 +10868,20 @@ function initializePy2DmolViewer(containerElement, viewerId) {
          * the same frame, from the same projection, and cannot disagree.
          */
         _paintOverlays(ctx, pxScale = 1, fromRender = false) {
+            const hasPreview = !!this._selectionPreview;
+            const hasSel = !!(this.residueSelection && this.residueSelection.size);
+            const hasHov = !this._exportPxScale && !!(
+                (this.highlightedAtoms && this.highlightedAtoms.size)
+                || (this.highlightedAtom !== null && this.highlightedAtom !== undefined)
+            );
+            const hasHoverText = !this._exportPxScale && !!(this.hoverInfo && this.hoverInfo.text);
+            if (!hasPreview && !hasSel && !hasHov && !hasHoverText) {
+                if (fromRender && !this._voBound) this._snapshotCleanFrame(ctx);
+                return;
+            }
             const sel = this._selectionPreview
                 || (this.selectionInk ? this.selectionInk() : this.residueSelection);
             const hov = this._exportPxScale ? null : this.hoverSet();
-            const hasHoverText = !this._exportPxScale && !!(this.hoverInfo && this.hoverInfo.text);
             if ((!sel || !sel.size) && (!hov || !hov.size) && !hasHoverText) {
                 if (fromRender && !this._voBound) this._snapshotCleanFrame(ctx);
                 return;
