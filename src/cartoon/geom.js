@@ -5214,6 +5214,431 @@ function mergeBondRuns(S) {
 
 }
 
+const _NA_BASE_CODE_FAST = {
+    A: 1, DA: 1, RA: 1,
+    U: 2, T: 2, DU: 2, DT: 2, RU: 2, RT: 2,
+    G: 3, DG: 3, RG: 3,
+    C: 4, DC: 4, RC: 4,
+    PSU: 2, H2U: 2, '4SU': 2, '5MU': 2, UR3: 2, '2MU': 2, OMU: 2,
+    '5MC': 4, OMC: 4, '4OC': 4, '5IC': 4, '5MB': 4,
+    '1MA': 1, '2MA': 1, '6MA': 1, MIA: 1,
+    '2MG': 3, M2G: 3, '7MG': 3, OMG: 3, '1MG': 3, YYG: 3, YG: 3,
+};
+
+function _rdBaseCode(nm) {
+    if (!nm) return 0;
+    const fc = _NA_BASE_CODE_FAST[nm];
+    if (fc !== undefined) return fc;
+    const s = String(nm).trim().toUpperCase();
+    const fc2 = _NA_BASE_CODE_FAST[s];
+    if (fc2 !== undefined) return fc2;
+    if (s.length === 1) return 0;
+    if (s.length === 2 && (s[0] === 'D' || s[0] === 'R')) {
+        return _NA_BASE_CODE_FAST[s[1]] || 0;
+    }
+    return 0;
+}
+
+function _rdIsPurine(naNames, i) {
+    const nm = naNames[i];
+    if (!nm) return false;
+    if (NA_PURINES[nm] === 1) return true;
+    const c = _NA_BASE_CODE_FAST[nm];
+    if (c === 2 || c === 4) return false;
+    return NA_PURINES[String(nm).trim().toUpperCase()] === 1;
+}
+
+function _rdPredictPairs(coords, n, positionTypes, naNames, runs, hasNA, forcedPairs, pairOf, isNucleotide, isPurine, isDna) {
+    if (forcedPairs) {
+        for (const k of Object.keys(forcedPairs)) {
+            const i = Number(k);
+            const j = Number(forcedPairs[k]);
+            if (i >= 0 && i < n && j >= 0 && j < n && i !== j) {
+                pairOf[i] = j;
+                pairOf[j] = i;
+            }
+        }
+        return;
+    }
+    if (!hasNA) return;
+    const bf = predictBaseFrames((i) => coords[i], n, isNucleotide, isPurine, isDna);
+    const runOf = new Int32Array(n).fill(-1);
+    const idx = [];
+    for (let r = 0; r < runs.length; r++) {
+        const rp = runs[r];
+        const lo = rp[0], hi = rp[1];
+        if (positionTypes[lo] === 'P') continue;
+        for (let i = lo; i <= hi; i++) { runOf[i] = r; idx.push(i); }
+    }
+    const idxLen = idx.length;
+    if (idxLen <= 1) return;
+
+    const baseArr = new Uint8Array(n);
+    let mnx = Infinity, mny = Infinity, mnz = Infinity;
+    let mxx = -Infinity, mxy = -Infinity, mxz = -Infinity;
+    for (let k = 0; k < idxLen; k++) {
+        const i = idx[k];
+        baseArr[i] = _rdBaseCode(naNames[i]);
+        const c = coords[i];
+        if (c.x < mnx) mnx = c.x; if (c.x > mxx) mxx = c.x;
+        if (c.y < mny) mny = c.y; if (c.y > mxy) mxy = c.y;
+        if (c.z < mnz) mnz = c.z; if (c.z > mxz) mxz = c.z;
+    }
+
+    const CELLA = NA_PAIR_MAX;
+    const invC = 1 / CELLA;
+    const nx = Math.max(1, Math.floor((mxx - mnx) * invC) + 1);
+    const ny = Math.max(1, Math.floor((mxy - mny) * invC) + 1);
+    const nz = Math.max(1, Math.floor((mxz - mnz) * invC) + 1);
+    const nCell = nx * ny * nz;
+    const useFlat = nCell <= 262144;
+    let counts = null, items = null, bins = null;
+    const bxOff = Math.floor(mnx * invC), byOff = Math.floor(mny * invC), bzOff = Math.floor(mnz * invC);
+    if (useFlat) {
+        counts = new Int32Array(nCell + 1);
+        for (let k = 0; k < idxLen; k++) {
+            const c = coords[idx[k]];
+            const ix = Math.min(nx - 1, Math.max(0, Math.floor(c.x * invC) - bxOff));
+            const iy = Math.min(ny - 1, Math.max(0, Math.floor(c.y * invC) - byOff));
+            const iz = Math.min(nz - 1, Math.max(0, Math.floor(c.z * invC) - bzOff));
+            counts[ix + nx * (iy + ny * iz) + 1]++;
+        }
+        for (let c = 0; c < nCell; c++) counts[c + 1] += counts[c];
+        const fill = counts.slice(0, nCell);
+        items = new Int32Array(idxLen);
+        for (let k = 0; k < idxLen; k++) {
+            const i = idx[k];
+            const c = coords[i];
+            const ix = Math.min(nx - 1, Math.max(0, Math.floor(c.x * invC) - bxOff));
+            const iy = Math.min(ny - 1, Math.max(0, Math.floor(c.y * invC) - byOff));
+            const iz = Math.min(nz - 1, Math.max(0, Math.floor(c.z * invC) - bzOff));
+            const cid = ix + nx * (iy + ny * iz);
+            items[fill[cid]++] = i;
+        }
+    } else {
+        bins = new Map();
+        for (let k = 0; k < idxLen; k++) {
+            const i = idx[k];
+            const c = coords[i];
+            const key = cellKey(Math.floor(c.x * invC), Math.floor(c.y * invC), Math.floor(c.z * invC));
+            let arr = bins.get(key);
+            if (!arr) { arr = []; bins.set(key, arr); }
+            arr.push(i);
+        }
+    }
+
+    const cand = new Map();
+    const wob = new Set();
+    for (let k = 0; k < idxLen; k++) {
+        const i = idx[k];
+        const bi = baseArr[i];
+        if (!bi) continue;
+        const ci = coords[i];
+        const bx = useFlat ? Math.min(nx - 1, Math.max(0, Math.floor(ci.x * invC) - bxOff)) : Math.floor(ci.x * invC);
+        const by = useFlat ? Math.min(ny - 1, Math.max(0, Math.floor(ci.y * invC) - byOff)) : Math.floor(ci.y * invC);
+        const bz = useFlat ? Math.min(nz - 1, Math.max(0, Math.floor(ci.z * invC) - bzOff)) : Math.floor(ci.z * invC);
+        const oi = i * 6;
+        const haveI = bf && (bf[oi] || bf[oi + 1] || bf[oi + 2]);
+        for (let dx = -1; dx <= 1; dx++) {
+            const cx = bx + dx;
+            if (useFlat && (cx < 0 || cx >= nx)) continue;
+            for (let dy = -1; dy <= 1; dy++) {
+                const cy = by + dy;
+                if (useFlat && (cy < 0 || cy >= ny)) continue;
+                for (let dz = -1; dz <= 1; dz++) {
+                    const cz = bz + dz;
+                    if (useFlat && (cz < 0 || cz >= nz)) continue;
+                    let from = 0, to = 0, arr = null;
+                    if (useFlat) {
+                        const cid = cx + nx * (cy + ny * cz);
+                        from = counts[cid];
+                        to = counts[cid + 1];
+                        if (from >= to) continue;
+                    } else {
+                        arr = bins.get(cellKey(cx, cy, cz));
+                        if (!arr) continue;
+                        to = arr.length;
+                    }
+                    for (let q = from; q < to; q++) {
+                        const j = useFlat ? items[q] : arr[q];
+                        if (j <= i) continue;
+                        if (runOf[i] === runOf[j] && j - i <= NA_PAIR_SEQ_GAP) continue;
+                        const bj = baseArr[j];
+                        if (!bj) continue;
+                        const isComp = (bi === 1 && bj === 2) || (bi === 2 && bj === 1)
+                            || (bi === 3 && bj === 4) || (bi === 4 && bj === 3);
+                        const isWob = !isComp && ((bi === 3 && bj === 2) || (bi === 2 && bj === 3));
+                        if (!isComp && !isWob) continue;
+                        const cj = coords[j];
+                        const d = len3(cj.x - ci.x, cj.y - ci.y, cj.z - ci.z);
+                        if (d < NA_PAIR_MIN || d > NA_PAIR_MAX) continue;
+                        const score = Math.abs(d - NA_PAIR_IDEAL);
+                        const oj = j * 6;
+                        const haveJ = bf && (bf[oj] || bf[oj + 1] || bf[oj + 2]);
+                        if (haveI && haveJ) {
+                            const sep = len3(
+                                (ci.x + bf[oi]) - (cj.x + bf[oj]),
+                                (ci.y + bf[oi + 1]) - (cj.y + bf[oj + 1]),
+                                (ci.z + bf[oi + 2]) - (cj.z + bf[oj + 2])
+                            );
+                            if (sep > 1e-6) {
+                                const cop = Math.abs(bf[oi + 3] * bf[oj + 3] + bf[oi + 4] * bf[oj + 4] + bf[oi + 5] * bf[oj + 5]);
+                                if (sep > NA_BASE_SEP_MAX || cop < NA_COPLANAR_MIN) continue;
+                            }
+                        }
+                        const key = i * n + j;
+                        cand.set(key, score);
+                        if (isWob) wob.add(key);
+                    }
+                }
+            }
+        }
+    }
+
+    const candN = cand.size;
+    const scVal = new Float64Array(candN);
+    const scI = new Int32Array(candN);
+    const scJ = new Int32Array(candN);
+    const scOrd = new Int32Array(candN);
+    let scN = 0;
+    for (const [k, s] of cand) {
+        const i = Math.floor(k / n);
+        const j = k % n;
+        let runLen = 1;
+        let a2 = i + 1, b2 = j - 1;
+        while (a2 >= 0 && b2 >= 0 && a2 < n && b2 < n) {
+            const pk = a2 < b2 ? a2 * n + b2 : b2 * n + a2;
+            if (!cand.has(pk)) break;
+            runLen += wob.has(pk) ? NA_WOBBLE_RUN_W : 1;
+            a2++; b2--;
+        }
+        a2 = i - 1; b2 = j + 1;
+        while (a2 >= 0 && b2 >= 0 && a2 < n && b2 < n) {
+            const pk = a2 < b2 ? a2 * n + b2 : b2 * n + a2;
+            if (!cand.has(pk)) break;
+            runLen += wob.has(pk) ? NA_WOBBLE_RUN_W : 1;
+            a2--; b2++;
+        }
+        if (runLen < 2 || wob.has(k)) continue;
+        scVal[scN] = s - NA_RUN_W * runLen;
+        scI[scN] = i;
+        scJ[scN] = j;
+        scOrd[scN] = scN;
+        scN++;
+    }
+    const subOrd = scOrd.subarray(0, scN);
+    subOrd.sort((a, b) => scVal[a] - scVal[b]);
+    for (let si = 0; si < scN; si++) {
+        const oi = subOrd[si];
+        const i = scI[oi], j = scJ[oi];
+        if (pairOf[i] >= 0 || pairOf[j] >= 0) continue;
+        pairOf[i] = j; pairOf[j] = i;
+    }
+
+    const addC = [];
+    const addD = [];
+    for (let round = 0; round < NA_GROW_ROUNDS; round++) {
+        addC.length = 0;
+        addD.length = 0;
+        for (let a = 0; a < n; a++) {
+            const b = pairOf[a];
+            if (b < 0 || b < a) continue;
+            const xa = coords[a], yb = coords[b];
+            const m0x = (xa.x + yb.x) * 0.5, m0y = (xa.y + yb.y) * 0.5, m0z = (xa.z + yb.z) * 0.5;
+            for (let dir = 0; dir < 2; dir++) {
+                const da = dir === 0 ? 1 : -1;
+                const db = -da;
+                const c = a + da, d = b + db;
+                if (c < 0 || d < 0 || c >= n || d >= n) continue;
+                if (pairOf[c] >= 0 || pairOf[d] >= 0) continue;
+                if (runOf[c] < 0 || runOf[d] < 0) continue;
+                if (runOf[c] === runOf[d] && Math.abs(d - c) <= NA_PAIR_SEQ_GAP) continue;
+                const bc = baseArr[c], bd = baseArr[d];
+                if (!bc || !bd) continue;
+                const okPair = (bc === 1 && bd === 2) || (bc === 2 && bd === 1)
+                    || (bc === 3 && bd === 4) || (bc === 4 && bd === 3)
+                    || (bc === 3 && bd === 2) || (bc === 2 && bd === 3);
+                if (!okPair) continue;
+                const cc = coords[c], cd = coords[d];
+                const dist = len3(cd.x - cc.x, cd.y - cc.y, cd.z - cc.z);
+                if (dist < NA_PAIR_MIN || dist > NA_PAIR_MAX) continue;
+                const m1x = (cc.x + cd.x) * 0.5, m1y = (cc.y + cd.y) * 0.5, m1z = (cc.z + cd.z) * 0.5;
+                const vx = m1x - m0x, vy = m1y - m0y, vz = m1z - m0z;
+                const step = len3(vx, vy, vz);
+                if (step < NA_RISE_MIN || step > NA_RISE_MAX) continue;
+                const pPrev = pairOf[a - da];
+                if (pPrev >= 0) {
+                    const xp = coords[a - da], yp = coords[pPrev];
+                    const mpx = (xp.x + yp.x) * 0.5, mpy = (xp.y + yp.y) * 0.5, mpz = (xp.z + yp.z) * 0.5;
+                    let ax = m0x - mpx, ay = m0y - mpy, az = m0z - mpz;
+                    const al = len3(ax, ay, az);
+                    if (al > 1e-6) {
+                        ax /= al; ay /= al; az /= al;
+                        const dot = vx * ax + vy * ay + vz * az;
+                        const off = len3(vx - ax * dot, vy - ay * dot, vz - az * dot);
+                        if (off > NA_AXIS_OFF) continue;
+                    }
+                }
+                addC.push(c); addD.push(d);
+            }
+        }
+        if (!addC.length) break;
+        for (let k = 0; k < addC.length; k++) {
+            const c = addC[k], d = addD[k];
+            if (pairOf[c] >= 0 || pairOf[d] >= 0) continue;
+            pairOf[c] = d; pairOf[d] = c;
+        }
+    }
+}
+
+function _rdMapSheetSides(sheetLocal, rotated, n, sec, ringWrap) {
+    if (!sheetLocal) return null;
+    const sheetSides = new Array(n).fill(null);
+    const fr = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const atRot = (k) => rotated[k];
+    for (let i = 0; i < n; i++) {
+        const o = i * 3;
+        const lx = sheetLocal[o], ly = sheetLocal[o + 1], lz = sheetLocal[o + 2];
+        if (!lx && !ly && !lz) continue;
+        if (!localFrame(atRot, n, i, fr, ringWrap ? ringWrap[i] : null)) continue;
+        const x = fr[0] * lx + fr[3] * ly + fr[6] * lz;
+        const y = fr[1] * lx + fr[4] * ly + fr[7] * lz;
+        const z = fr[2] * lx + fr[5] * ly + fr[8] * lz;
+        const l = len3(x, y, z);
+        if (l > 1e-9) sheetSides[i] = [x / l, y / l, z / l];
+    }
+    for (let i = 0; i < n; i++) {
+        if (sheetSides[i] || sec[i] !== 'E') continue;
+        const wf = ringWrap ? ringWrap[i] : null;
+        let src = null;
+        for (let dirPass = 0; dirPass < 2 && !src; dirPass++) {
+            const dir = dirPass === 0 ? -1 : 1;
+            let j = i;
+            for (let d = 0; d < 6 && !src; d++) {
+                const k = wf ? wf(j + dir) : j + dir;
+                if (k < 0 || k >= n || sec[k] !== 'E') break;
+                j = k;
+                if (sheetSides[j]) src = sheetSides[j];
+            }
+        }
+        if (!src) continue;
+        const a = rotated[wf ? wf(i - 1) : (i > 0 ? i - 1 : 0)];
+        const b = rotated[wf ? wf(i + 1) : (i + 1 < n ? i + 1 : n - 1)];
+        let tx = b.x - a.x, ty = b.y - a.y, tz = b.z - a.z;
+        const tl = len3(tx, ty, tz);
+        if (tl < 1e-9) continue;
+        tx /= tl; ty /= tl; tz /= tl;
+        const dp = src[0] * tx + src[1] * ty + src[2] * tz;
+        const ox = src[0] - dp * tx, oy = src[1] - dp * ty, oz = src[2] - dp * tz;
+        const ol = len3(ox, oy, oz);
+        if (ol > 1e-9) sheetSides[i] = [ox / ol, oy / ol, oz / ol];
+    }
+    return sheetSides;
+}
+
+function _rdProjectSheets(sheet, sheetProject, basePos, rotated, n, ringWrap) {
+    if (!sheet || !(sheetProject > 0.001)) return basePos;
+    const out = new Array(n);
+    const fr3 = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const atRot = (k) => rotated[k];
+    for (let i = 0; i < n; i++) {
+        const p = rotated[i];
+        if (!sheet.onSheet[i] || !localFrame(atRot, n, i, fr3, ringWrap ? ringWrap[i] : null)) {
+            out[i] = p;
+            continue;
+        }
+        const o = i * 3;
+        const lx = sheet.flatLocal[o] * sheetProject;
+        const ly = sheet.flatLocal[o + 1] * sheetProject;
+        const lz = sheet.flatLocal[o + 2] * sheetProject;
+        out[i] = {
+            x: p.x + fr3[0] * lx + fr3[3] * ly + fr3[6] * lz,
+            y: p.y + fr3[1] * lx + fr3[4] * ly + fr3[7] * lz,
+            z: p.z + fr3[2] * lx + fr3[5] * ly + fr3[8] * lz,
+        };
+    }
+    return out;
+}
+
+function _rdFlattenSheets(sheetFlat, sec, basePos, rotated, n, positionTypes, runs, runClose) {
+    if (!(sheetFlat > 0.001) || !sec) return basePos;
+    let hasE = false;
+    for (let i = 0; i < n; i++) {
+        if (sec[i] === 'E' && (!positionTypes || positionTypes[i] === 'P')) { hasE = true; break; }
+    }
+    if (!hasE) return basePos;
+    const runHi = new Int32Array(n).fill(-1);
+    for (let r = 0; r < runs.length; r++) {
+        const rp = runs[r];
+        for (let i = rp[0]; i <= rp[1] && i < n; i++) runHi[i] = rp[1];
+    }
+    const posArr = basePos.slice();
+    const onRing = new Int32Array(n).fill(-1);
+    for (let r = 0; r < runs.length; r++) {
+        if (runClose[r] < 0) continue;
+        for (let i = runs[r][0]; i <= runs[r][1] && i < n; i++) onRing[i] = r;
+    }
+    const doneE = new Uint8Array(n);
+    const idxs = [];
+    for (let a = 0; a < n; a++) {
+        if (doneE[a] || (positionTypes && positionTypes[a] !== 'P') || sec[a] !== 'E') continue;
+        let st = a;
+        for (;;) {
+            const rr = onRing[st];
+            const q = (rr >= 0 && st === runs[rr][0]) ? runs[rr][1] : st - 1;
+            if (q < 0 || q === a) break;
+            if ((positionTypes && positionTypes[q] !== 'P') || sec[q] !== 'E' || runHi[q] !== runHi[st]) break;
+            st = q;
+        }
+        idxs.length = 0;
+        idxs.push(st);
+        doneE[st] = 1;
+        for (;;) {
+            const prev = idxs[idxs.length - 1];
+            const rr = onRing[prev];
+            const q = (rr >= 0 && prev === runs[rr][1]) ? runs[rr][0] : (prev + 1 < n ? prev + 1 : -1);
+            if (q < 0 || q === st) break;
+            if ((positionTypes && positionTypes[q] !== 'P') || sec[q] !== 'E' || runHi[q] !== runHi[st]) break;
+            idxs.push(q);
+            doneE[q] = 1;
+        }
+        const b = idxs[idxs.length - 1];
+        if (idxs.length >= 3) {
+            const len = idxs.length;
+            const pvE = new Float64Array(len * 3);
+            for (let q = 0; q < len; q++) {
+                const j = idxs[q], k = q * 3, rv = rotated[j];
+                pvE[k] = rv.x; pvE[k + 1] = rv.y; pvE[k + 2] = rv.z;
+            }
+            const tmpE = new Float64Array(len * 3);
+            for (let c2 = 0; c2 < SHEET_FLAT_CYCLES; c2++) {
+                for (let q = 1; q + 1 < len; q++) {
+                    const k = q * 3;
+                    tmpE[k] = (pvE[k - 3] + pvE[k] + pvE[k + 3]) / 3;
+                    tmpE[k + 1] = (pvE[k - 2] + pvE[k + 1] + pvE[k + 4]) / 3;
+                    tmpE[k + 2] = (pvE[k - 1] + pvE[k + 2] + pvE[k + 5]) / 3;
+                }
+                for (let q = 1; q + 1 < len; q++) {
+                    const k = q * 3;
+                    pvE[k] = tmpE[k]; pvE[k + 1] = tmpE[k + 1]; pvE[k + 2] = tmpE[k + 2];
+                }
+            }
+            const w = Math.min(1, sheetFlat);
+            for (let q = 1; q < len - 1; q++) {
+                const j = idxs[q], k = q * 3;
+                const v = rotated[j], p = posArr[j];
+                posArr[j] = {
+                    x: p.x + (pvE[k] - v.x) * w,
+                    y: p.y + (pvE[k + 1] - v.y) * w,
+                    z: p.z + (pvE[k + 2] - v.z) * w,
+                };
+            }
+        }
+        if (b > a) a = b;
+    }
+    return posArr;
+}
+
 // ------------------------------------------------------------------------
 // Main entry, called by Pseudo3DRenderer._renderToContext when
 // style === 'cartoon'. `colors` is the per-segment color array the main
@@ -6174,24 +6599,12 @@ const emitSlabInk = (Lp, Lm, Rp, Rm, oN, oB, oK, col, selFlag, gs0In,
     // Nothing per-nucleotide is stored or shipped: the trace is the input.
     const naNames = renderer.positionNames || [];
     const isNucleotide = (i) => positionTypes[i] === 'D' || positionTypes[i] === 'R';
-    const isPurine = (i) => {
-        const nm = String(naNames[i] || '').trim().toUpperCase();
-        return NA_PURINES[nm] === 1;
-    };
+    const isPurine = (i) => _rdIsPurine(naNames, i);
     const isDna = (i) => positionTypes[i] === 'D';
-    // Rotated frames for the draw stage. The prediction is a rigid
-    // function of the trace, so feeding it rotated positions gives
-    // rotated frames directly. Skipped entirely when the structure has
-    // no nucleotides: the want() filter already made the loop a no-op,
-    // but the Float64Array(n*6) still allocated every frame - ~0.5 MB
-    // per render on a 10000-residue protein, all of it dead.
     let hasNA = false;
     for (let i = 0; i < n; i++) {
         if (isNucleotide(i)) { hasNA = true; break; }
     }
-    // THE SMOOTHED TRACE IS WHAT EVERYTHING NUCLEIC READS - see
-    // smoothNucleicTrace. Identical to `rotated` for a structure with no
-    // nucleotides, and when the switch is off.
     const naSmoothOn = hasNA && renderer.naSmooth !== false;
     const naPos = naSmoothOn
         ? smoothNucleicTrace(rotated, n, positionTypes, runs, renderer.sidechainMap)
@@ -6199,41 +6612,6 @@ const emitSlabInk = (Lp, Lm, Rp, Rm, oN, oB, oK, col, selFlag, gs0In,
     const baseFramesRot = hasNA ? predictBaseFrames(
         (i) => naPos[i], n, isNucleotide, isPurine, isDna) : null;
 
-    // --- base pairing (nucleic only), cached like sec: both depend on the
-    // unrotated coords, so neither changes as the view moves ---
-    //
-    // Measured against Watson-Crick H-bonds (N1/N3 under 3.2 A) over
-    // 1BNA/355D/1EHZ/1AOI/2R8S, recall / precision by rule:
-    //   mutual-best nearest neighbour        58% / 55%   <- was here
-    //   greedy max-weight matching           68% / 53%
-    //   + base complementarity               85% / 68%
-    //   + stacking support (this)            84% / 72%
-    // Complementarity is the single biggest gain, and it is free: the base
-    // name is already parsed. Matching is greedy rather than a Nussinov DP
-    // because pairs here are NOT nested - duplexes span two chains and
-    // tertiary contacts pseudoknot - and greedy is O(m log m) against the
-    // DP's O(n^3), which matters on ribosome-sized inputs.
-    // 🔴 WHICH BASE PAIRS WITH WHICH BELONGS TO THE MOLECULE, NOT TO THE FRAME,
-    // AND IT USED TO BE KEYED ON secKey - WHICH HOLDS THE COORDINATES. So a
-    // trajectory re-predicted its pairing as it moved, and a plate is emitted
-    // per PAIR: the prim list, and with it the station, piece and face counts,
-    // followed the prediction. Measured on _traj_1ehz.pdb with the positions
-    // and bonds IDENTICAL on every frame (76 and 75): 42, 42, 42, 36, 40, 40
-    // pairs over six frames, with the stations tracking them exactly - 768,
-    // 768, 768, 744, 760, 760 - and 3 of 9 steps rebuilding. Frames 4 and 5
-    // agree on the COUNT and disagree on which pairs, so the mapping moves
-    // even where the count does not.
-    //
-    // The same answer the sticks got: predict it once for the structure and
-    // let the geometry follow. The key is the object and its position count,
-    // plus whatever the caller forced - never the coordinates.
-    //
-    // 🔴 WHAT IT COSTS is an RNA that FOLDS: a pair that forms later in a
-    // trajectory does not appear until something rebuilds the cache. Pairing
-    // is a property of the sequence and the fold, and the fold is what a
-    // trajectory of one molecule holds still by assumption - the same
-    // assumption `cartoonSecEvery` already ships for the protein assignment.
-    // `renderer._cartoonPairKey = null` asks for it again.
     const forcedPairs = pairsOf(renderer);
     let forcedSig = 'auto';
     if (forcedPairs) {
@@ -6244,28 +6622,9 @@ const emitSlabInk = (Lp, Lm, Rp, Rm, oN, oB, oK, col, selFlag, gs0In,
         }
         forcedSig = cnt + ':' + h;
     }
-    // 🔴 THE KEY IS `_topologyKey()`, THE ONE THE MESH'S OWN SIGNATURE USES.
-    // `parts/multi.js` already answers "what is drawn, merged how, with how
-    // many side-chain atoms materialised, over an array this long" - and
-    // DELIBERATELY not which frame. That is exactly the question a per-object
-    // graph is keyed on, so pairing asks it rather than spelling a second
-    // version of it (the first spelling here was the object name and the
-    // position count, which is that answer with the merge and the overlay left
-    // out). A stub renderer - the node harnesses hand geom.js a plain object -
-    // has no such method, so the old spelling is the fallback.
     const topoKey = typeof renderer._topologyKey === 'function'
         ? renderer._topologyKey()
         : (renderer.currentObjectName || '') + '|' + n;
-    // 🔴 ...AND EACH DRAWN OBJECT'S FRAME COUNT, because a trajectory still
-    // ARRIVING is not one the fold holds still for. LocalFold builds the viewer
-    // on a diffusion's first frame - noise, no base near its partner - and
-    // appends the rest; keyed without this, the pairing was the noise's (none)
-    // for good, and a protein + DNA fold drew its duplex with no plates while
-    // the same file reloaded drew them. An appended frame is new data and is
-    // asked again, from the frame being drawn; stepping through frames that
-    // are already there moves nothing, which is the fast-path half of the rule
-    // above. replaceFrame keeps the count and so keeps the pairing - the "a
-    // step of the same molecule" rule. tests/pair_append.py.
     let framesSig = '';
     if (typeof renderer.drawnObjects === 'function' && renderer.objectsData) {
         for (const nm of renderer.drawnObjects()) {
@@ -6278,312 +6637,11 @@ const emitSlabInk = (Lp, Lm, Rp, Rm, oN, oB, oK, col, selFlag, gs0In,
     if (!pairOf || renderer._cartoonPairKey !== pairKey) {
         if (renderer._cartoonPairKey !== pairKey) cacheRebuilt = true;
         pairOf = new Int32Array(n).fill(-1);
-        if (forcedPairs) {
-            for (const k of Object.keys(forcedPairs)) {
-                const i = Number(k);
-                const j = Number(forcedPairs[k]);
-                if (i >= 0 && i < n && j >= 0 && j < n && i !== j) {
-                    pairOf[i] = j;
-                    pairOf[j] = i;
-                }
-            }
-        } else {
-        const coords = renderer.coords;
-        const names = renderer.positionNames || [];
-        // Unrotated frames: pairing is cached on the unrotated coords.
-        // Predicted HERE, inside the cache rebuild, because this is the
-        // only consumer - computing them every render alongside the
-        // rotated set doubled the prediction cost for a result that was
-        // thrown away on every cache hit.
-        const bf = hasNA ? predictBaseFrames(
-            (i) => coords[i], n, isNucleotide, isPurine, isDna) : null;
-        const runOf = new Int32Array(n).fill(-1);
-        const idx = [];
-        for (let r = 0; r < runs.length; r++) {
-            const [lo, hi] = runs[r];
-            if (positionTypes[lo] === 'P') continue;   // protein run
-            for (let i = lo; i <= hi; i++) { runOf[i] = r; idx.push(i); }
-        }
-        // 'DA'/'RA'/'A' all reduce to 'A'; anything else (modified bases)
-        // yields '' and simply never pairs
-        // Modified nucleotides keep Watson-Crick faces (pseudouridine still
-        // pairs with A, 5-methyl-C still pairs with G), so they must map to
-        // their parent base or every pair involving one is lost - tRNA is
-        // full of them.
-        const MODBASE = {
-            PSU: 'U', H2U: 'U', '4SU': 'U', '5MU': 'U', UR3: 'U', '2MU': 'U',
-            '5MC': 'C', OMC: 'C', '4OC': 'C', '5IC': 'C',
-            '1MA': 'A', '2MA': 'A', '6MA': 'A', MIA: 'A',
-            '2MG': 'G', M2G: 'G', '7MG': 'G', OMG: 'G', '1MG': 'G', YYG: 'G', YG: 'G',
-            OMU: 'U', '5MB': 'C',
-        };
-        const baseOf = (nm) => {
-            if (!nm) return '';
-            const s = String(nm).trim().toUpperCase();
-            if (s.length === 1) return s;
-            if (s.length === 2 && (s[0] === 'D' || s[0] === 'R')) return s[1];
-            return MODBASE[s] || '';
-        };
-        // G.U (and G.T) wobble: real and common, but only admitted in the
-        // stem-growing pass below - see the note there.
-        const wobble = (a, b) => (
-            (a === 'G' && (b === 'U' || b === 'T'))
-            || (b === 'G' && (a === 'U' || a === 'T')));
-        const complementary = (a, b) => (
-            (a === 'A' && (b === 'T' || b === 'U'))
-            || (b === 'A' && (a === 'T' || a === 'U'))
-            || (a === 'G' && b === 'C') || (a === 'C' && b === 'G'));
-        if (idx.length > 1) {
-            const CELLA = NA_PAIR_MAX;
-            const bins = new Map();
-            const bkey = (x, y, z) => cellKey(Math.floor(x / CELLA),
-                Math.floor(y / CELLA), Math.floor(z / CELLA));
-            for (const i of idx) {
-                const c = coords[i];
-                const k = bkey(c.x, c.y, c.z);
-                let arr = bins.get(k);
-                if (!arr) { arr = []; bins.set(k, arr); }
-                arr.push(i);
-            }
-            const cand = new Map();          // i*n+j (i<j) -> distance cost
-            const wob = new Set();           // of those, the G.U wobbles
-            for (const i of idx) {
-                const ci = coords[i];
-                const bi = baseOf(names[i]);
-                if (!bi) continue;
-                const bx = Math.floor(ci.x / CELLA);
-                const by = Math.floor(ci.y / CELLA);
-                const bz = Math.floor(ci.z / CELLA);
-                for (let dx = -1; dx <= 1; dx++) {
-                    for (let dy = -1; dy <= 1; dy++) {
-                        for (let dz = -1; dz <= 1; dz++) {
-                            const arr = bins.get(cellKey(bx + dx, by + dy, bz + dz));
-                            if (!arr) continue;
-                            for (const j of arr) {
-                                if (j <= i) continue;
-                                // a sequence neighbour is not a partner, but
-                                // only WITHIN one strand: the two halves of a
-                                // duplex are adjacent in index order, and a
-                                // global gap test wrongly blocked the pairs
-                                // either side of the chain boundary
-                                if (runOf[i] === runOf[j] && j - i <= NA_PAIR_SEQ_GAP) continue;
-                                // A wobble is admitted as a candidate but
-                                // NOT as an assignable pair (it is filtered
-                                // out again at the scoring loop below). It
-                                // is here only so that it can SUPPORT its
-                                // neighbours' register.
-                                //
-                                // Keeping wobbles out of pass 1 entirely -
-                                // which is what this did - is right for
-                                // assignment but wrong for the run-length
-                                // score, because a G.U inside a stem then
-                                // punches a hole in the true register's
-                                // candidate run while leaving a shifted
-                                // register's run intact. Measured on 3A3A
-                                // (tRNA-Sec, whose 9 bp acceptor stem
-                                // carries a G6.U81 wobble): the true A7-U80
-                                // fell to runLen 1 and was dropped as
-                                // "isolated", the shifted A7-U81 kept a
-                                // neighbour and took the slot, and pass 2
-                                // could not repair it because both residues
-                                // were then spoken for. One wobble cost
-                                // three real pairs and added a wrong one.
-                                const bj = baseOf(names[j]);
-                                const isWob = !complementary(bi, bj)
-                                    && wobble(bi, bj);
-                                if (!complementary(bi, bj) && !isWob) continue;
-                                const cj = coords[j];
-                                const d = len3(cj.x - ci.x, cj.y - ci.y, cj.z - ci.z);
-                                if (d < NA_PAIR_MIN || d > NA_PAIR_MAX) continue;
-                                // Real base geometry, where the file gave it
-                                // to us, is a far better discriminator than
-                                // C4'-C4' distance: measured separation is
-                                // 5.9 A across a true pair vs 11.2 A for a
-                                // register-shifted false one. Precision
-                                // 76.8% -> 93.4%, and it is the only thing
-                                // that separates registers in a homopolymer
-                                // duplex (5H0R), where complementarity says
-                                // nothing and distance actively misleads.
-                                let score = Math.abs(d - NA_PAIR_IDEAL);
-                                // A frame of zeros means "this base could
-                                // not be read or predicted" - a modified or
-                                // incomplete base from the file, or a
-                                // residue the prediction skipped. It must
-                                // ABSTAIN: taken at face value it puts the
-                                // centroid on the C4' itself, the separation
-                                // below becomes the C4'-C4' distance (~14 A),
-                                // and the pair is rejected - so one
-                                // unreadable base silently cost its partner
-                                // its pairing too.
-                                const oi = i * 6, oj = j * 6;
-                                const haveI = bf && (bf[oi] || bf[oi + 1] || bf[oi + 2]);
-                                const haveJ = bf && (bf[oj] || bf[oj + 1] || bf[oj + 2]);
-                                if (haveI && haveJ) {
-                                    const gi = [ci.x + bf[oi], ci.y + bf[oi + 1], ci.z + bf[oi + 2]];
-                                    const gj = [cj.x + bf[oj], cj.y + bf[oj + 1], cj.z + bf[oj + 2]];
-                                    const sep = len3(gi[0] - gj[0], gi[1] - gj[1], gi[2] - gj[2]);
-                                    if (sep > 1e-6) {
-                                        const cop = Math.abs(
-                                            bf[oi + 3] * bf[oj + 3] + bf[oi + 4] * bf[oj + 4]
-                                            + bf[oi + 5] * bf[oj + 5]);
-                                        // GROSS violations only. The frames
-                                        // are predicted to ~17 deg with a
-                                        // long tail, and a test tight enough
-                                        // for exact geometry (6.8 A / 0.7)
-                                        // throws out 45% of true pairs -
-                                        // measured over 60 chains. Widened
-                                        // to catch bases that are
-                                        // perpendicular or far apart, it
-                                        // still removes three quarters of
-                                        // the false candidates while keeping
-                                        // 86% of the true ones, and the
-                                        // ranking is left to the C4'
-                                        // distance.
-                                        if (sep > NA_BASE_SEP_MAX) continue;
-                                        if (cop < NA_COPLANAR_MIN) continue;
-                                    }
-                                }
-                                cand.set(i * n + j, score);
-                                if (isWob) wob.add(i * n + j);
-                            }
-                        }
-                    }
-                }
-            }
-            // STACKING support: in a helix the neighbours of a pair are a
-            // pair too, one step along each strand in opposite directions.
-            // Rewarding that both ranks real helical pairs first and lets
-            // isolated candidates be dropped.
-            // REGISTER RUN LENGTH, not just immediate support. Adjacent
-            // pairs in a stack share i+j by construction, so a shifted
-            // register is internally just as consistent as the true one and
-            // ±1 support cannot tell them apart - measured on 5H0R, a
-            // homopolymer duplex, a 6-pair false register survived alongside
-            // the 27-pair true one. What separates them is LENGTH, so score
-            // by the whole contiguous run a candidate belongs to. Recall
-            // 69.7 -> 84.9%, precision 80.9 -> 92.1%, and 5H0R's false pairs
-            // fall from 15 to 2.
-            const scored = [];
-            for (const [k, s] of cand) {
-                const i = Math.floor(k / n);
-                const j = k % n;
-                let runLen = 1;
-                for (const [da, db] of [[1, -1], [-1, 1]]) {
-                    let a2 = i + da, b2 = j + db;
-                    while (a2 >= 0 && b2 >= 0 && a2 < n && b2 < n
-                        && cand.has(a2 < b2 ? a2 * n + b2 : b2 * n + a2)) {
-                        // A wobble BRIDGES the run but only half counts
-                        // toward it. Letting the walk step over a G.U is
-                        // the whole point - a wobble mid-stem otherwise
-                        // splits the true register in two and a shifted one
-                        // wins. But scoring it as a full pair over-rewards
-                        // the registers that a wobble happens to bridge by
-                        // chance. Measured over 84 chains against H-bond
-                        // geometry: bridging at weight 1 gains 25 true pairs
-                        // for 23 false, at 0.5 it gains 22 for 8 (F1 81.49
-                        // -> 81.89%). Anything in 0.25..0.75 measures the
-                        // same, so the bridging is what matters, not the
-                        // size of the increment.
-                        runLen += wob.has(a2 < b2 ? a2 * n + b2
-                            : b2 * n + a2) ? NA_WOBBLE_RUN_W : 1;
-                        a2 += da; b2 += db;
-                    }
-                }
-                if (runLen < 2) continue;     // isolated: not a helix
-                // wobbles supported their neighbours' run above; they are
-                // not assigned here. Pass 2 will take them once the stem
-                // they belong to exists, where the axis test can guard them.
-                if (wob.has(k)) continue;
-                scored.push([s - NA_RUN_W * runLen, i, j]);
-            }
-            scored.sort((a, b) => a[0] - b[0]);
-            for (const [, i, j] of scored) {
-                if (pairOf[i] >= 0 || pairOf[j] >= 0) continue;
-                pairOf[i] = j; pairOf[j] = i;
-            }
-
-            // PASS 2 - grow the confirmed stems.
-            // Pass 1 deliberately admits only Watson-Crick pairs: allowing
-            // G.U wobble up front floods the candidate set and a spurious
-            // partner can evict a real one (measured: 4.5x the false pairs,
-            // precision down across every test structure). But once a stem
-            // exists, its pairs fix the local helix axis EXACTLY - a pair's
-            // midpoint lies on it - so a neighbouring pair only has to
-            // continue that axis. That is a far stronger test than any
-            // threshold on the noisy fitted base-plane normals, which
-            // overlap too much between true and false pairs to separate.
-            // Windows are measured over 291 consecutive true pairs, not
-            // taken from ideal-helix theory: the C4' midpoint sits off-axis,
-            // so its step is 4.17 A median (NOT the 2.8 A rise) and it
-            // deviates from the axis by up to ~2.5 A.
-            const mid3 = (a, b) => {
-                const x = coords[a], y = coords[b];
-                return [(x.x + y.x) / 2, (x.y + y.y) / 2, (x.z + y.z) / 2];
-            };
-            const dist3 = (u, v) => len3(u[0] - v[0], u[1] - v[1], u[2] - v[2]);
-            for (let round = 0; round < NA_GROW_ROUNDS; round++) {
-                const add = [];
-                for (let a = 0; a < n; a++) {
-                    const b = pairOf[a];
-                    if (b < 0 || b < a) continue;
-                    for (const [da, db] of [[1, -1], [-1, 1]]) {
-                        const c = a + da, d = b + db;
-                        if (c < 0 || d < 0 || c >= n || d >= n) continue;
-                        if (pairOf[c] >= 0 || pairOf[d] >= 0) continue;
-                        if (runOf[c] < 0 || runOf[d] < 0) continue;
-                        if (runOf[c] === runOf[d] && Math.abs(d - c) <= NA_PAIR_SEQ_GAP) continue;
-                        const bc = baseOf(names[c]), bd = baseOf(names[d]);
-                        if (!bc || !bd) continue;
-                        // wobble allowed here, where the axis test guards it
-                        if (!complementary(bc, bd) && !wobble(bc, bd)) continue;
-                        const cc = coords[c], cd = coords[d];
-                        const dist = len3(cd.x - cc.x, cd.y - cc.y, cd.z - cc.z);
-                        if (dist < NA_PAIR_MIN || dist > NA_PAIR_MAX) continue;
-                        const M0 = mid3(a, b), M1 = mid3(c, d);
-                        const step = dist3(M0, M1);
-                        if (step < NA_RISE_MIN || step > NA_RISE_MAX) continue;
-                        // must CONTINUE the axis set by the previous pair
-                        const pPrev = pairOf[a - da];
-                        if (pPrev >= 0) {
-                            const Mp = mid3(a - da, pPrev);
-                            let ax = M0[0] - Mp[0], ay = M0[1] - Mp[1], az = M0[2] - Mp[2];
-                            const al = len3(ax, ay, az);
-                            if (al > 1e-6) {
-                                ax /= al; ay /= al; az /= al;
-                                const vx = M1[0] - M0[0], vy = M1[1] - M0[1], vz = M1[2] - M0[2];
-                                const dot = vx * ax + vy * ay + vz * az;
-                                const off = len3(vx - ax * dot, vy - ay * dot, vz - az * dot);
-                                if (off > NA_AXIS_OFF) continue;
-                            }
-                        }
-                        add.push([c, d]);
-                    }
-                }
-                if (!add.length) break;
-                for (const [c, d] of add) {
-                    if (pairOf[c] >= 0 || pairOf[d] >= 0) continue;
-                    pairOf[c] = d; pairOf[d] = c;
-                }
-            }
-        }
-        }
+        _rdPredictPairs(renderer.coords, n, positionTypes, naNames, runs, hasNA, forcedPairs, pairOf, isNucleotide, isPurine, isDna);
         renderer._cartoonPair = pairOf;
         renderer._cartoonPairKey = pairKey;
     }
 
-    // A BASE POINTS AT ITS PARTNER. The prediction gets that sign wrong for
-    // 8.9% of paired residues (measured over 153 chains), and a wrong sign
-    // is a 180 deg error that the ribbon frame then follows: one residue
-    // where the backbone visibly half-turns, which is how it was found
-    // (3A3A A44, 161 deg between neighbouring frames against a 20 deg
-    // median). The pairing is derived from distance, complementarity and
-    // stacking - not from these frames - so it is an independent check, and
-    // applying it cuts errors past 90 deg from 7.2% to 3.0%.
-    //
-    // Note this would be WRONG for exact geometry - a base does not always
-    // point across its pair (100% on B-DNA, 98% on tRNA, but 83% on 2R8S,
-    // where tertiary contacts break it) - but against a ~17 deg prediction
-    // with a 180 deg failure mode it is the better prior.
     if (baseFramesRot && pairOf) {
         for (let i = 0; i < n; i++) {
             const j = pairOf[i];
@@ -6599,32 +6657,8 @@ const emitSlabInk = (Lp, Lm, Rp, Rm, oN, oB, oK, col, selFlag, gs0In,
         }
     }
 
-    // --- strand frames from the carbonyls + the ladders --------------------
-    //
-    // The whole construction - predict the carbonyls, seed each strand
-    // residue's side from its own, smooth along the strand, relax across the
-    // rungs, smooth again - depends only on the UNROTATED coordinates, so it
-    // is done once per object/frame and cached beside sec and the ladders.
-    //
-    // What is cached is not the side vector but its three coefficients in
-    // the LOCAL FRAME of the trace at that residue (the same frame the
-    // peptide table is written in). Rebuilding that frame from the rotated
-    // coordinates and mapping the coefficients back out reproduces the
-    // rotated side vector exactly, without the plugin having to know
-    // anything about the view or object rotation matrices - and it costs two
-    // cross products per strand residue per render instead of a prediction,
-    // two smoothing passes and three relaxation sweeps.
-    //
-    // Empty when there are no ladders (no sheet, or a chain too short to
-    // bin): the curvature frame below then stands unchanged, which is what
-    // every style did before this existed.
     let sheet = renderer._cartoonSheet;
     if (!sheet || renderer._cartoonSheetKey !== secKey) {
-        // KEY, not the cache being falsy. `sheet` is legitimately null when
-        // the structure has no ladders, so `!sheet` re-enters this branch on
-        // every frame of an all-helix protein - and flagging that as a
-        // rebuild switched the frame timer off entirely for those
-        // structures, so the degrade could never fire on them at all.
         if (renderer._cartoonSheetKey !== secKey) cacheRebuilt = true;
         sheet = ladders.length
             ? buildSheetFrames(renderer.coords, n, sec, positionTypes, ladders,
@@ -6633,290 +6667,31 @@ const emitSlabInk = (Lp, Lm, Rp, Rm, oN, oB, oK, col, selFlag, gs0In,
         renderer._cartoonSheet = sheet;
         renderer._cartoonSheetKey = secKey;
     }
-    // index wrap for residues inside a cyclic run, else null
-    const ringWrap = new Array(n).fill(null);
-    for (const [rl, rh] of ringRuns) {
-        const span = rh - rl + 1;
-        const f = (k) => rl + (((k - rl) % span) + span) % span;
-        for (let i = rl; i <= rh && i < n; i++) ringWrap[i] = f;
-    }
-    const sheetLocal = sheet && sheet.local;
-    // Map the cached coefficients into the rotated frame.
-    let sheetSides = null;
-    if (sheetLocal) {
-        sheetSides = new Array(n).fill(null);
-        const fr = [0, 0, 0, 0, 0, 0, 0, 0, 0];
-        for (let i = 0; i < n; i++) {
-            const o = i * 3;
-            const lx = sheetLocal[o], ly = sheetLocal[o + 1], lz = sheetLocal[o + 2];
-            if (!lx && !ly && !lz) continue;
-            if (!localFrame((k) => rotated[k], n, i, fr, ringWrap[i])) continue;
-            const x = fr[0] * lx + fr[3] * ly + fr[6] * lz;
-            const y = fr[1] * lx + fr[4] * ly + fr[7] * lz;
-            const z = fr[2] * lx + fr[5] * ly + fr[8] * lz;
-            const l = len3(x, y, z);
-            if (l > 1e-9) sheetSides[i] = [x / l, y / l, z / l];
-        }
-        // STRAND EDGES BORROW THEIR OWN STRAND'S FACE.
-        // buildSheetFrames only yields coefficients where it could pair a
-        // residue into a ladder, so the first and last residue of a stretch
-        // - and any isolated one - come back empty: on 1TIM that is 17 of
-        // 32 such residues. Falling through to the curvature normal there
-        // is not a small error. A strand's curvature normal alternates with
-        // the PLEAT, the very thing the sheet frame exists to remove, so
-        // the fallback face can sit ~140 degrees from the strand's own
-        // (measured on 1YP8: sheet-vs-curvature runs 138, 23, 137, 21 along
-        // one strand). A short loop between two strands then has to absorb
-        // that in a step or two and the strip pinches to nothing - the
-        // bow-tie at a seam was this, not the loop transport, which was
-        // faithfully interpolating a garbage endpoint.
-        //
-        // Carry the nearest framed residue OF THE SAME STRAND across
-        // instead, walking contiguously so a neighbouring strand is never
-        // borrowed from, and orthonormalise it against the local tangent so
-        // the result is a valid side vector.
-        const isE = (i) => sec[i] === 'E';
-        for (let i = 0; i < n; i++) {
-            if (sheetSides[i] || !isE(i)) continue;
-            const wf = ringWrap[i];
-            const step = (k, d) => (wf ? wf(k + d) : k + d);
-            let src = null;
-            for (const dir of [-1, 1]) {
-                let j = i;
-                for (let d = 0; d < 6 && !src; d++) {
-                    const k = step(j, dir);
-                    if (k < 0 || k >= n || !isE(k)) break;
-                    j = k;
-                    if (sheetSides[j]) src = sheetSides[j];
-                }
-                if (src) break;
-            }
-            if (!src) continue;
-            const a = rotated[wf ? wf(i - 1) : Math.max(0, i - 1)];
-            const b = rotated[wf ? wf(i + 1) : Math.min(n - 1, i + 1)];
-            let tx = b.x - a.x, ty = b.y - a.y, tz = b.z - a.z;
-            const tl = len3(tx, ty, tz);
-            if (tl < 1e-9) continue;
-            tx /= tl; ty /= tl; tz /= tl;
-            const dp = src[0] * tx + src[1] * ty + src[2] * tz;
-            const ox = src[0] - dp * tx;
-            const oy = src[1] - dp * ty;
-            const oz = src[2] - dp * tz;
-            const ol = len3(ox, oy, oz);
-            if (ol > 1e-9) sheetSides[i] = [ox / ol, oy / ol, oz / ol];
+    let ringWrap = null;
+    if (ringRuns.length) {
+        ringWrap = new Array(n).fill(null);
+        for (const [rl, rh] of ringRuns) {
+            const span = rh - rl + 1;
+            const f = (k) => rl + (((k - rl) % span) + span) % span;
+            for (let i = rl; i <= rh && i < n; i++) ringWrap[i] = f;
         }
     }
+    const sheetSides = _rdMapSheetSides(sheet && sheet.local, rotated, n, sec, ringWrap);
 
-    // Debug hook: force an SS string (e.g. 'HH' on a 2-residue chain
-    // renders a single slab interval - a box - the minimal test case for
-    // the rendering rules; make_sec itself needs 5 consecutive residues).
     if (renderer._forceSec) {
         sec = renderer._forceSec.split('');
     }
 
-    // --- build primitives ---
     const prims = [];
     const q0 = [0, 0, 0];
-    // ---- SHEET FLATTENING ----------------------------------------------
-    // A real strand PLEATS: successive CA atoms alternate above and below
-    // the strand's mean plane, so a ribbon built straight through them
-    // ripples. Richardson's strands are drawn flat, and the pleat is the
-    // only thing standing between this pipeline and that look.
-    //
-    // Flattening blends each strand residue toward a windowed average of
-    // its neighbours along the SAME strand, which cancels the alternating
-    // component while leaving the strand's real curvature and twist. It is
-    // done here, on one accessor, so every consumer - rails, side vectors,
-    // occluders, ink - sees the same flattened geometry and nothing has to
-    // be kept in sync.
-    //
-    // The strand's END RESIDUES ARE PINNED and only its interior moves, so
-    // the ribbon still meets its flanking loops exactly where it did and no
-    // loop residue has to be touched. Tapering the weight inside the strand
-    // was an earlier attempt and it was wrong: min(1, integer distance from
-    // the end) is 0 at the terminal residue and 1 at its neighbour - a step,
-    // not a ramp - so the strand visibly snapped flat one residue in.
-    // 0 = untouched (pleated), 1 = fully averaged.
     const sheetFlat = Math.max(0, Math.min(1,
         renderer.cartoonSheetFlat !== undefined
             ? renderer.cartoonSheetFlat : (rich ? SHEET_FLAT_DEFAULT : 0)));
-    // SHEET PROJECTION: move each strand residue onto its own sheet plane
-    // (see buildSheetFrames). renderer.cartoonSheetProject is the blend, 0
-    // to 1; the offset travels as local-frame coefficients so it can be
-    // applied to the rotated trace without a matrix.
     const sheetProject = Math.max(0, Math.min(1,
         renderer.cartoonSheetProject !== undefined
             ? renderer.cartoonSheetProject : SHEET_PROJECT));
-    // ...and the ribbon path starts from the same array, so the rails and
-    // the plates are drawn through one set of positions.
-    let basePos = naPos;
-    if (sheet && sheetProject > 0.001) {
-        basePos = new Array(n);
-        const fr3 = [0, 0, 0, 0, 0, 0, 0, 0, 0];
-        for (let i = 0; i < n; i++) {
-            const p = rotated[i];
-            if (!sheet.onSheet[i]
-                || !localFrame((k) => rotated[k], n, i, fr3, ringWrap[i])) {
-                basePos[i] = p;
-                continue;
-            }
-            const o = i * 3;
-            const lx = sheet.flatLocal[o] * sheetProject;
-            const ly = sheet.flatLocal[o + 1] * sheetProject;
-            const lz = sheet.flatLocal[o + 2] * sheetProject;
-            basePos[i] = {
-                x: p.x + fr3[0] * lx + fr3[3] * ly + fr3[6] * lz,
-                y: p.y + fr3[1] * lx + fr3[4] * ly + fr3[7] * lz,
-                z: p.z + fr3[2] * lx + fr3[5] * ly + fr3[8] * lz,
-            };
-        }
-    }
-    let posArr = basePos;
-    if (sheetFlat > 0.001 && sec) {
-        // chain-run bounds per residue, so smoothing never reaches across a
-        // break in the backbone
-        const runLo = new Int32Array(n).fill(-1);
-        const runHi = new Int32Array(n).fill(-1);
-        for (const [rl, rh] of runs) {
-            for (let i = rl; i <= rh && i < n; i++) { runLo[i] = rl; runHi[i] = rh; }
-        }
-        posArr = new Array(n);
-        for (let i = 0; i < n; i++) posArr[i] = basePos[i];
-        // PROTEIN ONLY, belt and braces. Nucleic residues cannot reach the
-        // strand test below anyway - sec is only ever assigned on protein
-        // runs and defaults to 'C' - but moving a nucleic backbone would
-        // break base plates: plate and base-pair geometry read rotated[]
-        // directly while the backbone would read posArr, sliding the trace
-        // out from under its own bases.
-        const smoothable = (i) => !positionTypes || positionTypes[i] === 'P';
-        // RING-AWARE SPANS. A strand can cross a head-to-tail closure, and
-        // a span gathered as an [a, b] range stops dead at hi - the strand
-        // is then flattened as two short fragments, or not at all when a
-        // fragment is under three residues, leaving the pleat visible at
-        // exactly the seam. Spans are gathered as index LISTS that wrap
-        // instead. On a linear run these walk lo..hi and nothing changes.
-        const onRing = new Int32Array(n).fill(-1);
-        for (let r = 0; r < runs.length; r++) {
-            if (runClose[r] < 0) continue;
-            for (let i = runs[r][0]; i <= runs[r][1] && i < n; i++) onRing[i] = r;
-        }
-        const nextRes = (i) => {
-            const r = onRing[i];
-            if (r >= 0 && i === runs[r][1]) return runs[r][0];
-            return i + 1 < n ? i + 1 : -1;
-        };
-        const prevRes = (i) => {
-            const r = onRing[i];
-            if (r >= 0 && i === runs[r][0]) return runs[r][1];
-            return i - 1;
-        };
-        const doneE = new Uint8Array(n);
-        for (let a = 0; a < n; a++) {
-            // STRANDS ONLY, as in PyMOL: cartoon_flat_sheets flattens
-            // sheets and leaves everything else alone. Loops used to be
-            // smoothed off the same control on the reasoning that both are
-            // "damp the high-frequency wiggle", but that overloaded one
-            // setting with two effects - asking for flat sheets silently
-            // redrew every loop as well. Helices are likewise untouched;
-            // smoothing one would unwind the coil that is its whole point.
-            if (doneE[a] || !smoothable(a)) continue;
-            if (sec[a] !== 'E') continue;
-            // back up to the strand's true start, then walk it forward;
-            // both stop at a chain end, a run change, or a full loop
-            let st = a;
-            for (;;) {
-                const q = prevRes(st);
-                if (q < 0 || q === a) break;
-                if (!smoothable(q) || sec[q] !== 'E' || runHi[q] !== runHi[st]) break;
-                st = q;
-            }
-            const idxs = [st];
-            doneE[st] = 1;
-            for (;;) {
-                const q = nextRes(idxs[idxs.length - 1]);
-                if (q < 0 || q === st) break;
-                if (!smoothable(q) || sec[q] !== 'E' || runHi[q] !== runHi[st]) break;
-                idxs.push(q);
-                doneE[q] = 1;
-            }
-            let b = a;
-            // ... and never past the residue's own chain run: two chains
-            // whose facing termini are both coil are adjacent in index
-            // order, and without this bound the span crossed the break -
-            // the 3-point average then mixed positions ~15 A apart and
-            // bent both termini toward each other whenever sheetFlat > 0.
-            b = idxs[idxs.length - 1];
-            if (idxs.length >= 3) {
-                // STRANDS: PyMOL's cartoon_flat_sheets, exactly
-                // (RepCartoonFlattenSheets, layer2/RepCartoon.cpp): per
-                // contiguous strand, flat_cycles (4) iterations of a
-                // 3-point positional average over the INTERIOR residues
-                // only - the two endpoints are PINNED and no flanking
-                // loop residue enters the window or moves.
-                //
-                // Pinning is the load-bearing detail, found the hard way.
-                // Three earlier versions each failed "flatten = suppress
-                // the zigzag, preserve the sheet's global curvature":
-                //  - averaging WITH loop extension dragged strand ends
-                //    toward their loops (6MRR's hairpin pair splayed 5.4
-                //    -> 14.1 deg apart, and the turn twisted to bridge);
-                //  - sheet-patch projection preserved axes but left half
-                //    the pleat on 2POR's curved strands (a curved
-                //    strand's residues sit legitimately off any one local
-                //    plane, so the plane offset is not the pleat);
-                //  - removing only the alternating NORMAL component
-                //    preserved both, but left the IN-PLANE wiggle, which
-                //    still read as wavy sheets on 2POR.
-                // Pinned-end interior averaging handles all three at
-                // once: the chord (axis, and with it pair parallelism)
-                // is exact by construction, the alternating mode decays
-                // by 1/3 per cycle in every direction (waviness
-                // included), and four cycles leave the low-frequency bow
-                // - the sheet's real curvature - largely intact.
-                const len = idxs.length;
-                const pvE = new Float64Array(len * 3);
-                for (let q = 0; q < len; q++) {
-                    const j = idxs[q];
-                    const k = q * 3;
-                    pvE[k] = rotated[j].x;
-                    pvE[k + 1] = rotated[j].y;
-                    pvE[k + 2] = rotated[j].z;
-                }
-                const tmpE = new Float64Array(len * 3);
-                for (let c2 = 0; c2 < SHEET_FLAT_CYCLES; c2++) {
-                    for (let q = 1; q + 1 < len; q++) {
-                        const k = q * 3;
-                        tmpE[k] = (pvE[k - 3] + pvE[k] + pvE[k + 3]) / 3;
-                        tmpE[k + 1] = (pvE[k - 2] + pvE[k + 1] + pvE[k + 4]) / 3;
-                        tmpE[k + 2] = (pvE[k - 1] + pvE[k + 2] + pvE[k + 5]) / 3;
-                    }
-                    for (let q = 1; q + 1 < len; q++) {
-                        const k = q * 3;
-                        pvE[k] = tmpE[k];
-                        pvE[k + 1] = tmpE[k + 1];
-                        pvE[k + 2] = tmpE[k + 2];
-                    }
-                }
-                const w = Math.min(1, sheetFlat);
-                for (let q = 1; q < len - 1; q++) {      // ends pinned
-                    const j = idxs[q];
-                    const k = q * 3;
-                    const v = rotated[j];
-                    const p = posArr[j];
-                    posArr[j] = {
-                        x: p.x + (pvE[k] - v.x) * w,
-                        y: p.y + (pvE[k + 1] - v.y) * w,
-                        z: p.z + (pvE[k + 2] - v.z) * w,
-                    };
-                }
-            }
-            // Skip past the span just handled. Guarded because a WRAPPED
-            // span ends below where it started, and rewinding the cursor
-            // would rescan the whole ring; doneE makes the skip an
-            // optimisation rather than something correctness rests on.
-            if (b > a) a = b;
-        }
-    }
+    const basePos = _rdProjectSheets(sheet, sheetProject, naPos, rotated, n, ringWrap);
+    const posArr = _rdFlattenSheets(sheetFlat, sec, basePos, rotated, n, positionTypes, runs, runClose);
     // set renderer._posProbe = null before a render to receive the drawn
     // positions; used by the smoothing checks to measure per-class curvature
     // SIDE CHAINS KEEP THE ORIGINAL CA, and are deliberately NOT moved with
