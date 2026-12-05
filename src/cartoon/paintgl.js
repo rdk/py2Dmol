@@ -4722,8 +4722,9 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
                 c: [ln.c.r, ln.c.g, ln.c.b], wA, noInk: !!ln.noInk });
         }
     }
-    const wSigned = (fr, sgn) => (fr && fr.w
-        ? [sgn * fr.w[0], sgn * fr.w[1], sgn * fr.w[2]] : null);
+    const wSigned = (fr, sgn) => ((fr && fr.w)
+        ? (sgn < 0 ? (fr.wNeg || (fr.wNeg = [-fr.w[0], -fr.w[1], -fr.w[2]])) : fr.w)
+        : null);
     const normv = (v) => {
         const l = len3(v[0], v[1], v[2]) || 1;
         return [v[0] / l, v[1] / l, v[2] / l];
@@ -5090,57 +5091,52 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
     const eOther = window.__scProbe ? {} : null;
 
     pieceRails.clear();
+    const _m0Scratch = [0, 0, 0];
+    const _vScratch = [0, 0, 0];
+    const scNormalCheckOn = typeof window !== 'undefined' && window.__stationNormalCheck === true;
+    const scStatNormTrack = typeof window !== 'undefined';
     mark('pieceFrames');
     for (let fi = 0; fi < faces.length; fi++) {
         const f = faces[fi];
-        // the rails pass above already did this for every surf-0 rib face
-        let m;
-        if (hasM[fi]) {
-            m = loadM(fi);
-        } else if (f.q.length === 4) {
-            m = cornersInto(fi, f.q);
-        } else {
-            // the scratch is four corners wide and `m.length` is read below, so
-            // anything else keeps the allocating path rather than being
-            // silently truncated to a quad
-            m = f.q.map((p) => apply(inv, unproject(p, scale)));
-            storeM(fi, m);
-        }
-        // NEWELL, not a single cross product. A mitred junction is emitted as
-        // a triangle fan padded to a quad - [q0, qk, qk+1, q0] - so its fourth
-        // corner repeats the first and cross(m1-m0, m3-m0) is exactly zero.
-        // A zero normal makes max(0, n.L) clamp, the face falls to flat
-        // ambient, and every three-way side-chain junction comes out as dark
-        // triangles. Summing over all edges is immune to a repeated vertex.
+        const mb = fi * 12;
+        let m = null;
         let nx = 0; let ny = 0; let nz = 0;
-        for (let i2 = 0; i2 < m.length; i2++) {
-            const a2 = m[i2];
-            const b2 = m[(i2 + 1) % m.length];
-            nx += (a2[1] - b2[1]) * (a2[2] + b2[2]);
-            ny += (a2[2] - b2[2]) * (a2[0] + b2[0]);
-            nz += (a2[0] - b2[0]) * (a2[1] + b2[1]);
+        let isQuad = true;
+        if (!hasM[fi]) {
+            if (f.q.length === 4) {
+                cornersInto(fi, f.q);
+            } else {
+                isQuad = false;
+                m = f.q.map((p) => apply(inv, unproject(p, scale)));
+                storeM(fi, m);
+            }
         }
-        // KEPT FOR THE EDGE PASS, which asked the same question of the same
-        // four corners a second time - a four-corner Newell walk and a hypot
-        // per face, purely to find out whether the quad has any area.
+        if (isQuad) {
+            const x0 = M[mb], y0 = M[mb + 1], z0 = M[mb + 2];
+            const x1 = M[mb + 3], y1 = M[mb + 4], z1 = M[mb + 5];
+            const x2 = M[mb + 6], y2 = M[mb + 7], z2 = M[mb + 8];
+            const x3 = M[mb + 9], y3 = M[mb + 10], z3 = M[mb + 11];
+            nx = (y0 - y1) * (z0 + z1) + (y1 - y2) * (z1 + z2)
+               + (y2 - y3) * (z2 + z3) + (y3 - y0) * (z3 + z0);
+            ny = (z0 - z1) * (x0 + x1) + (z1 - z2) * (x1 + x2)
+               + (z2 - z3) * (x2 + x3) + (z3 - z0) * (x3 + x0);
+            nz = (x0 - x1) * (y0 + y1) + (x1 - x2) * (y1 + y2)
+               + (x2 - x3) * (y2 + y3) + (x3 - x0) * (y3 + y0);
+        } else {
+            for (let i2 = 0; i2 < m.length; i2++) {
+                const a2 = m[i2];
+                const b2 = m[(i2 + 1) % m.length];
+                nx += (a2[1] - b2[1]) * (a2[2] + b2[2]);
+                ny += (a2[2] - b2[2]) * (a2[0] + b2[0]);
+                nz += (a2[0] - b2[0]) * (a2[1] + b2[1]);
+            }
+        }
         const nLen = len3(nx, ny, nz);
         nLenOf[fi] = nLen;
-        // 🔴 A RIB FACE'S OUTWARD NORMAL IS ITS STATION'S FRAME, so where the
-        // table covers this part it is read rather than rebuilt: broad faces
-        // take the face normal, the two width bands the width normal against
-        // the side's sign, and `top` says which of a broad pair is outward.
-        // The same rule as normalOf in refreshEdgesFromStations, which the fast
-        // path has drawn the outline from on every frame.
-        //
-        // Caps (surf >= 4) and sticks are not stations and fall through to the
-        // branches below, which need no frames either.
         if (SM && f.surf !== undefined && f.surf <= 10) {
             const k4 = SM.faceStation[fi + smOff] * 16;
             const st4 = SM.stations;
             const on = [0, 0, 0];
-            // 🔴 A STICK'S SIX SURFACES TAKE THEIR OWN QUAD'S NORMAL, not the
-            // section's axis - one rule, shared with the edge refresh and with
-            // the shader. See stickFaceNormalInto.
             if (STICK_AXIS_OFF[f.surf] >= 0) {
                 stickFaceNormalInto(SM, fi + smOff, f.surf, on);
             } else if (f.surf === 6) {
@@ -5150,11 +5146,11 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
                 const v2x = st4[k4 + 8] - st4[k4];
                 const v2y = st4[k4 + 9] - st4[k4 + 1];
                 const v2z = st4[k4 + 10] - st4[k4 + 2];
-                const nx = v1y * v2z - v1z * v2y;
-                const ny = v1z * v2x - v1x * v2z;
-                const nz = v1x * v2y - v1y * v2x;
-                const nl = Math.hypot(nx, ny, nz) || 1;
-                on[0] = nx / nl; on[1] = ny / nl; on[2] = nz / nl;
+                const snx = v1y * v2z - v1z * v2y;
+                const sny = v1z * v2x - v1x * v2z;
+                const snz = v1x * v2y - v1y * v2x;
+                const snl = Math.hypot(snx, sny, snz) || 1;
+                on[0] = snx / snl; on[1] = sny / snl; on[2] = snz / snl;
             } else {
                 const broad4 = f.surf < 2;
                 const sgn4 = (f.surf === 2) ? -1 : 1;
@@ -5167,105 +5163,62 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
             f._outN = on;
             f._inkN = on;
             f._emitOK = 1;
-            if (typeof window !== 'undefined') {
+            if (scStatNormTrack) {
                 window.__stationNormals = (window.__stationNormals || 0) + 1;
             }
             continue;
         }
-        const nl = nLen || 1;
-        // OWNED BY THIS FACE until one of the frame branches below hands it a
-        // shared one, which is what lets the three flips negate in place.
-        let nn = [nx / nl, ny / nl, nz / nl];
-        let nnOwn = true;
-        // ORIENT IT LIKE ub, and for a rib face use the PIECE's mean frame -
-        // the renderer's tone is one value for the whole strip.
         const pf = f.pieceId !== undefined ? pieceFrame.get(f.pieceId) : null;
         const frA = pf && pf.frames ? pf.frames[f.st] : null;
         const frB = pf && pf.frames ? pf.frames[f.st + 1] : null;
-        // A SIDE IS A SURFACE TOO. Per-station frames - the whole mechanism
-        // smooth shading rides on - were handed only to surf 0 and 1, so with
-        // smooth ON the broad faces interpolated and the two thickness bands
-        // stayed one flat tone per quad. Same defect as the 2D renderer's
-        // missing `cel` branch in paintSide, running the other way: there the
-        // sides refused to go flat, here they refuse to go smooth. Both are
-        // one routine handling the broad faces and nobody handling the bands.
-        //
-        // The outward direction is +w on the L side (surf 2) and -w on the R
-        // (surf 3), which is exactly the sign `paintSide` passes as `outward`.
-        // The shader's side branch hardcodes isTop = 1, so what it wants is
-        // the ALREADY-ORIENTED outward normal, not a normal plus a flag.
-        const sideSign = f.surf === 2 ? -1 : 1;   // see the frame comment: L is at +wa = -w
+        const sideSign = f.surf === 2 ? -1 : 1;
+        const isRibFace = (f.surf === 0 || f.surf === 1);
         const isRibSide = !f.stick && (f.surf === 2 || f.surf === 3);
-        // THE SIGN TRAVELS AS AN ARGUMENT. This was a closure declared inside
-        // the loop, so it was allocated once per face in the build - and a
-        // stick face never calls it, every use being guarded on `isRibSide`.
-        // flat: the piece mean, matching what the reference quantises.
-        // ASKED ONLY WHERE IT IS READ - `nFlat` consults it under `isRibSide`
-        // - so a nucleosome's 70,362 stick faces were each building a
-        // three-element array for it and dropping it unread.
+        const broadFace = !f.stick && isRibFace;
         const wFlat = (!rowsUnused && isRibSide && pf && pf.wMean)
-            ? [sideSign * pf.wMean[0], sideSign * pf.wMean[1], sideSign * pf.wMean[2]] : null;
-        if (frA && (f.surf === 0 || f.surf === 1)) {
-            nn = frA.n; nnOwn = false;
-        } else if (isRibSide && wSigned(frA, sideSign)) {
-            nn = wSigned(frA, sideSign); nnOwn = false;
-        } else if ((f.stick || f.cap) && f.nl !== undefined) {
-            // orient it so n.L reproduces the prim's own nl
-            const rn = applyInto(RN, VR, nn);
-            if (f.cap) {
-                // for a cap the carried number is its FACING, so orient by z.
-                // THE VIEW VECTOR IS THE CAP'S ALONE and was computed above the
-                // branch, so every one of a nucleosome's 70,362 stick faces
-                // paid for a rotation and a normalise it never read.
-                const vdF = viewVecAt(apply(VR, m[0]));
-                if ((dotv(rn, vdF) < 0) !== (f.nl < 0)) nn = negOf(nn, nnOwn);
-            } else {
-                const dot = (rn[0] * LIT_L[0] + rn[1] * LIT_L[1] + rn[2] * LIT_L[2]) / LIT_LM;
-                if ((dot < 0) !== (f.nl < 0)) nn = negOf(nn, nnOwn);
+            ? (sideSign < 0
+                ? (pf.wMeanNeg || (pf.wMeanNeg = [-pf.wMean[0], -pf.wMean[1], -pf.wMean[2]]))
+                : pf.wMean)
+            : null;
+        let nn;
+        let nnOwn = false;
+        let wsA = null;
+        if (frA && isRibFace) {
+            nn = frA.n;
+        } else if (isRibSide && (wsA = wSigned(frA, sideSign))) {
+            nn = wsA;
+        } else {
+            const nl = nLen || 1;
+            nn = [nx / nl, ny / nl, nz / nl];
+            nnOwn = true;
+            if ((f.stick || f.cap) && f.nl !== undefined) {
+                const rn = applyInto(RN, VR, nn);
+                if (f.cap) {
+                    _m0Scratch[0] = M[mb]; _m0Scratch[1] = M[mb + 1]; _m0Scratch[2] = M[mb + 2];
+                    applyInto(_vScratch, VR, _m0Scratch);
+                    const vdF = viewVecAt(_vScratch);
+                    if ((dotv(rn, vdF) < 0) !== (f.nl < 0)) nn = negOf(nn, true);
+                } else {
+                    const dot = (rn[0] * LIT_L[0] + rn[1] * LIT_L[1] + rn[2] * LIT_L[2]) / LIT_LM;
+                    if ((dot < 0) !== (f.nl < 0)) nn = negOf(nn, true);
+                }
+            } else if (f.oB !== undefined && f.oB !== 0) {
+                _m0Scratch[0] = M[mb]; _m0Scratch[1] = M[mb + 1]; _m0Scratch[2] = M[mb + 2];
+                applyInto(_vScratch, VR, _m0Scratch);
+                const zAtCapture = dotv(applyInto(RN, VR, nn), viewVecAt(_vScratch));
+                if ((zAtCapture < 0) !== (f.oB < 0)) nn = negOf(nn, true);
             }
-        } else if (f.oB !== undefined && f.oB !== 0) {
-            const zAtCapture = dotv(apply(VR, nn), viewVecAt(apply(VR, m[0])));
-            if ((zAtCapture < 0) !== (f.oB < 0)) nn = negOf(nn, nnOwn);
         }
-        // OUTWARD normals, and it has to be outward or the test is noise. The
-        // silhouette rule is "one adjacent face points at the eye and the other
-        // does not", which is only meaningful if both normals point OUT of the
-        // same solid. The raw winding normal does not: the strip emits its +b
-        // and -b faces with the same corner order, so both their Newell normals
-        // point the same way, and a rail edge would find its two faces always
-        // agreeing.
-        //
-        // `nn` is already outward for sides, sticks and caps. For the two broad
-        // faces it is the +b direction for BOTH, with `top` carrying which side
-        // this one is - the same convention the shader reads - so -b is the one
-        // that needs flipping.
         const topF = f.top === undefined ? 1 : f.top;
-        // NOT `isRibFace` - that is declared 30 lines further down and this is
-        // above it. A `const` read before its declaration is a TDZ throw, not
-        // undefined, and it takes the whole render with it.
-        const broadFace = !f.stick && (f.surf === 0 || f.surf === 1);
-        // Edges are built in a SECOND pass (below), because two of the rules
-        // need to see every face first: dropping interior face pairs, and
-        // knowing a rib face's strip direction.
-        f._outN = (broadFace && topF < 0.5) ? [-nn[0], -nn[1], -nn[2]] : nn;
-        // SIDE-FACE NORMALS ARE ALREADY OUTWARD - measured, not assumed.
-        //
-        // It was argued from the winding that one of the pair must be inward:
-        //   quad = [A[k], B[k], B[k+1], A[k+1]],  nn ~ (B-A) x (chain step)
-        //   surf 2 = [Lp, Lm] and surf 3 = [Rp, Rm] both give -w, on opposite
-        //   sides, so one of them should point at the axis.
-        // Acting on that put inner lines on every loop and helix. Testing it
-        // instead - each side face's centroid against its piece's centroid,
-        // over a whole DNA structure - flipped ZERO of 228 side faces. The
-        // derivation is wrong somewhere and the normals are fine; the ink and
-        // the cull can share them.
+        if (broadFace && topF < 0.5) {
+            f._outN = nnOwn
+                ? negOf(nn, true)
+                : (frA.nNeg || (frA.nNeg = [-nn[0], -nn[1], -nn[2]]));
+        } else {
+            f._outN = nn;
+        }
         f._inkN = f._outN;
-        // 🔴 AND THE SAME NORMAL, DERIVED BOTH WAYS, UNDER THE CHECK FLAG.
-        // The station rule is what lets the pieceFrames pass be skipped
-        // entirely, so it is compared against the frames it replaces rather
-        // than trusted. Reached only with the flag on, which is also what stops
-        // SM above from removing the reference.
-        if (typeof window !== 'undefined' && window.__stationNormalCheck
+        if (scNormalCheckOn
             && stationCoverMesh && stationCoverMesh.faceCount === faces.length
             && f.surf !== undefined && f.surf < 4) {
             const D = (window.__stationNormalDiff = window.__stationNormalDiff
@@ -5286,70 +5239,28 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
                 }
             }
         }
-        // (`const c = f.c` stood here, read by nothing before the emit loop
-        // reads it off the face again.)
-        // The strip tangent, unprojected and unrotated the same way - ASKED
-        // ONLY WHERE IT IS READ. `tA` takes `frA.t` for a rib face or a rib
-        // side WITH a frame, which is the same condition the first branch
-        // here tests, so on all of those the normalise and its array were
-        // built and dropped.
-        let tt = null;
-        if (!(frA && (broadFace || isRibSide))) {
-            let tv;
-            if (f.tan) {
-                TS[0] = f.tan[0] / scale; TS[1] = -f.tan[1] / scale; TS[2] = f.tan[2];
-                tv = applyInto(TV, inv, TS);
-            } else {
-                tv = TX;
-            }
-            const tl = len3(tv[0], tv[1], tv[2]) || 1;
-            tt = [tv[0] / tl, tv[1] / tl, tv[2] / tl];
-        }
-        // PER-STATION NORMALS. A quad spans two stations - corners 0,1 are the
-        // near one and 3,2 the far one - and the ribbon TWISTS between them, so
-        // one normal for the whole face throws away exactly the variation the
-        // smooth path draws as a gradient. The width vector at each station
-        // gives its own frame; the shader then interpolates the shading across
-        // the face for free, which is what the 2D renderer is approximating
-        // with a two-stop gradient.
-        // the frame at each END of the quad; neighbouring faces share these,
-        // so the interpolation runs continuously along the whole strip
-        // A/B IN ONE SESSION. Reloading between variants let a dropdown reset
-        // swap the structure underneath a comparison once already: a reading of
-        // 1.4% was a four-atom fixture, not the protein it was being compared
-        // against. Switching the variant at runtime removes that whole class
-        // of mistake.
-        // A flat reference is shaded per PIECE; a smooth one per station. The
-        // frame control follows that by default and can still be forced.
-        const fm = P0.frame;
-        // SMOOTH IS NO LONGER A BUILD-TIME DECISION. Both normals are emitted -
-        // the per-station pair that a smooth face interpolates between, and the
-        // single per-face one a flat face uses - and the shader picks. It reads
-        // uCel, which is already "not smooth", so no new uniform is needed.
-        //
-        // The flat normal is not simply nA: a broad face takes its own station's
-        // frame, while a width band takes the PIECE MEAN, which is what the
-        // reference quantises. That difference is why this could not just be
-        // dropped in the shader.
-        const isRibFace = (f.surf === 0 || f.surf === 1);
-        // 🔴 THE FIVE SHADING VECTORS ARE THE ROW'S AND NOTHING ELSE'S. The
-        // edge pass reads `_inkN`, which is `_outN` above and is already set;
-        // these are read only by the emit, so where the row is never drawn
-        // they are never wanted. `nn`'s ORIENTATION still needs the frames -
-        // that is what makes `_outN` outward - so the lookups above stay.
         if (!rowsUnused) {
-            const nA = isRibFace ? (frA ? frA.n : nn) : (isRibSide ? (wSigned(frA, sideSign) || nn) : nn);
+            let tt = null;
+            if (!(frA && (broadFace || isRibSide))) {
+                let tv;
+                if (f.tan) {
+                    TS[0] = f.tan[0] / scale; TS[1] = -f.tan[1] / scale; TS[2] = f.tan[2];
+                    tv = applyInto(TV, inv, TS);
+                } else {
+                    tv = TX;
+                }
+                const tl = len3(tv[0], tv[1], tv[2]) || 1;
+                tt = [tv[0] / tl, tv[1] / tl, tv[2] / tl];
+            }
+            const nA = isRibFace ? (frA ? frA.n : nn) : (isRibSide ? (wsA || wSigned(frA, sideSign) || nn) : nn);
             const nB = isRibFace ? (frB ? frB.n : nA)
                 : (isRibSide ? (wSigned(frB, sideSign) || nA) : nA);
             const nFlat = isRibFace ? ((pf && pf.nMean) || nA)
-                : (isRibSide ? ((wFlat || wSigned(frA, sideSign)) || nn) : nn);
+                : (isRibSide ? (wFlat || wsA || wSigned(frA, sideSign) || nn) : nn);
             const tA = (frA && (isRibFace || isRibSide)) ? frA.t : tt;
             const tB = (frB && (isRibFace || isRibSide)) ? frB.t : tA;
             f._nA = nA; f._nB = nB; f._nFlat = nFlat; f._tA = tA; f._tB = tB;
         }
-        // THE FLAG, NOT THE ARRAY. `m` may be the shared scratch by now, so
-        // holding it on the face would give every face the last face's
-        // corners. The corners are in the flat store; this says they are.
         f._emitOK = 1;
     }
 
