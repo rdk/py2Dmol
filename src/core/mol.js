@@ -90,11 +90,11 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
                 }
             }
             for (const cb of afterHooks) { try { cb(ts); } catch (_) {} }
+            for (const v of viewers) {
+                if (needsTick(v)) { schedule(); break; }
+            }
         } finally {
             tickMeasuring = false;
-        }
-        for (const v of viewers) {
-            if (needsTick(v)) { schedule(); break; }
         }
     }
 
@@ -14625,8 +14625,14 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             // save panel is open - see _pauseForSavePanel)
             if (!this.isDragging && this.autoRotate && !this._uiPaused
                 && this.spinVelocityX === 0 && this.spinVelocityY === 0) {
-                const rot = rotationMatrixY(0.005); // Constant rotation speed
-                this.viewerState.rotation = multiplyMatrices(rot, this.viewerState.rotation);
+                const R = this.viewerState.rotation;
+                const c = 0.9999875000260416, s = 0.004999979166692708;
+                const r0 = R[0], r1 = R[1], r2 = R[2];
+                this.viewerState.rotation = [
+                    [c * r0[0] + s * r2[0], c * r0[1] + s * r2[1], c * r0[2] + s * r2[2]],
+                    r1,
+                    [-s * r0[0] + c * r2[0], -s * r0[1] + c * r2[1], -s * r0[2] + c * r2[2]],
+                ];
                 needsRender = true;
             }
 

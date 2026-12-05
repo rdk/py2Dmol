@@ -1030,13 +1030,9 @@ fn tubeColorFrag(inp: TubeVSOut, skirt: bool) -> TubeFragOut {
         const bgMod = dev.createShaderModule({ code: WGSL_BG });
         const ribMod = dev.createShaderModule({ code: WGSL_CARTOON });
         const inkMod = dev.createShaderModule({ code: WGSL_INK });
-        const tubeMod = dev.createShaderModule({ code: WGSL_TUBE });
-        const aoMod = dev.createShaderModule({ code: WGSL_AO });
-        const blurMod = dev.createShaderModule({ code: WGSL_BLUR });
 
         const ribLayout = dev.createPipelineLayout({ bindGroupLayouts: [eng.uboBGL, eng.paperBGL, eng.storBGL] });
         const bgLayout = dev.createPipelineLayout({ bindGroupLayouts: [eng.uboBGL] });
-        const tubeLayout = dev.createPipelineLayout({ bindGroupLayouts: [eng.uboBGL, eng.tubeStorBGL, eng.tubeAOBGL] });
 
         eng.bgPipe = dev.createRenderPipeline({
           layout: bgLayout,
@@ -1074,39 +1070,6 @@ fn tubeColorFrag(inp: TubeVSOut, skirt: bool) -> TubeFragOut {
           primitive: { topology: 'triangle-list', cullMode: 'none' },
           depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
           multisample: { count: 4 },
-        });
-        eng.tubeZPipe = dev.createRenderPipeline({
-          layout: dev.createPipelineLayout({ bindGroupLayouts: [eng.uboBGL, eng.tubeStorBGL] }),
-          vertex: { module: tubeMod, entryPoint: 'vs_tube_fill' },
-          fragment: { module: tubeMod, entryPoint: 'fs_tube_z', targets: [{ format: 'r32float' }] },
-          primitive: { topology: 'triangle-list', cullMode: 'none' },
-          depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
-        });
-        eng.tubeSkirtPipe = dev.createRenderPipeline({
-          layout: tubeLayout,
-          vertex: { module: tubeMod, entryPoint: 'vs_tube_skirt' },
-          fragment: { module: tubeMod, entryPoint: 'fs_tube_skirt', targets: [{ format: fmt }] },
-          primitive: { topology: 'triangle-list', cullMode: 'none' },
-          depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' },
-        });
-        eng.tubeFillPipe = dev.createRenderPipeline({
-          layout: tubeLayout,
-          vertex: { module: tubeMod, entryPoint: 'vs_tube_fill' },
-          fragment: { module: tubeMod, entryPoint: 'fs_tube_fill', targets: [{ format: fmt }] },
-          primitive: { topology: 'triangle-list', cullMode: 'none' },
-          depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' },
-        });
-        eng.aoPipe = dev.createRenderPipeline({
-          layout: dev.createPipelineLayout({ bindGroupLayouts: [eng.uboBGL, eng.aoInBGL] }),
-          vertex: { module: aoMod, entryPoint: 'vs_quad' },
-          fragment: { module: aoMod, entryPoint: 'fs_ao', targets: [{ format: 'rgba16float' }] },
-          primitive: { topology: 'triangle-list' },
-        });
-        eng.blurPipe = dev.createRenderPipeline({
-          layout: dev.createPipelineLayout({ bindGroupLayouts: [eng.uboBGL, eng.blurInBGL] }),
-          vertex: { module: blurMod, entryPoint: 'vs_quad' },
-          fragment: { module: blurMod, entryPoint: 'fs_blur', targets: [{ format: 'rgba8unorm' }] },
-          primitive: { topology: 'triangle-list' },
         });
 
         const ocv = document.createElement('canvas');
@@ -1300,6 +1263,49 @@ fn tubeColorFrag(inp: TubeVSOut, skirt: bool) -> TubeFragOut {
     return e;
   }
 
+  function ensureTubePipes() {
+    if (eng.tubeZPipe || !eng.device) return;
+    const dev = eng.device;
+    const fmt = eng.format;
+    const tubeMod = dev.createShaderModule({ code: WGSL_TUBE });
+    const aoMod = dev.createShaderModule({ code: WGSL_AO });
+    const blurMod = dev.createShaderModule({ code: WGSL_BLUR });
+    const tubeLayout = dev.createPipelineLayout({ bindGroupLayouts: [eng.uboBGL, eng.tubeStorBGL, eng.tubeAOBGL] });
+    eng.tubeZPipe = dev.createRenderPipeline({
+      layout: dev.createPipelineLayout({ bindGroupLayouts: [eng.uboBGL, eng.tubeStorBGL] }),
+      vertex: { module: tubeMod, entryPoint: 'vs_tube_fill' },
+      fragment: { module: tubeMod, entryPoint: 'fs_tube_z', targets: [{ format: 'r32float' }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+    });
+    eng.tubeSkirtPipe = dev.createRenderPipeline({
+      layout: tubeLayout,
+      vertex: { module: tubeMod, entryPoint: 'vs_tube_skirt' },
+      fragment: { module: tubeMod, entryPoint: 'fs_tube_skirt', targets: [{ format: fmt }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' },
+    });
+    eng.tubeFillPipe = dev.createRenderPipeline({
+      layout: tubeLayout,
+      vertex: { module: tubeMod, entryPoint: 'vs_tube_fill' },
+      fragment: { module: tubeMod, entryPoint: 'fs_tube_fill', targets: [{ format: fmt }] },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal' },
+    });
+    eng.aoPipe = dev.createRenderPipeline({
+      layout: dev.createPipelineLayout({ bindGroupLayouts: [eng.uboBGL, eng.aoInBGL] }),
+      vertex: { module: aoMod, entryPoint: 'vs_quad' },
+      fragment: { module: aoMod, entryPoint: 'fs_ao', targets: [{ format: 'rgba16float' }] },
+      primitive: { topology: 'triangle-list' },
+    });
+    eng.blurPipe = dev.createRenderPipeline({
+      layout: dev.createPipelineLayout({ bindGroupLayouts: [eng.uboBGL, eng.blurInBGL] }),
+      vertex: { module: blurMod, entryPoint: 'vs_quad' },
+      fragment: { module: blurMod, entryPoint: 'fs_blur', targets: [{ format: 'rgba8unorm' }] },
+      primitive: { topology: 'triangle-list' },
+    });
+  }
+
   function uploadStorage(dev, oldBuf, oldCap, data) {
     const need = Math.max(16, (data.byteLength + 15) & ~15);
     let buf = oldBuf;
@@ -1307,9 +1313,21 @@ fn tubeColorFrag(inp: TubeVSOut, skirt: bool) -> TubeFragOut {
     let recreated = false;
     if (!buf || cap < need) {
       if (buf) buf.destroy();
-      buf = dev.createBuffer({ size: need, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const mapInit = data.byteLength > 0 && (data.byteLength & 3) === 0;
+      buf = dev.createBuffer({
+        size: need,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        mappedAtCreation: mapInit,
+      });
       cap = need;
       recreated = true;
+      if (mapInit) {
+        new Uint8Array(buf.getMappedRange(0, data.byteLength)).set(
+          new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+        );
+        buf.unmap();
+        return { buf, cap, recreated };
+      }
     }
     if (data.byteLength > 0) {
       const alignedLen = (data.byteLength + 3) & ~3;
@@ -1423,6 +1441,7 @@ fn tubeColorFrag(inp: TubeVSOut, skirt: bool) -> TubeFragOut {
       return true;
     }
     const dev = eng.device;
+    ensureTubePipes();
     if (payload.data && e.segCount > 0) {
       const u = uploadStorage(dev, e.segBuf, e.segCapBytes, payload.data);
       e.segBuf = u.buf; e.segCapBytes = u.cap;
