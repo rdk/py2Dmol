@@ -13085,11 +13085,14 @@ function attachViewportOverlayListeners() {
                     continue;
                 }
                 if (t && t.nodeType === 1) {
+                    const isAttr = (m.type === 'attributes');
                     for (const v of voViewers) {
-                        if (v && v.canvas) {
-                            v.canvas.__voClipAncestors = null;
-                            v.canvas.__voHasPinned = false;
-                            v.__voPosChecked = false;
+                        const vc = v && v.canvas;
+                        if (!vc) continue;
+                        if (t === vc || (t.contains && t.contains(vc))) {
+                            vc.__voClipAncestors = null;
+                            vc.__voHasPinned = false;
+                            if (!isAttr) v.__voPosChecked = false;
                         }
                     }
                 }

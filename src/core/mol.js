@@ -12199,13 +12199,33 @@ function initializePy2DmolViewer(containerElement, viewerId) {
          * anything was rotated this frame.
          */
         _computeViewCentre(object) {
-            const globalCenter = (object && object.totalPositions > 0)
-                ? object.globalCenterSum.mul(1 / object.totalPositions) : new Vec3(0, 0, 0);
-            const c = this.viewerState.center || globalCenter;
+            let c = this.viewerState.center;
+            if (!c) {
+                if (object && object.totalPositions > 0) {
+                    const s = object.globalCenterSum;
+                    const tp = object.totalPositions;
+                    let gc = object._cachedGC;
+                    if (!gc || object._cachedGCn !== tp || object._cachedGCx !== s.x
+                        || object._cachedGCy !== s.y || object._cachedGCz !== s.z) {
+                        const inv = 1 / tp;
+                        gc = new Vec3(s.x * inv, s.y * inv, s.z * inv);
+                        object._cachedGC = gc;
+                        object._cachedGCn = tp;
+                        object._cachedGCx = s.x;
+                        object._cachedGCy = s.y;
+                        object._cachedGCz = s.z;
+                    }
+                    c = gc;
+                } else {
+                    c = this._zeroVec3 || (this._zeroVec3 = new Vec3(0, 0, 0));
+                }
+            }
             // A pan MOVES this point; remember it so the first drag has
             // something to move even when the view is still on the default
             // (null) centre.
-            this._viewCenter = { x: c.x, y: c.y, z: c.z };
+            const vc = this._viewCenter;
+            if (vc) { vc.x = c.x; vc.y = c.y; vc.z = c.z; }
+            else this._viewCenter = { x: c.x, y: c.y, z: c.z };
             return c;
         }
 
