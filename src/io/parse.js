@@ -419,24 +419,22 @@ function _readCIFAtomFast(
         if (i >= n) break;
         const c = s.charCodeAt(i);
         const wm = wantMask[col];
+        let tokS, tokE, isQ = false;
         if (c === 39 || c === 34) {
-            let j = ++i;
-            while (j < n && s.charCodeAt(j) !== c) j++;
-            if (wm !== 0) {
-                if (wm === 2) numOut[col] = _parseNumSpan(s, i, j);
-                else if (wm === 1) out[col] = _readStrTok(s, i, j, true, col, idxRecord);
-                else { st._authA = i; st._authB = j; }
-            }
-            i = j < n ? j + 1 : n;
+            isQ = true;
+            tokS = ++i;
+            while (i < n && s.charCodeAt(i) !== c) i++;
+            tokE = i;
+            if (i < n) i++;
         } else {
-            let j = i;
-            while (j < n && s.charCodeAt(j) > 32) j++;
-            if (wm !== 0) {
-                if (wm === 2) numOut[col] = _parseNumSpan(s, i, j);
-                else if (wm === 1) out[col] = _readStrTok(s, i, j, false, col, idxRecord);
-                else { st._authA = i; st._authB = j; }
-            }
-            i = j;
+            tokS = i;
+            while (i < n && s.charCodeAt(i) > 32) i++;
+            tokE = i;
+        }
+        if (wm !== 0) {
+            if (wm === 2) numOut[col] = _parseNumSpan(s, tokS, tokE);
+            else if (wm === 1) out[col] = _readStrTok(s, tokS, tokE, isQ, col, idxRecord);
+            else { st._authA = tokS; st._authB = tokE; }
         }
         col++;
     }
