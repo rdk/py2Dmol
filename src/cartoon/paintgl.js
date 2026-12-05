@@ -2735,10 +2735,55 @@ function setAppState(sig, renderer, resized) {
 }
 
 const liveGLHandles = new Set();
+const bufVaoMap = new Map();
+const uLocCache = new WeakMap();
+const aLocCache = new WeakMap();
+const rotMat3 = new Float32Array(9);
+function setRotMat3(R) {
+    rotMat3[0] = R[0][0]; rotMat3[1] = R[1][0]; rotMat3[2] = R[2][0];
+    rotMat3[3] = R[0][1]; rotMat3[4] = R[1][1]; rotMat3[5] = R[2][1];
+    rotMat3[6] = R[0][2]; rotMat3[7] = R[1][2]; rotMat3[8] = R[2][2];
+    return rotMat3;
+}
+function uLoc(p, name) {
+    let m = uLocCache.get(p);
+    if (!m) uLocCache.set(p, m = Object.create(null));
+    const v = m[name];
+    return v !== undefined ? v : (m[name] = gl.getUniformLocation(p, name));
+}
+function aLoc(p, name) {
+    let m = aLocCache.get(p);
+    if (!m) aLocCache.set(p, m = Object.create(null));
+    const v = m[name];
+    return v !== undefined ? v : (m[name] = gl.getAttribLocation(p, name));
+}
+function getOrCreateVAO(key, vbo, setupFn) {
+    let rec = bufVaoMap.get(vbo);
+    if (!rec) bufVaoMap.set(vbo, rec = new Map());
+    let vao = rec.get(key);
+    if (!vao) {
+        vao = gl.createVertexArray();
+        gl.bindVertexArray(vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+        setupFn();
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, quadIdx);
+        rec.set(key, vao);
+    } else {
+        gl.bindVertexArray(vao);
+    }
+    return vao;
+}
 function trackGL(h) { if (h) liveGLHandles.add(h); return h; }
 function dropGLBuf(b) {
     if (!b) return;
     liveGLHandles.delete(b);
+    const rec = bufVaoMap.get(b);
+    if (rec) {
+        if (gl) {
+            for (const vao of rec.values()) gl.deleteVertexArray(vao);
+        }
+        bufVaoMap.delete(b);
+    }
     if (gl) gl.deleteBuffer(b);
 }
 function dropGLTex(t) {
@@ -3417,6 +3462,7 @@ function initGL(cv) {
     // decides what to say about it.
     if (!gl) return false;
     liveGLHandles.clear();
+    bufVaoMap.clear();
     shadowUniforms(gl);
     // 🔴 COMPILE EVERYTHING, THEN ASK. `getShaderParameter(COMPILE_STATUS)`
     // and `getProgramParameter(LINK_STATUS)` are the two calls that make a
@@ -3914,10 +3960,10 @@ function bindPaper(prg, cv, amount) {
     const K = (C && C.PENCIL) || { STRENGTH: 0.54, GRAIN_SCALE: 0.4 };
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, ensurePaperTexture());
-    gl.uniform1i(gl.getUniformLocation(prg, 'uPaperTex'), 2);
-    gl.uniform2f(gl.getUniformLocation(prg, 'uPaperSize'), activeW || cv.width, activeH || cv.height);
-    gl.uniform1f(gl.getUniformLocation(prg, 'uGrainK'), K.GRAIN_SCALE);
-    gl.uniform1f(gl.getUniformLocation(prg, 'uPencil'),
+    gl.uniform1i(uLoc(prg, 'uPaperTex'), 2);
+    gl.uniform2f(uLoc(prg, 'uPaperSize'), activeW || cv.width, activeH || cv.height);
+    gl.uniform1f(uLoc(prg, 'uGrainK'), K.GRAIN_SCALE);
+    gl.uniform1f(uLoc(prg, 'uPencil'),
         Math.max(0, Math.min(1, amount || 0)) * K.STRENGTH);
     gl.activeTexture(gl.TEXTURE0);
 }
@@ -4079,17 +4125,17 @@ function applyResidueOpacity(renderer) {
 function uploadStateUniforms(prg, renderer, norm255) {
     const hs = renderer && renderer._highlightState;
     const on = !!(hs && (hs.dimUnmarked || hs.dimmed || hs.selected || hs.hovered));
-    gl.uniform1f(gl.getUniformLocation(prg, 'uStateOn'), on ? 1 : 0);
+    gl.uniform1f(uLoc(prg, 'uStateOn'), on ? 1 : 0);
     if (!on) return;
     const k = norm255 ? 1 / 255 : 1;
     const hv = hs.hoverColor || [245, 194, 66, 0.92];
     const sv = hs.selectColor || [96, 178, 255, 0.85];
     const dv = hs.dimColor || [120, 128, 142, 0.52];
-    gl.uniform4f(gl.getUniformLocation(prg, 'uHoverTint'),
+    gl.uniform4f(uLoc(prg, 'uHoverTint'),
         hv[0] * k, hv[1] * k, hv[2] * k, typeof hv[3] === 'number' ? hv[3] : 0.92);
-    gl.uniform4f(gl.getUniformLocation(prg, 'uSelectTint'),
+    gl.uniform4f(uLoc(prg, 'uSelectTint'),
         sv[0] * k, sv[1] * k, sv[2] * k, typeof sv[3] === 'number' ? sv[3] : 0.85);
-    gl.uniform4f(gl.getUniformLocation(prg, 'uDimTint'),
+    gl.uniform4f(uLoc(prg, 'uDimTint'),
         dv[0] * k, dv[1] * k, dv[2] * k, typeof dv[3] === 'number' ? dv[3] : 0.52);
 }
 
@@ -4206,9 +4252,9 @@ function setClipSlab(near, far, fade) {
 }
 // ...and onto whichever program is about to draw.
 function uploadClip(prog) {
-    gl.uniform1f(gl.getUniformLocation(prog, 'uClipNear'), clipNear);
-    gl.uniform1f(gl.getUniformLocation(prog, 'uClipFar'), clipFar);
-    gl.uniform1f(gl.getUniformLocation(prog, 'uClipFade'), clipFade);
+    gl.uniform1f(uLoc(prog, 'uClipNear'), clipNear);
+    gl.uniform1f(uLoc(prog, 'uClipFar'), clipFar);
+    gl.uniform1f(uLoc(prog, 'uClipFade'), clipFade);
 }
 
 let viewZoom = 1;
@@ -6841,12 +6887,12 @@ function runOcclusion(cv, o) {
         setActiveViewport(0, 0, activeW, activeH);
         gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
         gl.useProgram(progAO);
-        const ua = (nm, v) => gl.uniform1f(gl.getUniformLocation(progAO, nm), v);
+        const ua = (nm, v) => gl.uniform1f(uLoc(progAO, nm), v);
         gl.activeTexture(gl.TEXTURE4);
         gl.bindTexture(gl.TEXTURE_2D, zTex);
-        gl.uniform1i(gl.getUniformLocation(progAO, 'uZTex'), 4);
-        gl.uniform2f(gl.getUniformLocation(progAO, 'uTexel'), 1 / occTexW, 1 / occTexH);
-        gl.uniform2f(gl.getUniformLocation(progAO, 'uUVMax'),
+        gl.uniform1i(uLoc(progAO, 'uZTex'), 4);
+        gl.uniform2f(uLoc(progAO, 'uTexel'), 1 / occTexW, 1 / occTexH);
+        gl.uniform2f(uLoc(progAO, 'uUVMax'),
             (activeW - 0.5) / occTexW, (activeH - 0.5) / occTexH);
         ua('uScale', o.scale);
         ua('uPersp', isPersp() ? 1 : 0);
@@ -6879,12 +6925,12 @@ function runOcclusion(cv, o) {
         gl.useProgram(progBlur);
         gl.activeTexture(gl.TEXTURE5);
         gl.bindTexture(gl.TEXTURE_2D, aoTex);
-        gl.uniform1i(gl.getUniformLocation(progBlur, 'uAOTex'), 5);
+        gl.uniform1i(uLoc(progBlur, 'uAOTex'), 5);
         gl.activeTexture(gl.TEXTURE4);
         gl.bindTexture(gl.TEXTURE_2D, zTex);
-        gl.uniform1i(gl.getUniformLocation(progBlur, 'uZTex'), 4);
-        gl.uniform2f(gl.getUniformLocation(progBlur, 'uTexel'), 1 / occTexW, 1 / occTexH);
-        gl.uniform2f(gl.getUniformLocation(progBlur, 'uUVMax'),
+        gl.uniform1i(uLoc(progBlur, 'uZTex'), 4);
+        gl.uniform2f(uLoc(progBlur, 'uTexel'), 1 / occTexW, 1 / occTexH);
+        gl.uniform2f(uLoc(progBlur, 'uUVMax'),
             (activeW - 0.5) / occTexW, (activeH - 0.5) / occTexH);
         const tmB = tmStart('3-blur');
         gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -8543,9 +8589,9 @@ function refreshSticksFrom(prims, scale, prm) {
 /** Drop what the card holds for the station path. */
 function clearResidentStations() {
     if (!gl || !residentStations) { residentStations = null; return; }
-    if (residentStations.buf) gl.deleteBuffer(residentStations.buf);
-    if (residentStations.stationTex) gl.deleteTexture(residentStations.stationTex);
-    if (residentStations.pieceTex) gl.deleteTexture(residentStations.pieceTex);
+    if (residentStations.buf) dropGLBuf(residentStations.buf);
+    if (residentStations.stationTex) dropGLTex(residentStations.stationTex);
+    if (residentStations.pieceTex) dropGLTex(residentStations.pieceTex);
     residentStations = null;
 }
 
@@ -8584,7 +8630,6 @@ const UNIFORM_SETTERS = ['uniform1f', 'uniform2f', 'uniform3f', 'uniform4f',
 function shadowUniforms(g) {
     if (g.__py2dmolShadow) return;
     g.__py2dmolShadow = true;
-    // a location is a fresh object per lookup and does not say whose it is
     const owner = new WeakMap();
     const getLoc = g.getUniformLocation.bind(g);
     g.getUniformLocation = (p, name) => {
@@ -8595,15 +8640,17 @@ function shadowUniforms(g) {
     for (const k of UNIFORM_SETTERS) {
         const f = g[k];
         if (typeof f !== 'function') continue;
-        g[k] = function (loc, ...args) {
+        g[k] = function (loc) {
             f.apply(g, arguments);
+            if (!stationDraw || !progStations) return;
             const o = loc && owner.get(loc);
-            if (!o) return;
+            if (!o || o[0] !== progStations) return;
             let m = uniformShadow.get(o[0]);
             if (!m) uniformShadow.set(o[0], m = new Map());
-            // The array itself, not a copy: every array-valued write in this
-            // file builds a fresh one. A caller that reused a scratch array
-            // would have it read back later with whatever it then held.
+            const args = Array.prototype.slice.call(arguments, 1);
+            if (args.length >= 2 && args[1] && typeof args[1].slice === 'function' && ArrayBuffer.isView(args[1])) {
+                args[1] = args[1].slice();
+            }
             m.set(o[1], [f, args]);
         };
     }
@@ -8643,7 +8690,7 @@ function mirrorUniforms(src, dst) {
         const info = gl.getActiveUniform(src, i);
         if (!info) continue;
         const name = info.name.replace(/\[0\]$/, '');
-        const to = gl.getUniformLocation(dst, name);
+        const to = uLoc(dst, name);
         if (!to) continue;                   // dst may not use it; that is fine
         let v;
         if (shadow) {
@@ -8652,7 +8699,7 @@ function mirrorUniforms(src, dst) {
             v = UNIFORM_ZERO[info.type];
             if (v === undefined) continue;
         } else {
-            const from = gl.getUniformLocation(src, name);
+            const from = uLoc(src, name);
             if (!from) continue;
             v = gl.getUniform(src, from);
         }
@@ -8708,101 +8755,90 @@ function drawResident(cv, prm, prmAO) {
         gl.clearDepth(1.0);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     }
-    gl.bindBuffer(gl.ARRAY_BUFFER, useStations ? residentStations.buf : buf3);
     const stride = (useStations ? STATION_ROW : 48) * 4;
     const bound = [];
-    const bind = (name, size, off) => {
-        const l = gl.getAttribLocation(P, name);
+    const bindDefault = (name, size, off) => {
+        const l = aLoc(P, name);
         if (l < 0) return;
         gl.enableVertexAttribArray(l);
         gl.vertexAttribPointer(l, size, gl.FLOAT, false, stride, off);
-        gl.vertexAttribDivisor(l, 1);      // one set of values per FACE
+        gl.vertexAttribDivisor(l, 1);
         bound.push(l);
     };
+    const activeVbo = useStations ? residentStations.buf : buf3;
+    let activeVao = null;
     if (useStations) {
-        // THE ROW IS TOPOLOGY AND COLOUR ONLY - 18 floats where the other is
-        // 48, and none of them moves when the structure does.
-        bind('aStation', 1, 0); bind('aSurf', 1, 4); bind('aPiece', 1, 8);
-        bind('aBase', 3, 12);
-        bind('aFlags0', 4, 24); bind('aFlags1', 4, 40); bind('aFlags2', 4, 56);
-        // ...and the geometry, on units 4 and 5. Units 0-3 are already spoken
-        // for: visibility, palette, and AO's two.
+        activeVao = getOrCreateVAO(P, activeVbo, () => {
+            const bindVaoAttr = (name, size, off) => {
+                const l = aLoc(P, name);
+                if (l < 0) return;
+                gl.enableVertexAttribArray(l);
+                gl.vertexAttribPointer(l, size, gl.FLOAT, false, stride, off);
+                gl.vertexAttribDivisor(l, 1);
+            };
+            bindVaoAttr('aStation', 1, 0); bindVaoAttr('aSurf', 1, 4); bindVaoAttr('aPiece', 1, 8);
+            bindVaoAttr('aBase', 3, 12);
+            bindVaoAttr('aFlags0', 4, 24); bindVaoAttr('aFlags1', 4, 40); bindVaoAttr('aFlags2', 4, 56);
+        });
+    } else {
+        gl.bindBuffer(gl.ARRAY_BUFFER, activeVbo);
+        bindDefault('aC0', 3, 0); bindDefault('aC1', 3, 12); bindDefault('aC2', 3, 24); bindDefault('aC3', 3, 36);
+        bindDefault('aNA', 3, 48); bindDefault('aNB', 3, 60); bindDefault('aTA', 3, 72); bindDefault('aTB', 3, 84);
+        bindDefault('aFlatN', 3, 96); bindDefault('aFlatShade', 3, 108);
+        bindDefault('aDots', 3, 120); bindDefault('aBase', 3, 132);
+        bindDefault('aFlags0', 4, 144); bindDefault('aFlags1', 4, 160); bindDefault('aFlags2', 4, 176);
+    }
+    if (useStations) {
         gl.activeTexture(gl.TEXTURE4);
         gl.bindTexture(gl.TEXTURE_2D, residentStations.stationTex);
-        gl.uniform1i(gl.getUniformLocation(P, 'uStations'), 4);
-        gl.uniform1f(gl.getUniformLocation(P, 'uStationW'), residentStations.stationW);
+        gl.uniform1i(uLoc(P, 'uStations'), 4);
+        gl.uniform1f(uLoc(P, 'uStationW'), residentStations.stationW);
         gl.activeTexture(gl.TEXTURE5);
         gl.bindTexture(gl.TEXTURE_2D, residentStations.pieceTex);
-        gl.uniform1i(gl.getUniformLocation(P, 'uPieces'), 5);
-        gl.uniform1f(gl.getUniformLocation(P, 'uPieceW'), residentStations.pieceW);
+        gl.uniform1i(uLoc(P, 'uPieces'), 5);
+        gl.uniform1f(uLoc(P, 'uPieceW'), residentStations.pieceW);
         gl.activeTexture(gl.TEXTURE0);
-    } else {
-        bind('aC0', 3, 0); bind('aC1', 3, 12); bind('aC2', 3, 24); bind('aC3', 3, 36);
-        bind('aNA', 3, 48); bind('aNB', 3, 60); bind('aTA', 3, 72); bind('aTB', 3, 84);
-        bind('aFlatN', 3, 96); bind('aFlatShade', 3, 108);
-        bind('aDots', 3, 120); bind('aBase', 3, 132);
-        bind('aFlags0', 4, 144); bind('aFlags1', 4, 160); bind('aFlags2', 4, 176);
     }
     const R = currentRot();
-    gl.uniformMatrix3fv(gl.getUniformLocation(P, 'uRot'), false,
-        new Float32Array([R[0][0], R[1][0], R[2][0],
-            R[0][1], R[1][1], R[2][1], R[0][2], R[1][2], R[2][2]]));
-    gl.uniform2f(gl.getUniformLocation(P, 'uSize'), activeW, activeH);
-    gl.uniform2f(gl.getUniformLocation(P, 'uViewportOrg'), activeVX, activeVY);
+    gl.uniformMatrix3fv(uLoc(P, 'uRot'), false, setRotMat3(R));
+    gl.uniform2f(uLoc(P, 'uSize'), activeW, activeH);
+    gl.uniform2f(uLoc(P, 'uViewportOrg'), activeVX, activeVY);
     const dzprog3 = shiftZ();
     const zr3 = composeZ || [resident.zMin + dzprog3, resident.zMax + dzprog3];
-    gl.uniform2f(gl.getUniformLocation(P, 'uZRange'), zr3[0], zr3[1]);
-    gl.uniform3f(gl.getUniformLocation(P, 'uShift'),
+    gl.uniform2f(uLoc(P, 'uZRange'), zr3[0], zr3[1]);
+    gl.uniform3f(uLoc(P, 'uShift'),
         viewShift[0], viewShift[1], viewShift[2]);
     const sr = shadeRange();
     // the shade range is measured off the unshifted centroids, and the
     // shader now evaluates a shifted one - so it travels with them
-    gl.uniform2f(gl.getUniformLocation(P, 'uShadeRange'), sr[0] + dzprog3, sr[1] + dzprog3);
-    gl.uniform1f(gl.getUniformLocation(P, 'uScale'), drawScale());
+    gl.uniform2f(uLoc(P, 'uShadeRange'), sr[0] + dzprog3, sr[1] + dzprog3);
+    gl.uniform1f(uLoc(P, 'uScale'), drawScale());
     uploadClip(P);
-    gl.uniform1f(gl.getUniformLocation(P, 'uPersp'), isPersp() ? 1 : 0);
-    gl.uniform1f(gl.getUniformLocation(P, 'uFL'), focalLength());
-    gl.uniform1f(gl.getUniformLocation(P, 'uShowRibbon'), showRibbon ? 1 : 0);
-    gl.uniform1f(gl.getUniformLocation(P, 'uShowSticks'), showSticks ? 1 : 0);
-    // ...and the same outline width the ink pass uses, so a disc's own rim
-    // follows the Outline control like every other line in the picture -
-    // including all the way to zero, where the drawing has no outlines at all.
-    // GATED ON sp.ink, not on the width: inkWidth has a floor (INK_W_MIN) so
-    // that a thin outline stays visible, which means it never reaches zero -
-    // turning outlines OFF is the `ink` flag, and a disc that kept its ring
-    // would be the only outlined thing left in the picture.
-    // P0, NOT sp: `const sp = P0` is thirty lines below this, and a const read
-    // before its declaration is a TDZ throw rather than undefined - it took the
-    // whole GPU path down to the 2D fallback with one line in the console.
-    gl.uniform1f(gl.getUniformLocation(P, 'uDiscInk'),
+    gl.uniform1f(uLoc(P, 'uPersp'), isPersp() ? 1 : 0);
+    gl.uniform1f(uLoc(P, 'uFL'), focalLength());
+    gl.uniform1f(uLoc(P, 'uShowRibbon'), showRibbon ? 1 : 0);
+    gl.uniform1f(uLoc(P, 'uShowSticks'), showSticks ? 1 : 0);
+    gl.uniform1f(uLoc(P, 'uDiscInk'),
         P0.ink ? P0.inkWidth * pixelRatio : 0);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, visTex);
-    gl.uniform1i(gl.getUniformLocation(P, 'uVis'), 0);
-    gl.uniform1f(gl.getUniformLocation(P, 'uVisW'), visTex ? visW : 0);
-    gl.uniform1f(gl.getUniformLocation(P, 'uVisN'),
+    gl.uniform1i(uLoc(P, 'uVis'), 0);
+    gl.uniform1f(uLoc(P, 'uVisW'), visTex ? visW : 0);
+    gl.uniform1f(uLoc(P, 'uVisN'),
         (resMap && resMap.nBase) ? resMap.nBase : 1);
     uploadStateUniforms(P, (prm && prm.renderer) || appOwner, false);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, palTex);
-    gl.uniform1i(gl.getUniformLocation(P, 'uPal'), 1);
-    gl.uniform1f(gl.getUniformLocation(P, 'uPalW'), palTex ? palW : 0);
+    gl.uniform1i(uLoc(P, 'uPal'), 1);
+    gl.uniform1f(uLoc(P, 'uPalW'), palTex ? palW : 0);
     gl.activeTexture(gl.TEXTURE0);
-    gl.uniform1f(gl.getUniformLocation(P, 'uFlatCull'), P0.flatCull ? 1 : 0);
-    gl.uniform3f(gl.getUniformLocation(P, 'uPaper'), PAPER[0], PAPER[1], PAPER[2]);
-    // the same numbers the 2D renderer is using for this preset
+    gl.uniform1f(uLoc(P, 'uFlatCull'), P0.flatCull ? 1 : 0);
+    gl.uniform3f(uLoc(P, 'uPaper'), PAPER[0], PAPER[1], PAPER[2]);
     const sp = P0;
-    // THE GRAIN. A redraw, never a rebuild - it is a fragment-stage multiply
-    // and the mesh knows nothing about it.
     bindPaper(P, cv, sp.pencil);
-    const u = (n2, v) => gl.uniform1f(gl.getUniformLocation(P, n2), v);
+    const u = (n2, v) => gl.uniform1f(uLoc(P, n2), v);
     u('uShadeAmt', sp.shadeAmt);
     u('uInnerShade', sp.innerShade);
-    // 🔴 THE TWO-TONE RAMP, HANDED IN RATHER THAN WRITTEN OUT. The shader
-    // used to test the sign of aK and tint at full strength either way; the
-    // amount now fades with |aK| (cartoon/geom.js, richTintAmount, with the
-    // measurement that set the ends), and restating 0.15 and 0.6 here is
-    // exactly how the outline weight came to be 1.45x of the reference's.
     u('uTintK0', sp.tintK0);
     u('uTintK1', sp.tintK1);
     u('uHiGain', sp.hiGain);
@@ -8812,22 +8848,14 @@ function drawResident(cv, prm, prmAO) {
     u('uCel', sp.cel);
     u('uExact', sp.exact ? 1 : 0);
     timerOn = (typeof window !== 'undefined' && window.__gpuTimers === true);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, quadIdx);
+    if (!activeVao) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, quadIdx);
 
-    // ---- OCCLUSION, when it is asked for -------------------------------
-    //
-    // The tube's three passes, over the cartoon's own fills: the same
-    // instances rasterised once with uZOnly to leave a field of view depths,
-    // one full-screen pass turning that into a shadow/tint pair, and a resolve
-    // that matches its interleaved rotation. FSAO reads a depth field and
-    // knows nothing about what drew it, which is why this needs no shader of
-    // its own - only its own two constants. See cartoonAOSelfBias.
     const wantAO = !!prmAO && ensureOcc(activeW, activeH);
     if (wantAO) {
         const tmZ = tmStart('c0-prepass');
         gl.bindFramebuffer(gl.FRAMEBUFFER, zFbo);
         setActiveViewport(0, 0, activeW, activeH);
-        gl.uniform2f(gl.getUniformLocation(P, 'uViewportOrg'), 0, 0);
+        gl.uniform2f(uLoc(P, 'uViewportOrg'), 0, 0);
         gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
         gl.clearColor(-1e9, 0, 0, 1);       // -1e9 is "no surface here"
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -8836,27 +8864,24 @@ function drawResident(cv, prm, prmAO) {
             capInstances(useStations ? residentStations.count : resident.count));
         u('uZOnly', 0);
         tmEnd(tmZ);
+        if (activeVao) gl.bindVertexArray(null);
         runOcclusion(cv, prmAO);
-        // ...AND PUT BACK WHAT WAS BOUND. ensureOcc creates its textures on
-        // whatever unit happens to be active, so the very first AO frame - the
-        // one that allocates them - left the fill program reading a depth
-        // texture as its visibility map: half the drawing came out white, once,
-        // and never again. Rebinding both is cheaper than reasoning about it.
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, visTex);
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, palTex);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         setActiveViewport(activeVX, activeVY, activeW, activeH);
-        gl.uniform2f(gl.getUniformLocation(P, 'uViewportOrg'), activeVX, activeVY);
+        gl.uniform2f(uLoc(P, 'uViewportOrg'), activeVX, activeVY);
         gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
         gl.useProgram(P);
+        if (activeVao) gl.bindVertexArray(activeVao);
         gl.activeTexture(gl.TEXTURE3);
         gl.bindTexture(gl.TEXTURE_2D, aoTex2);
-        gl.uniform1i(gl.getUniformLocation(P, 'uAOTex'), 3);
-        gl.uniform2f(gl.getUniformLocation(P, 'uSizeF'), activeW, activeH);
-        gl.uniform2f(gl.getUniformLocation(P, 'uAOTexel'), 1 / occTexW, 1 / occTexH);
-        gl.uniform2f(gl.getUniformLocation(P, 'uAOUVMax'),
+        gl.uniform1i(uLoc(P, 'uAOTex'), 3);
+        gl.uniform2f(uLoc(P, 'uSizeF'), activeW, activeH);
+        gl.uniform2f(uLoc(P, 'uAOTexel'), 1 / occTexW, 1 / occTexH);
+        gl.uniform2f(uLoc(P, 'uAOUVMax'),
             (activeW - 0.5) / occTexW, (activeH - 0.5) / occTexH);
     }
     u('uUseAO', wantAO ? 1 : 0);
@@ -8866,61 +8891,40 @@ function drawResident(cv, prm, prmAO) {
     gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0,
         capInstances(useStations ? residentStations.count : resident.count));
     tmEnd(tmS);
-    // 🔴 AND THE FACES THE TABLE DOES NOT DESCRIBE, from the rows that do.
-    // They sit after the ribbon in the concatenation, so this is the ordinary
-    // program over the ordinary buffer with every attribute started that many
-    // instances in - WebGL2 has no base-instance parameter, so the offset goes
-    // on the pointers.
     if (useStations && residentStations.count < resident.count) {
-        // 🔴 WHERE THE TAIL ACTUALLY IS, NOT WHERE THE RIBBON'S FACE COUNT SAYS
-        // IT SHOULD BE. This was `residentStations.count * 48 * 4`, which is
-        // right only while the ribbon occupies the first `count` rows of the
-        // combined fill - and that is the one assumption standing between here
-        // and not building those rows at all, since the station path never
-        // issues them. installParts already records where each part landed;
-        // reading the offset it wrote is both more direct and the same number
-        // today. The fallback is the old expression, for a mesh installed
-        // before the spans existed.
         const restAt = (residentPartSpans && residentPartSpans[1]
             ? residentPartSpans[1].fillAt : residentStations.count * 48) * 4;
         gl.useProgram(prog3);
-        gl.bindBuffer(gl.ARRAY_BUFFER, buf3);
-        const rest = [];
-        const bindRest = (name, size, off) => {
-            const l = gl.getAttribLocation(prog3, name);
-            if (l < 0) return;
-            gl.enableVertexAttribArray(l);
-            gl.vertexAttribPointer(l, size, gl.FLOAT, false, 48 * 4, restAt + off);
-            gl.vertexAttribDivisor(l, 1);
-            rest.push(l);
-        };
-        bindRest('aC0', 3, 0); bindRest('aC1', 3, 12);
-        bindRest('aC2', 3, 24); bindRest('aC3', 3, 36);
-        bindRest('aNA', 3, 48); bindRest('aNB', 3, 60);
-        bindRest('aTA', 3, 72); bindRest('aTB', 3, 84);
-        bindRest('aFlatN', 3, 96); bindRest('aFlatShade', 3, 108);
-        bindRest('aDots', 3, 120); bindRest('aBase', 3, 132);
-        bindRest('aFlags0', 4, 144); bindRest('aFlags1', 4, 160);
-        bindRest('aFlags2', 4, 176);
-        // ...the same uniforms, on the other program.
+        getOrCreateVAO('rest:' + restAt, buf3, () => {
+            const bindRest = (name, size, off) => {
+                const l = aLoc(prog3, name);
+                if (l < 0) return;
+                gl.enableVertexAttribArray(l);
+                gl.vertexAttribPointer(l, size, gl.FLOAT, false, 48 * 4, restAt + off);
+                gl.vertexAttribDivisor(l, 1);
+            };
+            bindRest('aC0', 3, 0); bindRest('aC1', 3, 12);
+            bindRest('aC2', 3, 24); bindRest('aC3', 3, 36);
+            bindRest('aNA', 3, 48); bindRest('aNB', 3, 60);
+            bindRest('aTA', 3, 72); bindRest('aTB', 3, 84);
+            bindRest('aFlatN', 3, 96); bindRest('aFlatShade', 3, 108);
+            bindRest('aDots', 3, 120); bindRest('aBase', 3, 132);
+            bindRest('aFlags0', 4, 144); bindRest('aFlags1', 4, 160);
+            bindRest('aFlags2', 4, 176);
+        });
         mirrorUniforms(P, prog3);
         gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0,
             resident.count - residentStations.count);
-        // 🔴 AND WHETHER THE RECORDED SPAN WAS ACTUALLY NEEDED. The old
-        // expression - the ribbon's face count times the row stride - is right
-        // only while the ribbon contributes rows, and it does not when the
-        // station table covers it. This counts the frames where the two answers
-        // differ, which is exactly the case the span exists for; a gate that
-        // never sees it fire is not exercising this at all.
         if (restAt !== residentStations.count * 48 * 4) {
             window.__tailSpanDiffered = (window.__tailSpanDiffered || 0) + 1;
         }
-        for (const l of rest) gl.vertexAttribDivisor(l, 0);
+        gl.bindVertexArray(null);
         gl.useProgram(P);
+    } else if (activeVao) {
+        gl.bindVertexArray(null);
+    } else {
+        for (const l of bound) gl.vertexAttribDivisor(l, 0);
     }
-    // divisors live on the attribute, not the program: leaving them at 1 makes
-    // the next non-instanced draw read one vertex and stretch it over the mesh
-    for (const l of bound) gl.vertexAttribDivisor(l, 0);
     if (sp.ink || residentHasContacts) drawInk(cv, sp);
     gl.useProgram(prog);
 }
@@ -8937,137 +8941,64 @@ function drawInk(cv, prm) {
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LESS);
     gl.depthMask(false);            // ink must not occlude ink
-    gl.bindBuffer(gl.ARRAY_BUFFER, bufInk);
-    // ED_FLOATS, not 19 again: this was the second place that knew the edge
-    // row's width, and a row that grows has to grow in both or the attributes
-    // read from the wrong offsets with nothing to say so.
     const stride = ED_FLOATS * 4;
-    const binds = [['aP0', 3, 0], ['aP1', 3, 12], ['aN0', 3, 24],
-        ['aN1', 3, 36], ['aAlways', 1, 48], ['aEdgeStick', 1, 52], ['aEdgePal', 1, 56],
-        ['aEdgeCol', 3, 60], ['aEdgeW', 1, 72], ['aEdgeRes', 1, 76]];
-    for (const [nm, sz, off] of binds) {
-        const l = gl.getAttribLocation(progInk, nm);
-        if (l < 0) continue;
-        gl.enableVertexAttribArray(l);
-        gl.vertexAttribPointer(l, sz, gl.FLOAT, false, stride, off);
-        gl.vertexAttribDivisor(l, 1);          // one set of values per EDGE
-    }
+    getOrCreateVAO(progInk, bufInk, () => {
+        const binds = [['aP0', 3, 0], ['aP1', 3, 12], ['aN0', 3, 24],
+            ['aN1', 3, 36], ['aAlways', 1, 48], ['aEdgeStick', 1, 52], ['aEdgePal', 1, 56],
+            ['aEdgeCol', 3, 60], ['aEdgeW', 1, 72], ['aEdgeRes', 1, 76]];
+        for (const [nm, sz, off] of binds) {
+            const l = aLoc(progInk, nm);
+            if (l < 0) continue;
+            gl.enableVertexAttribArray(l);
+            gl.vertexAttribPointer(l, sz, gl.FLOAT, false, stride, off);
+            gl.vertexAttribDivisor(l, 1);
+        }
+    });
     const R = currentRot();
-    gl.uniformMatrix3fv(gl.getUniformLocation(progInk, 'uRot'), false,
-        new Float32Array([R[0][0], R[1][0], R[2][0],
-            R[0][1], R[1][1], R[2][1], R[0][2], R[1][2], R[2][2]]));
-    gl.uniform2f(gl.getUniformLocation(progInk, 'uSize'), activeW, activeH);
-    gl.uniform2f(gl.getUniformLocation(progInk, 'uViewportOrg'), activeVX, activeVY);
+    gl.uniformMatrix3fv(uLoc(progInk, 'uRot'), false, setRotMat3(R));
+    gl.uniform2f(uLoc(progInk, 'uSize'), activeW, activeH);
+    gl.uniform2f(uLoc(progInk, 'uViewportOrg'), activeVX, activeVY);
     const dzprogInk = shiftZ();
     const zrInk = composeZ || [resident.zMin + dzprogInk, resident.zMax + dzprogInk];
-    gl.uniform2f(gl.getUniformLocation(progInk, 'uZRange'), zrInk[0], zrInk[1]);
-    gl.uniform3f(gl.getUniformLocation(progInk, 'uShift'),
+    gl.uniform2f(uLoc(progInk, 'uZRange'), zrInk[0], zrInk[1]);
+    gl.uniform3f(uLoc(progInk, 'uShift'),
         viewShift[0], viewShift[1], viewShift[2]);
     const srI = shadeRange();
-    // the shade range is measured off the unshifted centroids, and the
-    // shader now evaluates a shifted one - so it travels with them
-    gl.uniform2f(gl.getUniformLocation(progInk, 'uShadeRange'), srI[0] + dzprogInk, srI[1] + dzprogInk);
-    gl.uniform1f(gl.getUniformLocation(progInk, 'uScale'), drawScale());
+    gl.uniform2f(uLoc(progInk, 'uShadeRange'), srI[0] + dzprogInk, srI[1] + dzprogInk);
+    gl.uniform1f(uLoc(progInk, 'uScale'), drawScale());
     uploadClip(progInk);
-    // THE COVERAGE TEXTURE, as the fills and the tube bind it for themselves.
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, visTex);
-    gl.uniform1i(gl.getUniformLocation(progInk, 'uVis'), 0);
-    gl.uniform1f(gl.getUniformLocation(progInk, 'uVisW'), visTex ? visW : 0);
-    gl.uniform1f(gl.getUniformLocation(progInk, 'uVisN'),
+    gl.uniform1i(uLoc(progInk, 'uVis'), 0);
+    gl.uniform1f(uLoc(progInk, 'uVisW'), visTex ? visW : 0);
+    gl.uniform1f(uLoc(progInk, 'uVisN'),
         (resMap && resMap.nBase) ? resMap.nBase : 1);
-    gl.uniform1f(gl.getUniformLocation(progInk, 'uPersp'), isPersp() ? 1 : 0);
-    gl.uniform1f(gl.getUniformLocation(progInk, 'uFL'), focalLength());
-    gl.uniform1f(gl.getUniformLocation(progInk, 'uShowRibbon'), showRibbon ? 1 : 0);
-    gl.uniform1f(gl.getUniformLocation(progInk, 'uShowSticks'), showSticks ? 1 : 0);
-    // DISPLAY pixels in, device pixels out - the same ratio the fills go through
-    gl.uniform1f(gl.getUniformLocation(progInk, 'uWidth'), spI.inkWidth * pixelRatio);
-    // THE MANUAL BIAS IS NOW A TRIM, not the mechanism - see the slope- and
-    // width-scaled term in the shader, which does the actual work. It defaults
-    // to 0 and barely moves anything: at width 1.6 the outline is 0.8% broken
-    // without it and 0.7% with.
-    //
-    // Kept because it costs nothing and the pixel metric and the eye disagree
-    // about outlines, so having the knob is worth more than the tidiness of
-    // removing it.
-    //
-    // A silhouette edge lies exactly ON its own two faces, so with no bias it
-    // z-fights them and the line comes apart. Counting ink pixels with fewer
-    // than two ink neighbours - the ends of a stroke - shows what that costs:
-    //
-    //     bias 0      3650 ink px, 63.1% of them broken
-    //     bias 0.001  9679          36.2%
-    //     bias 0.002 11000          30.0%
-    //     bias 0.004 11767          26.8%
-    //
-    // At zero the outline is not a thin outline, it is a dashed one: two thirds
-    // of it is fragments. The whole-image difference cannot see that - a dashed
-    // line and a solid one differ by their pixel COUNT, and the dashed one
-    // happens to be nearer the reference's - so it reported 24.3% at bias 0
-    // against 25.6% at 0.004 and preferred the broken drawing.
-    //
-    // 0.002 is the knee: most of the continuity, least of the excess ink.
-    // THE REAL FIX IS STILL THE ID BUFFER, and this is the argument for it:
-    // bias trades continuity against ink the reference does not draw, and an
-    // identity test escapes the trade instead of picking a point on it.
-    gl.uniform1f(gl.getUniformLocation(progInk, 'uBias'), spI.inkBias);
-    gl.uniform1f(gl.getUniformLocation(progInk, 'uInkTint'), spI.outlineTint || 0);
-    gl.uniform1f(gl.getUniformLocation(progInk, 'uHandoff'), spI.handoff);
-    // THE CAP, and it is a compromise rather than a solution. Measured on 1UBQ
-    // at width 1.6, black ink, against the renderer's 9440 ink pixels:
-    //
-    //     cap 0.0001   12687 px   24.2% broken
-    //     cap 0.00025  13812      19.5%
-    //     cap 0.0005   15356      13.8%
-    //     uncapped     22120       0.8%
-    //
-    // Loosening it makes the lines solid and surfaces edges the drawing should
-    // not have; tightening it removes those and breaks the lines again. There
-    // is no setting that does both, because a depth offset cannot tell "in
-    // front of my own face" from "in front of something else" - which is the
-    // whole of what an ID buffer would fix.
-    //
-    // 0.004 is chosen for how the drawing LOOKS, not for the pixel metric. More
-    // ink than the reference is fine - a solid line reads as a line and a
-    // dashed one reads as a fault - and the metric prefers the dashed one
-    // because it counts pixels rather than strokes. What the cap protects
-    // against is the other failure: an effectively uncapped bias reached ~0.038
-    // on grazing faces and surfaced edges that should have stayed hidden, which
-    // is a real defect rather than a matter of taste. 0.004 is an order of
-    // magnitude below that and leaves the lines about 2% broken.
-    gl.uniform1f(gl.getUniformLocation(progInk, 'uBiasMax'),
+    gl.uniform1f(uLoc(progInk, 'uPersp'), isPersp() ? 1 : 0);
+    gl.uniform1f(uLoc(progInk, 'uFL'), focalLength());
+    gl.uniform1f(uLoc(progInk, 'uShowRibbon'), showRibbon ? 1 : 0);
+    gl.uniform1f(uLoc(progInk, 'uShowSticks'), showSticks ? 1 : 0);
+    gl.uniform1f(uLoc(progInk, 'uWidth'), spI.inkWidth * pixelRatio);
+    gl.uniform1f(uLoc(progInk, 'uBias'), spI.inkBias);
+    gl.uniform1f(uLoc(progInk, 'uInkTint'), spI.outlineTint || 0);
+    gl.uniform1f(uLoc(progInk, 'uHandoff'), spI.handoff);
+    gl.uniform1f(uLoc(progInk, 'uBiasMax'),
         spI.biasMax);
-    // INK_BASE is 0 on paper and 255 in dark mode
-    gl.uniform1f(gl.getUniformLocation(progInk, 'uInkBase'), INK_BASE);
-    // inkFloor = 1 - fade * INK_FADE_SCALE, with INK_FADE_SCALE = 0.35
-    gl.uniform1f(gl.getUniformLocation(progInk, 'uInkFloor'),
+    gl.uniform1f(uLoc(progInk, 'uInkBase'), INK_BASE);
+    gl.uniform1f(uLoc(progInk, 'uInkFloor'),
         1 - (1 - (spI.depthFloor === undefined ? 1 : spI.depthFloor)) * 0.35);
-    gl.uniform3f(gl.getUniformLocation(progInk, 'uPaperInk'), PAPER[0], PAPER[1], PAPER[2]);
+    gl.uniform3f(uLoc(progInk, 'uPaperInk'), PAPER[0], PAPER[1], PAPER[2]);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, palTex);
-    gl.uniform1i(gl.getUniformLocation(progInk, 'uPal'), 1);
-    gl.uniform1f(gl.getUniformLocation(progInk, 'uPalW'), palTex ? palW : 0);
+    gl.uniform1i(uLoc(progInk, 'uPal'), 1);
+    gl.uniform1f(uLoc(progInk, 'uPalW'), palTex ? palW : 0);
     gl.activeTexture(gl.TEXTURE0);
-    // the 2D pass grains the FINISHED frame, outline included, so the ink takes
-    // the same paper - and takes it from the same tile
     bindPaper(progInk, cv, spI.pencil);
     const tmI = tmStart('c2-ink');
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, quadIdx);
-    // ...and the probe's clamp reaches the INK too, or a bisect that finds
-    // "the difference is there with zero instances drawn" is looking at an
-    // outline it never switched off. See tests/outline_sync.py --bisect.
     gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0,
         capInstances(edgeCount));
     tmEnd(tmI);
     tmCollect();
-    // PUT THE DIVISORS BACK. They live on the attribute, not on the program, so
-    // leaving them at 1 makes the next non-instanced draw read one vertex and
-    // stretch it over the whole mesh - which shows up as the fills vanishing on
-    // the frame AFTER the outline is switched off, not the frame it happens on.
-    for (const [nm] of binds) {
-        const l = gl.getAttribLocation(progInk, nm);
-        if (l >= 0) gl.vertexAttribDivisor(l, 0);
-    }
+    gl.bindVertexArray(null);
     gl.depthMask(true);
 }
 /* ============================================================== THE APP ENTRY
@@ -11865,7 +11796,7 @@ function drawTube(cv, renderer, prm) {
     const ratio = dw > 0 ? activeW / dw : 1;
     gl.useProgram(progTube);
     setActiveViewport(activeVX, activeVY, activeW, activeH);
-    gl.uniform2f(gl.getUniformLocation(progTube, 'uViewportOrg'), activeVX, activeVY);
+    gl.uniform2f(uLoc(progTube, 'uViewportOrg'), activeVX, activeVY);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LESS);
     gl.depthMask(true);
@@ -11874,69 +11805,48 @@ function drawTube(cv, renderer, prm) {
         gl.clearDepth(1.0);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     }
-    gl.bindBuffer(gl.ARRAY_BUFFER, bufTube);
     const stride = TUBE_FLOATS * 4;
-    const bound = [];
-    const bind = (name, size, off) => {
-        const l = gl.getAttribLocation(progTube, name);
-        if (l < 0) return;
-        gl.enableVertexAttribArray(l);
-        gl.vertexAttribPointer(l, size, gl.FLOAT, false, stride, off);
-        gl.vertexAttribDivisor(l, 1);
-        bound.push(l);
-    };
-    bind('aP0', 3, 0); bind('aP1', 3, 12); bind('aRad', 1, 24); bind('aTCol', 3, 28);
-    bind('aCapA', 1, 40); bind('aCapB', 1, 44); bind('aNoAO', 1, 48);
-    bind('aJCol', 2, 52);
-    bind('aResA', 1, 60); bind('aResB', 1, 64);
+    const tubeVao = getOrCreateVAO(progTube, bufTube, () => {
+        const bind = (name, size, off) => {
+            const l = aLoc(progTube, name);
+            if (l < 0) return;
+            gl.enableVertexAttribArray(l);
+            gl.vertexAttribPointer(l, size, gl.FLOAT, false, stride, off);
+            gl.vertexAttribDivisor(l, 1);
+        };
+        bind('aP0', 3, 0); bind('aP1', 3, 12); bind('aRad', 1, 24); bind('aTCol', 3, 28);
+        bind('aCapA', 1, 40); bind('aCapB', 1, 44); bind('aNoAO', 1, 48);
+        bind('aJCol', 2, 52);
+        bind('aResA', 1, 60); bind('aResB', 1, 64);
+    });
     const R = currentRot();
-    const u = (nm, v) => gl.uniform1f(gl.getUniformLocation(progTube, nm), v);
-    // ...AND THE COVERAGE TEXTURE, which the fills program binds for itself a
-    // few hundred lines up. Without it uVisW is 0 here and the tube reads as
-    // solid whatever the ghosting says - the shader's own "nothing to fade"
-    // path, reached by forgetting rather than by meaning it.
+    const u = (nm, v) => gl.uniform1f(uLoc(progTube, nm), v);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, visTex);
-    gl.uniform1i(gl.getUniformLocation(progTube, 'uVis'), 0);
+    gl.uniform1i(uLoc(progTube, 'uVis'), 0);
     u('uVisW', visTex ? visW : 0);
     u('uVisN', (resMap && resMap.nBase) ? resMap.nBase : 1);
     uploadStateUniforms(progTube, renderer, true);
-    gl.uniformMatrix3fv(gl.getUniformLocation(progTube, 'uRot'), false,
-        new Float32Array([R[0][0], R[1][0], R[2][0],
-            R[0][1], R[1][1], R[2][1], R[0][2], R[1][2], R[2][2]]));
-    gl.uniform2f(gl.getUniformLocation(progTube, 'uSize'), activeW, activeH);
-    // THE SHIFT, AND THE DEPTH RANGE THAT TRAVELS WITH IT. The range was
-    // measured about the centre the instances were built around, and a shift
-    // moves every z by the same amount - the rotated shift's z component.
+    gl.uniformMatrix3fv(uLoc(progTube, 'uRot'), false, setRotMat3(R));
+    gl.uniform2f(uLoc(progTube, 'uSize'), activeW, activeH);
     const fr = viewSpanOf(renderer);
     const sh = [tubeCentre[0] - fr.centre[0], tubeCentre[1] - fr.centre[1],
         tubeCentre[2] - fr.centre[2]];
-    gl.uniform3f(gl.getUniformLocation(progTube, 'uShift'), sh[0], sh[1], sh[2]);
+    gl.uniform3f(uLoc(progTube, 'uShift'), sh[0], sh[1], sh[2]);
     const Rt = currentRot();
     const dzTube = Rt[2][0] * sh[0] + Rt[2][1] * sh[1] + Rt[2][2] * sh[2];
     const zrTube = composeZ || [tubeRange[0] + dzTube, tubeRange[1] + dzTube];
-    gl.uniform2f(gl.getUniformLocation(progTube, 'uZRange'), zrTube[0], zrTube[1]);
+    gl.uniform2f(uLoc(progTube, 'uZRange'), zrTube[0], zrTube[1]);
     u('uScale', (renderer._viewScale || 1) * ratio);
     uploadClip(progTube);
     u('uPersp', isPersp() ? 1 : 0);
     u('uFL', focalLength());
     u('uRatio', ratio);
-    // The depth ramp is a STAND-IN, not an addition. When the real screen-space
-    // occlusion is present it is already baked into each instance's colour by
-    // buildTube, exactly as the 2D pass bakes it; ramping on top of that would
-    // darken the back of the structure twice. It only runs with shadows off.
     u('uDepthCue', 0);
-    gl.uniform2f(gl.getUniformLocation(progTube, 'uSizeF'), activeW, activeH);
+    gl.uniform2f(uLoc(progTube, 'uSizeF'), activeW, activeH);
 
-    // THE OUTLINE'S WIDTH, needed before the prepass because the prepass has to
-    // rasterise EXACTLY the geometry the draw will (see below).
     const outW = (renderer.outlineMode !== 'none')
         ? Math.max(0, prm.outlineWidthPx || 0) : 0;
-    // PASS 0: THE DEPTH PREPASS AND THE OCCLUSION.
-    // Same instances, same shader, one uniform different: the colour channel
-    // carries view z. Then one full-screen pass turns that depth field into the
-    // shadow/tint pair the 2D renderer computes on the CPU by testing every
-    // segment against every segment in front of it.
     const rawWantAO = renderer.shadowEnabled !== false;
     const coarseAO = rawWantAO && !!(prm && prm.motionCoarse);
     const wantAO = rawWantAO && !coarseAO && ensureOcc(activeW, activeH);
@@ -11948,42 +11858,23 @@ function drawTube(cv, renderer, prm) {
         aoPasses++;
         renderer._needsAOSettle = false;
     }
-    // ...AND IN A COMPOSED FRAME IT DRAWS STRAIGHT INTO THE SHARED BUFFER.
-    //
-    // gFbo is an OPTIMISATION, not the occlusion: it lets the final pass test
-    // against the prepass's completed depth buffer (they share the
-    // renderbuffer), and the picture is then copied to the canvas. That copy
-    // is a plain overwrite, so in a composed frame it wiped whatever the other
-    // painter had drawn - which is what took the shadows off the tube when a
-    // cartoon object was on screen beside it.
-    //
-    // The module already handles gFbo being absent ("the draw then goes
-    // straight to the canvas"), and the AO texture is sampled either way. So a
-    // composed frame takes that path: the occlusion stays, the two painters
-    // share one depth buffer, and what is given up is the early rejection -
-    // speed, on the structures big enough to notice.
     const useG = !!gFbo && !composeZ;
     if (wantAO) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, zFbo);
         setActiveViewport(0, 0, activeW, activeH);
-        gl.uniform2f(gl.getUniformLocation(progTube, 'uViewportOrg'), 0, 0);
+        gl.uniform2f(uLoc(progTube, 'uViewportOrg'), 0, 0);
         gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
-        // -1e9 is "no surface here". The occlusion pass tests for it rather
-        // than trusting a zero, which is a perfectly ordinary depth.
         gl.clearColor(-1e9, 0, 0, 1);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         u('uZOnly', 1); u('uUseAO', 0);
-        // THE TUBE'S OWN QUAD - no skirt, so no wasted fragments and a depth
-        // field of surfaces only. Its depths still line up with the draw's to
-        // the bit, because neither depends on the quad any more.
-        u('uZOnly', 1);
         u('uGrowPx', 0); u('uPushZ', 0); u('uSkirtZ', 0); u('uEndCaps', 1);
         u('uCapZ', 0);
-        gl.uniform1f(gl.getUniformLocation(progTube, 'uDarken'), 1.0);
-        gl.uniform1f(gl.getUniformLocation(progTube, 'uLit'), 0);
+        gl.uniform1f(uLoc(progTube, 'uDarken'), 1.0);
+        gl.uniform1f(uLoc(progTube, 'uLit'), 0);
         const tmZ = tmStart('1-prepass');
-        drawTubeInstances();
+        gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0, tubeCount);
         tmEnd(tmZ);
+        gl.bindVertexArray(null);
 
         runOcclusion(cv, {
             scale: (renderer._viewScale || 1) * ratio,
@@ -11991,41 +11882,21 @@ function drawTube(cv, renderer, prm) {
             intensity: typeof renderer.shadowIntensity === 'number' ? renderer.shadowIntensity : 0.95,
             density: tubeDensity
                 * (typeof renderer.tubeAOGain === 'number' ? renderer.tubeAOGain : AO_GAIN),
-            // A sample less than about a tube's radius nearer is the SAME tube's
-            // own bulge, not something in front of it. Without this every capsule
-            // shades its own rim and the flat segments come out looking moulded.
             selfBias: Math.max(0.6, (renderer.lineWidth || 3) * 0.5 * 1.1),
         });
 
         gl.useProgram(progTube);
-        // INTO THE SHARED-DEPTH TARGET, KEEPING THE PREPASS'S DEPTH.
-        //
-        // The depth buffer already holds every visible surface, so this draw
-        // must not clear it and must not write to it: the test becomes LEQUAL
-        // so the surface that produced each stored value is the one admitted,
-        // and depthMask stays off so nothing disturbs the answer. Only the
-        // colour is cleared.
-        //
-        // DEPTH WRITES STAY ON, and that is not optional. A skirt sits at its
-        // tube's nearest point, in front of the surface the prepass recorded
-        // there, and it has to leave that depth behind or the fill it is
-        // supposed to outline passes LEQUAL straight over the top of it. Turned
-        // off, the picture came back with most of its outlines missing - the
-        // one thing about a tube drawing you notice immediately.
-        //
-        // Writing costs nothing here: the rejection that makes this fast is the
-        // hardware testing against a buffer that is already complete, and a
-        // fragment that passes writes the depth that was already there.
+        gl.bindVertexArray(tubeVao);
         const destX = useG ? 0 : activeVX;
         const destY = useG ? 0 : activeVY;
         gl.bindFramebuffer(gl.FRAMEBUFFER, useG ? gFbo : null);
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, aoTex2);
-        gl.uniform1i(gl.getUniformLocation(progTube, 'uAOTex'), 1);
+        gl.uniform1i(uLoc(progTube, 'uAOTex'), 1);
         setActiveViewport(destX, destY, activeW, activeH);
-        gl.uniform2f(gl.getUniformLocation(progTube, 'uViewportOrg'), destX, destY);
-        gl.uniform2f(gl.getUniformLocation(progTube, 'uAOTexel'), 1 / occTexW, 1 / occTexH);
-        gl.uniform2f(gl.getUniformLocation(progTube, 'uAOUVMax'),
+        gl.uniform2f(uLoc(progTube, 'uViewportOrg'), destX, destY);
+        gl.uniform2f(uLoc(progTube, 'uAOTexel'), 1 / occTexW, 1 / occTexH);
+        gl.uniform2f(uLoc(progTube, 'uAOUVMax'),
             (activeW - 0.5) / occTexW, (activeH - 0.5) / occTexH);
         gl.enable(gl.DEPTH_TEST);
         gl.depthMask(true);
@@ -12037,40 +11908,20 @@ function drawTube(cv, renderer, prm) {
     }
     u('uZOnly', 0);
     u('uUseAO', wantAO ? 1 : 0);
-    // Shadows off means FLAT, the same as the 2D pass - not "flat plus a depth
-    // ramp of my own invention". The ramp stays available (it was the stand-in
-    // while the GPU had no occlusion of its own) but nothing asks for it now
-    // unless a caller does.
     u('uDepthCue', renderer.cartoonTubeDepthCue === true && !wantAO ? 1 : 0);
-    // THE DRAW: outline and fill in ONE pass over the instances.
-    //
-    // These were two passes, and they were 86% of the GPU frame on 3J3Q - 63.5
-    // ms of outline and 64.0 ms of fill out of 149 ms. They rasterise the same
-    // capsules over the same pixels, and the shader now picks skirt or fill per
-    // fragment, so the second rasterisation bought nothing but its own cost.
-    //
-    // The outline's width is the app's own outlineWidth in display pixels and
-    // its colour the fill darkened 0.7, both straight off the 2D pass, which
-    // calls it the gap filler. uGrowPx is what tells the shader a skirt is
-    // wanted at all: at 0 there is no ring outside the tube and the draw is a
-    // plain fill.
     u('uGrowPx', outW * 0.5);
     u('uPushZ', 0.0008);
     u('uSkirtZ', typeof renderer.cartoonSkirtZ === 'number'
         ? renderer.cartoonSkirtZ : SKIRT_Z);
     u('uEndCaps', renderer.outlineMode === 'partial' ? 0 : 1);
     u('uCapZ', typeof renderer.cartoonCapZ === 'number' ? renderer.cartoonCapZ : CAP_Z);
-    gl.uniform1f(gl.getUniformLocation(progTube, 'uDarken'), 0.7);
-    // FLAT BY DEFAULT. Per-fragment cylinder lighting is in the shader and
-    // works, but it turns the drawing into shiny rods - a different style, not
-    // this one. renderer.cartoonTubeLit = true asks for it.
-    gl.uniform1f(gl.getUniformLocation(progTube, 'uLit'),
+    gl.uniform1f(uLoc(progTube, 'uDarken'), 0.7);
+    gl.uniform1f(uLoc(progTube, 'uLit'),
         renderer.cartoonTubeLit === true ? 1 : 0);
     const tmF = tmStart('4-draw');
-    drawTubeInstances();
+    gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0, tubeCount);
     tmEnd(tmF);
-    // ...and onto the canvas. Colour only: the default framebuffer's depth is
-    // nobody's business and blitting it would cost for nothing.
+    gl.bindVertexArray(null);
     if (wantAO && useG) {
         const tmC = tmStart('5-copy');
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -12079,16 +11930,14 @@ function drawTube(cv, renderer, prm) {
         gl.useProgram(progCopy);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, cTex);
-        gl.uniform1i(gl.getUniformLocation(progCopy, 'uSrc'), 0);
-        gl.uniform2f(gl.getUniformLocation(progCopy, 'uViewportOrg'), activeVX, activeVY);
+        gl.uniform1i(uLoc(progCopy, 'uSrc'), 0);
+        gl.uniform2f(uLoc(progCopy, 'uViewportOrg'), activeVX, activeVY);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         gl.enable(gl.DEPTH_TEST);
         tmEnd(tmC);
-        // handed back for the next frame, which starts by clearing the canvas
         gl.depthFunc(gl.LESS);
         gl.depthMask(true);
     }
-    for (const l of bound) gl.vertexAttribDivisor(l, 0);
     tmCollect();
     return true;
 }
@@ -12901,7 +12750,7 @@ function directPresent() {
  */
 function blitApp(ctx, sx, sy, sw, sh) {
     if (!appCv || !ctx || !ctx.drawImage) return false;
-    const prev = ctx.getTransform ? ctx.getTransform() : null;
+    ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     const dw = sw || ctx.canvas.width;
     const dh = sh || ctx.canvas.height;
@@ -12910,7 +12759,7 @@ function blitApp(ctx, sx, sy, sw, sh) {
     const cw = Math.min(dw, Math.max(0, appCv.width - ox));
     const ch = Math.min(dh, Math.max(0, appCv.height - oy));
     if (cw > 0 && ch > 0) ctx.drawImage(appCv, ox, oy, cw, ch, 0, 0, dw, dh);
-    if (prev) ctx.setTransform(prev.a, prev.b, prev.c, prev.d, prev.e, prev.f);
+    ctx.restore();
     return true;
 }
 
@@ -12947,6 +12796,7 @@ function clearResident() { resident = null; }
 function hasGL() { return !!gl; }
 function clearGL() {
     liveGLHandles.clear();
+    bufVaoMap.clear();
     gl = null; spareMesh = null; meshCache.clear();
     spareTube = null; tubeCache.clear(); tubeLive = null; tubeSig = null; tubeOwner = null; tubeCount = 0;
     lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false; visStamp = ''; visStateStamp = '';

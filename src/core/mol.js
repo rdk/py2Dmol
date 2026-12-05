@@ -13744,65 +13744,41 @@ function initializePy2DmolViewer(containerElement, viewerId) {
          *   would otherwise each carry a band and fade one of them.
          */
         _drawFrame(ctx, displayWidth, displayHeight, overlays = true) {
-            // Clear the full canvas in device pixels, independent of current transform
-            ctx.save();
-            ctx.setTransform(1, 0, 0, 1, 0, 0);
-            // 🔴 THE CONTEXT'S OWN CANVAS, NOT THE VIEWER'S. An export renders
-            // into a DIFFERENT canvas - a 300 dpi PNG is 3.1x the on-screen
-            // one - and an SVG context has no canvas at all, so this read the
-            // screen's size in both. Transparent, it only ever cleared a
-            // buffer that was already clear; asked for paper, the fill covered
-            // the top-left third of the image and the rest came out cut out.
-            const cw = (ctx.canvas && ctx.canvas.width) || displayWidth;
-            const ch = (ctx.canvas && ctx.canvas.height) || displayHeight;
-            if (this.isTransparent) {
-                ctx.clearRect(0, 0, cw, ch);
-            } else {
-                ctx.fillStyle = this.backgroundColor || '#ffffff';
-                ctx.fillRect(0, 0, cw, ch);
-            }
-            ctx.restore();
+            const clearBg = () => {
+                ctx.save();
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                const cw = (ctx.canvas && ctx.canvas.width) || displayWidth;
+                const ch = (ctx.canvas && ctx.canvas.height) || displayHeight;
+                if (this.isTransparent) {
+                    ctx.clearRect(0, 0, cw, ch);
+                } else {
+                    ctx.fillStyle = this.backgroundColor || '#ffffff';
+                    ctx.fillRect(0, 0, cw, ch);
+                }
+                ctx.restore();
+            };
 
             // Check segment length
             if (this.coords.length === 0 || this.segmentIndices.length === 0 || !this.currentObjectName) {
+                clearBg();
                 return;
             }
 
             const object = this.objectsData[this.currentObjectName];
             if (!object) {
+                clearBg();
                 console.warn("Render called but object data is missing.");
                 return;
             }
 
-            // THE VIEW CENTRE IS ALWAYS FRESH - a pan reads it on the next
-            // gesture, so it cannot be deferred with the rotation below. It is
-            // O(1); the rotation is O(positions).
             const c = this._computeViewCentre(object);
-
-            // ROTATING EVERY POSITION, UNLESS THE GPU IS ABOUT TO TAKE THE FRAME.
-            //
-            // Neither GPU path reads rotatedCoords to draw with. The tube's
-            // instances are model space and the vertex shader turns them; the
-            // cartoon draws a mesh that is already on the card and projects its
-            // overlay positions from its own captured copy. What still needs
-            // this array is PICKING, the selection halo, and a cartoon REBUILD
-            // - none of which happens on most frames. So it is deferred to
-            // whoever actually asks (_ensureRotated, reached through
-            // _ensurePickProjection and from renderApp's rebuild branch) rather
-            // than done 60 times a second on the chance that someone will.
-            // 4.3 ms of a 20 ms frame at 320,000 positions.
-            //
-            // A guess, like _gpuWillDraw: if the GPU then declines the frame
-            // the 2D pass below needs the array after all, and both branches
-            // settle up before falling through.
-            // WHO IS DRAWN AND HOW. The style is per object; when the drawn
-            // objects agree the frame has one style - theirs, which is not
-            // always the edited object's - and when they do not, the mixed
-            // path below draws both.
             const groups = this.drawnStyleGroups();
             const drawStyle = (groups.size === 1)
                 ? groups.keys().next().value : this.style;
             const deferRot = this._gpuWillTake(ctx, drawStyle);
+            let bgCleared = !deferRot || !!this.isTransparent;
+            const ensureBgCleared = () => { if (!bgCleared) { bgCleared = true; clearBg(); } };
+            if (bgCleared) clearBg();
             if (deferRot) this._rotPending = true; else this._rotateCoords(object, c);
             const rotated = this.rotatedCoords;
 
@@ -13892,7 +13868,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 // GPU was available in one and not the other.
                 this.gpuDrewLastFrame = !!gpuOk;
                 if (!gpuOk) {
-                    // it declined: the 2D renderer below is built on rotatedCoords
+                    ensureBgCleared();
                     this._ensureRotated();
                     // ...and tell us where the ribbon ran, if anything is
                     // selected. Nothing else reads it, so nothing else pays.
@@ -13941,12 +13917,14 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             this.gpuDrewLastFrame = deferRot ? tubeGPUTook : false;
             if (deferRot && !tubeGPUTook) {
                 // declined - the 2D pass below reads what was skipped above
+                ensureBgCleared();
                 this._ensureRotated();
             } else if (deferRot) {
                 this._invalidateSelectionPreview();
                 if (overlays) this._paintOverlays(ctx, this._exportPxScale || 1, true);
                 return;
             }
+            ensureBgCleared();
 
             // Get visibility mask early to build visible segment list
             const visiblePositions = this.visiblePositions;
