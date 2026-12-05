@@ -12714,17 +12714,25 @@ function syncDirectGroupCss() {
     if (appCv.parentNode !== wrap) wrap.appendChild(appCv);
 }
 
-function clipAncestorsOf(cv) {
+function clipAncestorsOf(cv, stCache) {
     if (cv.__voClipAncestors) return cv.__voClipAncestors;
     const out = [];
     let pinned = false;
     let el = cv.parentElement;
     while (el && el !== document.body && el !== document.documentElement) {
-        const st = getComputedStyle(el);
-        const ox = st.overflowX, oy = st.overflowY;
-        const pos = st.position;
-        if ((ox && ox !== 'visible') || (oy && oy !== 'visible')) out.push(el);
-        if (pos === 'fixed' || pos === 'sticky') pinned = true;
+        let info = stCache && stCache.get(el);
+        if (!info) {
+            const st = getComputedStyle(el);
+            const ox = st.overflowX, oy = st.overflowY;
+            const pos = st.position;
+            info = {
+                clipped: !!((ox && ox !== 'visible') || (oy && oy !== 'visible')),
+                pinned: (pos === 'fixed' || pos === 'sticky'),
+            };
+            if (stCache) stCache.set(el, info);
+        }
+        if (info.clipped) out.push(el);
+        if (info.pinned) pinned = true;
         el = el.parentElement;
     }
     cv.__voHasPinned = pinned;
@@ -12809,8 +12817,36 @@ function attachViewportOverlayListeners() {
     window.addEventListener('scroll', voScrollCb, { passive: true, capture: true });
     window.addEventListener('resize', voResizeCb, { passive: true });
     if (typeof ResizeObserver === 'function' && !voRO) {
-        voRO = new ResizeObserver(() => onViewportOverlayInvalidate(true));
-        if (document.documentElement) voRO.observe(document.documentElement);
+        voRO = new ResizeObserver((entries) => {
+            if (!viewportOverlayOn) return;
+            let changed = false;
+            if (entries && entries.length) {
+                for (let i = 0; i < entries.length; i++) {
+                    const e = entries[i];
+                    const t = e && e.target;
+                    const bb = e && e.borderBoxSize && e.borderBoxSize[0];
+                    const cr = e && e.contentRect;
+                    if (!t || (!bb && !cr)) { changed = true; break; }
+                    const w = Math.round((bb ? bb.inlineSize : cr.width) * 100);
+                    const h = Math.round((bb ? bb.blockSize : cr.height) * 100);
+                    if (t.__voRoW !== w || t.__voRoH !== h) {
+                        t.__voRoW = w;
+                        t.__voRoH = h;
+                        changed = true;
+                    }
+                }
+            } else {
+                changed = true;
+            }
+            if (changed) onViewportOverlayInvalidate(true);
+        });
+        if (document.documentElement) {
+            const de = document.documentElement;
+            const dr = de.getBoundingClientRect();
+            de.__voRoW = Math.round(dr.width * 100);
+            de.__voRoH = Math.round(dr.height * 100);
+            voRO.observe(de);
+        }
     }
     if (typeof MutationObserver === 'function' && !voMO && document.body) {
         voMO = new MutationObserver((muts) => {
@@ -12873,6 +12909,8 @@ function restoreVoViewerCss(v) {
     delete v.__voZ;
     delete v.__voStaticPos;
     delete v.__voPinned;
+    delete cv.__voRoW;
+    delete cv.__voRoH;
     delete v.__voPosChecked;
     delete v.__voClearedOnce;
     delete cv.__py2dmolVoCanvas;
@@ -13046,6 +13084,8 @@ function measureViewportOverlay(ensureRenderer) {
     // 1. Batched read phase: measure all active canvases before any style writes.
     const measured = [];
     let anyClipOrPinned = false;
+    const ancStyleCache = new Map();
+    const ancRectCache = new Map();
     for (const v of Array.from(voViewers)) {
         const cv = v && v.canvas;
         if (!v || v._disposed || !cv || !cv.isConnected || !(cv.width > 0 && cv.height > 0)) {
@@ -13054,9 +13094,14 @@ function measureViewportOverlay(ensureRenderer) {
             continue;
         }
         const cr = cv.getBoundingClientRect();
-        const ancs = clipAncestorsOf(cv);
+        const ancs = clipAncestorsOf(cv, ancStyleCache);
         const ancRects = [];
-        for (let i = 0; i < ancs.length; i++) ancRects.push(ancs[i].getBoundingClientRect());
+        for (let i = 0; i < ancs.length; i++) {
+            const a = ancs[i];
+            let ar = ancRectCache.get(a);
+            if (!ar) { ar = a.getBoundingClientRect(); ancRectCache.set(a, ar); }
+            ancRects.push(ar);
+        }
         if (!v.__voStyled || !v.__voPosChecked) {
             if (!v.__voStyled) {
                 v.__voPaper = cv.style.background;
@@ -13163,14 +13208,18 @@ function measureViewportOverlay(ensureRenderer) {
     viewportOverlayShown = true;
 
     for (let i = 0; i < measured.length; i++) {
-        const { v, cv } = measured[i];
+        const { v, cv, cr } = measured[i];
         if (!v.__voStyled) {
             cv.__py2dmolVoCanvas = true;
             if (v.__voStaticPos) cv.style.position = 'relative';
             if (cv.style.background !== 'transparent') cv.style.background = 'transparent';
             if (cv.style.zIndex !== '2') cv.style.zIndex = '2';
             v.__voStyled = true;
-            if (voRO) voRO.observe(cv);
+            if (voRO) {
+                cv.__voRoW = Math.round(cr.width * 100);
+                cv.__voRoH = Math.round(cr.height * 100);
+                voRO.observe(cv);
+            }
         }
     }
 
