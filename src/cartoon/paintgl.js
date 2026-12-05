@@ -2841,6 +2841,41 @@ function getPInkULocs(p) {
     }
     return ul;
 }
+function getPTubeULocs(p) {
+    let ul = pDrawULocCache.get(p);
+    if (!ul) {
+        ul = {
+            uViewportOrg: uLoc(p, 'uViewportOrg'),
+            uVis: uLoc(p, 'uVis'),
+            uVisW: uLoc(p, 'uVisW'),
+            uVisN: uLoc(p, 'uVisN'),
+            uRot: uLoc(p, 'uRot'),
+            uSize: uLoc(p, 'uSize'),
+            uShift: uLoc(p, 'uShift'),
+            uZRange: uLoc(p, 'uZRange'),
+            uScale: uLoc(p, 'uScale'),
+            uPersp: uLoc(p, 'uPersp'),
+            uFL: uLoc(p, 'uFL'),
+            uRatio: uLoc(p, 'uRatio'),
+            uDepthCue: uLoc(p, 'uDepthCue'),
+            uSizeF: uLoc(p, 'uSizeF'),
+            uZOnly: uLoc(p, 'uZOnly'),
+            uUseAO: uLoc(p, 'uUseAO'),
+            uGrowPx: uLoc(p, 'uGrowPx'),
+            uPushZ: uLoc(p, 'uPushZ'),
+            uSkirtZ: uLoc(p, 'uSkirtZ'),
+            uEndCaps: uLoc(p, 'uEndCaps'),
+            uCapZ: uLoc(p, 'uCapZ'),
+            uDarken: uLoc(p, 'uDarken'),
+            uLit: uLoc(p, 'uLit'),
+            uAOTex: uLoc(p, 'uAOTex'),
+            uAOTexel: uLoc(p, 'uAOTexel'),
+            uAOUVMax: uLoc(p, 'uAOUVMax'),
+        };
+        pDrawULocCache.set(p, ul);
+    }
+    return ul;
+}
 const rotMat3 = new Float32Array(9);
 function setRotMat3(R) {
     rotMat3[0] = R[0][0]; rotMat3[1] = R[1][0]; rotMat3[2] = R[2][0];
@@ -4590,6 +4625,8 @@ const LIT_LM = len3(LIT_L[0], LIT_L[1], LIT_L[2]);
  */
 let _bmM = new Float64Array(0);
 let _bmHasM = new Uint8Array(0);
+let _bmH = new Uint32Array(0);
+let _bmHasH = new Uint8Array(0);
 let _bmNLen = new Float64Array(0);
 let _bmGHead = new Int32Array(0);
 let _bmGTail = new Int32Array(0);
@@ -4944,14 +4981,25 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
 
 
     const hashQ = window.__edgeQuantum || 1000;
-    const hashAt = (o) => {
-        const h = Math.round(M[o] * hashQ) * 73856093
-            ^ Math.round(M[o + 1] * hashQ) * 19349663
-            ^ Math.round(M[o + 2] * hashQ) * 83492791;
-        return h >>> 0;
-    };
+    const hashAt = (o) => (
+        Math.imul(Math.round(M[o] * hashQ), 73856093)
+        ^ Math.imul(Math.round(M[o + 1] * hashQ), 19349663)
+        ^ Math.imul(Math.round(M[o + 2] * hashQ), 83492791)
+    ) >>> 0;
     const wantEdges = !!P0.ink || contactEdges.length > 0;
     const retainScratch = nFaces <= 65536;
+    let H = null;
+    let hasH = null;
+    if (wantEdges) {
+        const needH = nFaces * 4;
+        H = _bmH.length >= needH ? _bmH : new Uint32Array(needH);
+        hasH = _bmHasH.length >= nFaces ? _bmHasH : new Uint8Array(nFaces);
+        if (retainScratch && nFaces <= 65536) {
+            if (H !== _bmH) _bmH = H;
+            if (hasH !== _bmHasH) _bmHasH = hasH;
+        }
+        hasH.fill(0, 0, nFaces);
+    }
     let gCap = wantEdges ? Math.max(1024, (faces.length * 2.5) | 0) : 0;
     let gN = 0;
     let gHead = null;
@@ -5040,136 +5088,6 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
     };
     const eSc = window.__scProbe ? {} : null;
     const eOther = window.__scProbe ? {} : null;
-    const addEdge = (oa, ob, ha, hb, nrm, isStick, pal, ghost, two, noInk, col,
-        full, seam, outer, sc, cross, res) => {
-        if (ha === hb) return;      // the repeated corner of a fan-padded quad
-        const lo = ha < hb ? ha : hb;
-        const other = ha < hb ? hb : ha;
-        let slot = (Math.imul(lo, 2654435761) >>> 0) & emMask;
-        let g = emVal[slot];
-        while (g >= 0 && emKey[slot] !== lo) {
-            slot = (slot + 1) & emMask;
-            g = emVal[slot];
-        }
-        if (g < 0) {
-            g = gN++;
-            if (gN > gCap) gGrow();
-            gHead[g] = -1; gTail[g] = -1;
-            emKey[slot] = lo; emVal[slot] = g;
-            if (gN * 2 >= emCap) emGrow();
-        }
-        let e;
-        for (let x = gHead[g]; x >= 0; x = eNext[x]) {
-            if (eHi[x] === other) { e = x; break; }
-        }
-        if (e === undefined) {
-            // TWO SLOTS, NOT AN ARRAY. Only the first two normals are ever
-            // kept, and an array per edge is an allocation per edge - about
-            // seven million of them on a capsid - to hold at most two things.
-            e = eN++;
-            if (eN > eCap) eGrow();
-            const f0 = e * E_F;
-            eF[f0] = M[oa]; eF[f0 + 1] = M[oa + 1]; eF[f0 + 2] = M[oa + 2];
-            eF[f0 + 3] = M[ob]; eF[f0 + 4] = M[ob + 1]; eF[f0 + 5] = M[ob + 2];
-            const i0 = e * E_I;
-            eIn[i0] = 0; eIn[i0 + 1] = 0; eIn[i0 + 2] = 0;
-            eIn[i0 + 3] = -1; eIn[i0 + 4] = 0;
-            // FROM THE FIRST FACE TO CLAIM THE EDGE, like the colour and the
-            // corners above it. An edge between two residues belongs to one of
-            // them for this purpose and either reads the same where neither is
-            // ghosted, which is every ordinary frame.
-            eIn[i0 + E_RES] = (res === undefined) ? -1 : res;
-            // ...and WHICH corners these are, from the first face to claim the
-            // edge. Both faces pass the same two geometric points; either set
-            // recomputes to the same place. Written only when something will
-            // read them - see the note on edgeSrc.
-            if (stationDraw) {
-                eIn[i0 + 5] = oa; eIn[i0 + 6] = ob;
-                eIn[i0 + 7] = -1; eIn[i0 + 8] = -1;
-            }
-            eHi[e] = other; eNext[e] = -1;
-            if (gTail[g] < 0) gHead[g] = e; else eNext[gTail[g]] = e;
-            gTail[g] = e;
-        }
-        const eb = e * E_I;
-        const ef = e * E_F;
-        let bits = eIn[eb + 4];
-        if (!ghost) eIn[eb]++;
-        if (two && !ghost) bits |= EB_TWO;
-        if (noInk) bits |= EB_NOINK;      // any face may veto the whole edge
-        if (isStick) bits |= EB_STICK;   // so show/hide can drop its outline too
-        // `eSc` IS THE PROBE FLAG, ALREADY READ. Asking `window.__scProbe` here
-        // is a global property lookup in the innermost loop of the build - once
-        // per incident face per edge, about 280,000 times on a nucleosome.
-        if (eSc) { if (sc) eSc[e] = 1; else eOther[e] = 1; }
-        if (full && !ghost) bits |= EB_FULL;   // a fully-outlined surface
-        // A SEAM CROSS EDGE IS VETOED ON THE EDGE, NOT ON THE FACE, and that is
-        // the whole reason this works. The arrow's step is its own two-station
-        // piece, so its far cross edge is shared with the NEXT PRIM - which
-        // knows nothing about the seam and claimed the edge as real, so a
-        // per-face ghost could never remove it. The edge object is looked up by
-        // the hash of its two endpoints and is therefore the SAME object for
-        // both prims, so a flag set here survives whoever else claims it.
-        if (seam) bits |= EB_SEAM;
-        if (cross) bits |= EB_CROSS; else bits |= EB_ALONG;
-        if (outer && !ghost) bits |= EB_OUTER;
-
-        // AND ITS COLOUR. The Ink control tints an outline toward its own
-        // element's colour, so an edge has to know which palette slot it
-        // belongs to. The first face to claim the edge lends it one.
-        //
-        // 🔴 AND THAT IS GEOMETRY, WHICH IS WHY A KEPT TABLE CAN DISAGREE WITH
-        // A REBUILT ONE. Which face arrives first depends on which faces are
-        // skipped as degenerate, and that moves with the fold. The station path
-        // keeps the edge table across frames, so an edge on a colour boundary
-        // keeps the slot the BUILD frame's claimant lent it while a rebuild at
-        // a later frame lends another. Measured on 1YNE, fast against a rebuild
-        // of the same frame: 42 outline rows differ in the slot and 16 in the
-        // colour, with every other resource on the card identical, and it is
-        // about thirty pixels of the picture.
-        //
-        // Tying the slot to the face the edge RECORDS was tried and does not
-        // help: that face is chosen the same way and frozen the same way. The
-        // only thing that would is rebuilding the adjacency, which is the whole
-        // cost the path exists to avoid - so this is the same approximation as
-        // the kept classification a few lines down, and it is recorded here
-        // rather than half-fixed.
-        if (eIn[eb + 3] < 0 && pal !== undefined && pal >= 0) eIn[eb + 3] = pal;
-        // ...and its colour, for when there is no slot to look up
-        if (!(bits & EB_COL) && col && !ghost) {
-            bits |= EB_COL;
-            eF[ef + 12] = col.r; eF[ef + 13] = col.g; eF[ef + 14] = col.b;
-        }
-        // and WHICH faces they are, for the ID test
-        // COUNT EVERY incident face, keep the first two normals. The count is
-        // what decides whether the silhouette rule even applies - see below.
-        eIn[eb + 1]++;
-        // THE SLOT IS TAKEN WHETHER OR NOT THERE IS A NORMAL TO PUT IN IT.
-        // `nCount` is what decides whether an edge is a boundary - fewer than
-        // two incident faces - and the object version counted a null normal as
-        // an occupant. A typed array cannot hold null, so the PRESENCE is a
-        // bit and the count keeps its old meaning; the emit below falls back to
-        // (0,0,1) and to a2 exactly as `e.n0 || ...` did.
-        const nc = eIn[eb + 2];
-        if (nc === 0) {
-            if (nrm) {
-                eF[ef + 6] = nrm[0]; eF[ef + 7] = nrm[1]; eF[ef + 8] = nrm[2];
-                bits |= EB_N0;
-            }
-            // ...and whose normal it is, so it can be recomputed later.
-            if (stationDraw) eIn[eb + 7] = (oa / 12) | 0;
-            eIn[eb + 2] = 1;
-        } else if (nc === 1) {
-            if (nrm) {
-                eF[ef + 9] = nrm[0]; eF[ef + 10] = nrm[1]; eF[ef + 11] = nrm[2];
-                bits |= EB_N1;
-            }
-            if (stationDraw) eIn[eb + 8] = (oa / 12) | 0;
-            eIn[eb + 2] = 2;
-        }
-        eIn[eb + 4] = bits;
-    };
-
 
     pieceRails.clear();
     mark('pieceFrames');
@@ -5590,24 +5508,28 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
         // (tests/edge_phases.py), and this is the half of it that is provably
         // wasted.
         //
-        const flatPair = (f) => !!(f.sheetA && f.sheetB);
         const normDonor = new Map();
-        for (const f of faces) {
-            if (f.gA && f.gB) continue;               // the step itself
-            if (f.pieceId === undefined || f.surf === undefined) continue;
-            if (!f._inkN) continue;
-            const k2 = f.pieceId * 16 + f.surf;
-            if (!normDonor.has(k2)) normDonor.set(k2, f._inkN);
-        }
-        for (const f of faces) {
-            if (!(f.gA && f.gB)) continue;
-            const d = normDonor.get(f.pieceId * 16 + f.surf);
-            if (d) f._inkN = d;
-        }
+        let hasStepQuad = false;
         let nCaps = 0; let nRibs = 0;
-        for (const f2 of faces) {
-            if (f2.surf === undefined) continue;
-            if (f2.surf >= 4) nCaps += 1; else nRibs += 1;
+        for (let fi = 0; fi < faces.length; fi++) {
+            const f = faces[fi];
+            if (f.surf !== undefined) {
+                if (f.surf >= 4) nCaps += 1; else nRibs += 1;
+            }
+            if (f.gA && f.gB) {
+                hasStepQuad = true;
+            } else if (f.pieceId !== undefined && f.surf !== undefined && f._inkN) {
+                const k2 = f.pieceId * 16 + f.surf;
+                if (!normDonor.has(k2)) normDonor.set(k2, f._inkN);
+            }
+        }
+        if (hasStepQuad) {
+            for (let fi = 0; fi < faces.length; fi++) {
+                const f = faces[fi];
+                if (!(f.gA && f.gB)) continue;
+                const d = normDonor.get(f.pieceId * 16 + f.surf);
+                if (d) f._inkN = d;
+            }
         }
         let nInterior = 0;
         if (wantOutline) {
@@ -5625,12 +5547,16 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
             const scProbeOn = !!window.__scProbe;
             for (let fi = 0; fi < faces.length; fi++) {
                 const f = faces[fi];
-                if (!hasM[fi] || flatPair(f)) continue;
+                if (!hasM[fi]) continue;
                 const base = fi * 12;
                 const c0 = hashAt(base);
                 const c1 = hashAt(base + 3);
                 const c2 = hashAt(base + 6);
                 const c3 = hashAt(base + 9);
+                const hb = fi * 4;
+                H[hb] = c0; H[hb + 1] = c1; H[hb + 2] = c2; H[hb + 3] = c3;
+                hasH[fi] = 1;
+                if (f.sheetA && f.sheetB) continue;
                 const a = (c0 + c1 + c2 + c3) >>> 0;
                 const b = (1 ^ c0 ^ c1 ^ c2 ^ c3) >>> 0;
                 if (scProbeOn) f._fkey = a * 4294967296 + b;
@@ -5649,16 +5575,8 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
                 if (!f._interior) { f._interior = 1; nInterior++; }
             }
         }
-        // THE EDGES PHASE IS 78-81% OF A RIBBON BUILD, so it is split three
-        // ways here: the interior weld, the table, and turning the table into
-        // instances. Stage 2 of the edge plan cheapened the KEY and measured
-        // as noise - see tests/PERF_NOTES.md - and a phase this large deserves
-        // to be profiled rather than guessed at a second time.
         mark('weld');
         if (window.__scProbe) {
-            // THE SAME QUESTION THE RIBBON/STICK SPLIT HAD TO ANSWER, asked of
-            // the second cut: does the weld ever pair a side-chain face with
-            // one of the others?
             const kinds = new Map();
             for (const f of faces) {
                 if (f._fkey === undefined || !f._fkey) continue;
@@ -5679,134 +5597,124 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
             P.stickFaces = (P.stickFaces || 0) + faces.filter((f) => f.stick).length;
             P.faces = (P.faces || 0) + faces.length;
         }
-        const ownKeys = [0, 0, 0, 0, 0, 0, 0, 0];
+        const ownLo = new Uint32Array(4);
+        const ownHi = new Uint32Array(4);
+        const richMode = !!P0.rich;
         for (let fi = 0; wantOutline && fi < faces.length; fi++) {
             const f = faces[fi];
             if (!hasM[fi] || f._interior) continue;
-            // THE ARROW'S STEP QUAD BOUNDS NOTHING. Its two stations sit at the
-            // SAME point along the chain - the renderer samples the seam twice,
-            // once at shaft width and once at barb width - so all four corners
-            // are collinear and the quad has zero area. Its Newell normal is
-            // therefore meaningless, and "does this face turn toward the eye"
-            // is a coin toss: whichever way it lands, the silhouette test can
-            // read the two sides as disagreeing and draw the edge. That is the
-            // line across the base of the arrowhead, and it survives the crease
-            // rule being switched off entirely because it was never a crease.
-            //
-            // gA and gB both set means both of this quad's stations are seam
-            // stations, which only the step quad satisfies.
-            //
-            // ONLY ITS RAILS SURVIVE, and they are the SHOULDERS - each runs
-            // from a shaft corner out to a barb corner, which is the step the
-            // arrow's outline has to turn through. Dropping the quad outright
-            // took them with it, and the arrowhead and the shaft then closed
-            // their own outlines separately: two shapes side by side instead of
-            // one arrow. Its two CROSS edges are the shaft's and the barb's
-            // cross-sections, which are interior to the base and must not draw.
-            //
-            // The rails are now TESTED, not forced: the step face borrows a
-            // usable normal from its neighbour above, so the ordinary rule can
-            // decide. Forcing them drew the underside pair too, which is the
-            // stray line beneath the arrowhead.
             const stepQuad = !!(f.gA && f.gB);
             const mBase = fi * 12;
-            // A DEGENERATE FACE BOUNDS NOTHING. At zero thickness the two width
-            // faces collapse to a line: their quad is [P, P, Q, Q], so the two
-            // surviving sides are BOTH the rail P-Q and one face registers the same
-            // edge twice. That pushed every rail of every flat ribbon to four
-            // incident faces, and the non-manifold rule then dropped it - the
-            // helices lost their outline to the fix for the junction triangle
-            // rather than to the weld.
-            //
-            // 🔴 WHICH IS A STATEMENT ABOUT THE WIDTH FACES, AND ONLY THEM. It
-            // is the two SIDE faces (surf >= 2) that collapse to a line at zero
-            // thickness; a BROAD face at a duplicate station - the arrow's seam,
-            // the blunt end's rim - has no longitudinal length either, and a
-            // perfectly good cross-section. Dropping those too meant they never
-            // registered their cross edges, so the slab on the other side of the
-            // boundary had one incident face, counted as a boundary, and drew a
-            // line unconditionally. That is the line left across a sheet whose
-            // gap has closed: with the face present the cross edges weld,
-            // nCount is 2, and the ordinary crease test reads the two parallel
-            // normals and says nothing. See tests/sheet_merge.py.
-            if ((f.surf === undefined || f.surf >= 2) && nLenOf[fi] < 1e-6) continue;   // zero area, measured above
-            // ...and belt and braces: one face may not count one edge twice.
-            // FOUR SLOTS, NOT A SET. A quad registers at most four edges, and
-            // one Set per face is one allocation per face - a couple of million
-            // on a capsid - to hold at most four numbers.
-            let ownN = 0;
-            // A RIB FACE INKS ALONG THE STRIP ONLY. The reference does not run a
-            // face-normal test over a slab at all - it inks the four CORNER CURVES
-            // (the rails) and picks, per segment, the two that are extreme
-            // perpendicular to the chain's screen direction. What matters for us is
-            // the consequence: its ink never runs ACROSS the ribbon, so a strip can
-            // not grow an inner line however the surface turns. A quad here is
-            // [A[k], B[k], B[k+1], A[k+1]], so edges 0-1 and 2-3 are the cross-strip
-            // pair and 1-2 and 3-0 are the rails. Emitting the cross pair drew a
-            // line across the helix everywhere its face rolled through edge-on -
-            // a true silhouette of the surface, and not a line the reference has.
-            // A RUNG IS A STRIP LIKE ANY OTHER, and the reference treats it as
-            // one. It used to be exempted here so its ends would ink and a base
-            // pair would read as a box rather than as two loose lines - a
-            // deliberate deviation, and the source of both differences against
-            // the 2D pass: an end line it does not draw, and an asymmetry in
-            // which of them survived.
-            //
-            // cartoon/geom.js inks a rung through emitSlabInk with the LOOP
-            // rule (`outerOnly` true - "THE LOOP RULE, so the rung carries no
-            // INNER line"), and emitSlabInk only ever emits the four corner
-            // rails. So a base plate there is two silhouette lines, no box and
-            // no crease. Matching that is what parity means.
+            if ((f.surf === undefined || f.surf >= 2) && nLenOf[fi] < 1e-6) continue;
             const alongOnly = !f.stick && f.surf !== undefined && f.surf < 4 && !f.fullOutline;
-            // TEN OF ADDEDGE'S FIFTEEN ARGUMENTS ARE THE FACE'S, not the
-            // edge's, and they were read and coerced inside the loop - so
-            // every one of them was fetched four times per face, about 1.6
-            // million redundant property loads on a nucleosome.
             const fInkN = f._inkN; const fStick = !!f.stick;
-            // the OUTLINE's slot, which is the whole segment's for a ribbon
-            // face and the half's for a stick - see palInk where it is set
             const fPal = f.palInk === undefined ? f.pal : f.palInk;
             const fTwo = !!f.two; const fNoInk = !!f.noInk; const fCol = f.c || null;
             const fFull = !!f.fullOutline; const fOuter = !!f.outerOnly;
             const fSc = !!f.sc;
-            // FOUR CORNER HASHES, NOT EIGHT. Edge i2 runs from corner i2 to
-            // corner i2+1, so every corner was hashed twice per face - 700,000
-            // calls on a nucleosome where 350,000 answer the same questions.
-            const h0 = hashAt(mBase); const h1 = hashAt(mBase + 3);
-            const h2 = hashAt(mBase + 6); const h3 = hashAt(mBase + 9);
+            const fRes = f.res || 0;
+            let h0, h1, h2, h3;
+            if (hasH[fi]) {
+                const hb = fi * 4;
+                h0 = H[hb]; h1 = H[hb + 1]; h2 = H[hb + 2]; h3 = H[hb + 3];
+            } else {
+                h0 = hashAt(mBase); h1 = hashAt(mBase + 3);
+                h2 = hashAt(mBase + 6); h3 = hashAt(mBase + 9);
+            }
+            const allDistinct = (h0 !== h1 && h1 !== h2 && h2 !== h3 && h3 !== h0
+                && h0 !== h2 && h1 !== h3);
+            let ownN = 0;
             for (let i2 = 0; i2 < 4; i2++) {
-                // the cross-strip pair is registered as a GHOST rather than
-                // skipped: it must not ink, but the cap that shares it needs a
-                // second normal to be testable at all
-                // The cross pair is edges 0-1 (station k) and 2-3 (station
-                // k+1); a fully-outlined surface keeps them except at the seam.
-                if (stepQuad && (i2 === 0 || i2 === 2)) continue;   // its cross-sections
-                const seamCross = (i2 === 0 && f.gA) || (i2 === 2 && f.gB);
-                const ghost = alongOnly && (i2 === 0 || i2 === 2);
-                // ...and the ones nothing can emit are not registered at all
-                const oa = mBase + i2 * 3;
-                const ob = mBase + ((i2 + 1) & 3) * 3;
+                if (stepQuad && (i2 === 0 || i2 === 2)) continue;
                 const ka = i2 === 0 ? h0 : i2 === 1 ? h1 : i2 === 2 ? h2 : h3;
                 const kb = i2 === 0 ? h1 : i2 === 1 ? h2 : i2 === 2 ? h3 : h0;
-                const ek = ka < kb ? ka * 4294967296 + kb : kb * 4294967296 + ka;
-                let dup = false;
-                for (let k2 = 0; k2 < ownN; k2++) if (ownKeys[k2] === ek) { dup = true; break; }
-                if (dup) continue;
-                if (ownN < ownKeys.length) ownKeys[ownN++] = ek;
-                // THE COLOUR TRAVELS AS THE FACE'S OWN OBJECT. Only the first
-                // face to claim an edge ever reads it, so packing it into a
-                // fresh three-element array at every call built about 280,000
-                // arrays a build to use a few thousand of them.
-                // ...and whether this is the strip's CROSS pair, which is
-                // the pair a Richardson strand draws and a loop does not. Only
-                // in the Richardson preset: everywhere else a cross edge is
-                // never drawn by anything and reviving its row would be rows
-                // nobody looks at.
-                const crossEdge = !f.stick && P0.rich && (i2 === 0 || i2 === 2)
+                if (ka === kb) continue;
+                const lo = ka < kb ? ka : kb;
+                const other = ka < kb ? kb : ka;
+                if (!allDistinct) {
+                    let dup = false;
+                    for (let k2 = 0; k2 < ownN; k2++) {
+                        if (ownLo[k2] === lo && ownHi[k2] === other) { dup = true; break; }
+                    }
+                    if (dup) continue;
+                    if (ownN < 4) { ownLo[ownN] = lo; ownHi[ownN] = other; ownN++; }
+                }
+                const oa = mBase + i2 * 3;
+                const ob = mBase + ((i2 + 1) & 3) * 3;
+                const seamCross = (i2 === 0 && f.gA) || (i2 === 2 && f.gB);
+                const ghost = alongOnly && (i2 === 0 || i2 === 2);
+                const crossEdge = !fStick && richMode && (i2 === 0 || i2 === 2)
                     && f.surf !== undefined && f.surf < 4;
-                addEdge(oa, ob, ka, kb, fInkN, fStick, fPal, ghost,
-                    fTwo, fNoInk, fCol, fFull, seamCross, fOuter, fSc, crossEdge,
-                    f.res || 0);
+                let slot = (Math.imul(lo, 2654435761) >>> 0) & emMask;
+                let g = emVal[slot];
+                while (g >= 0 && emKey[slot] !== lo) {
+                    slot = (slot + 1) & emMask;
+                    g = emVal[slot];
+                }
+                if (g < 0) {
+                    g = gN++;
+                    if (gN > gCap) gGrow();
+                    gHead[g] = -1; gTail[g] = -1;
+                    emKey[slot] = lo; emVal[slot] = g;
+                    if (gN * 2 >= emCap) emGrow();
+                }
+                let e = -1;
+                for (let x = gHead[g]; x >= 0; x = eNext[x]) {
+                    if (eHi[x] === other) { e = x; break; }
+                }
+                if (e < 0) {
+                    e = eN++;
+                    if (eN > eCap) eGrow();
+                    const f0 = e * E_F;
+                    eF[f0] = M[oa]; eF[f0 + 1] = M[oa + 1]; eF[f0 + 2] = M[oa + 2];
+                    eF[f0 + 3] = M[ob]; eF[f0 + 4] = M[ob + 1]; eF[f0 + 5] = M[ob + 2];
+                    const i0 = e * E_I;
+                    eIn[i0] = 0; eIn[i0 + 1] = 0; eIn[i0 + 2] = 0;
+                    eIn[i0 + 3] = -1; eIn[i0 + 4] = 0;
+                    eIn[i0 + E_RES] = fRes;
+                    if (stationDraw) {
+                        eIn[i0 + 5] = oa; eIn[i0 + 6] = ob;
+                        eIn[i0 + 7] = -1; eIn[i0 + 8] = -1;
+                    }
+                    eHi[e] = other; eNext[e] = -1;
+                    if (gTail[g] < 0) gHead[g] = e; else eNext[gTail[g]] = e;
+                    gTail[g] = e;
+                }
+                const eb = e * E_I;
+                const ef = e * E_F;
+                let bits = eIn[eb + 4];
+                if (!ghost) eIn[eb]++;
+                if (fTwo && !ghost) bits |= EB_TWO;
+                if (fNoInk) bits |= EB_NOINK;
+                if (fStick) bits |= EB_STICK;
+                if (eSc) { if (fSc) eSc[e] = 1; else eOther[e] = 1; }
+                if (fFull && !ghost) bits |= EB_FULL;
+                if (seamCross) bits |= EB_SEAM;
+                if (crossEdge) bits |= EB_CROSS; else bits |= EB_ALONG;
+                if (fOuter && !ghost) bits |= EB_OUTER;
+                if (eIn[eb + 3] < 0 && fPal !== undefined && fPal >= 0) eIn[eb + 3] = fPal;
+                if (!(bits & EB_COL) && fCol && !ghost) {
+                    bits |= EB_COL;
+                    eF[ef + 12] = fCol.r; eF[ef + 13] = fCol.g; eF[ef + 14] = fCol.b;
+                }
+                eIn[eb + 1]++;
+                const nc = eIn[eb + 2];
+                if (nc === 0) {
+                    if (fInkN) {
+                        eF[ef + 6] = fInkN[0]; eF[ef + 7] = fInkN[1]; eF[ef + 8] = fInkN[2];
+                        bits |= EB_N0;
+                    }
+                    if (stationDraw) eIn[eb + 7] = (oa / 12) | 0;
+                    eIn[eb + 2] = 1;
+                } else if (nc === 1) {
+                    if (fInkN) {
+                        eF[ef + 9] = fInkN[0]; eF[ef + 10] = fInkN[1]; eF[ef + 11] = fInkN[2];
+                        bits |= EB_N1;
+                    }
+                    if (stationDraw) eIn[eb + 8] = (oa / 12) | 0;
+                    eIn[eb + 2] = 2;
+                }
+                eIn[eb + 4] = bits;
             }
         }
 
@@ -12435,8 +12343,9 @@ function drawTube(cv, renderer, prm) {
     const ratio = dw > 0 ? activeW / dw : 1;
     ensureTubeProg();
     gl.useProgram(progTube);
+    const ulT = getPTubeULocs(progTube);
     setActiveViewport(activeVX, activeVY, activeW, activeH, true);
-    gl.uniform2f(uLoc(progTube, 'uViewportOrg'), activeVX, activeVY);
+    gl.uniform2f(ulT.uViewportOrg, activeVX, activeVY);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LESS);
     gl.depthMask(true);
@@ -12460,30 +12369,29 @@ function drawTube(cv, renderer, prm) {
         bind('aResA', 1, 60); bind('aResB', 1, 64);
     });
     const R = currentRot();
-    const u = (nm, v) => gl.uniform1f(uLoc(progTube, nm), v);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, visTex);
-    gl.uniform1i(uLoc(progTube, 'uVis'), 0);
-    u('uVisW', visTex ? visW : 0);
-    u('uVisN', (resMap && resMap.nBase) ? resMap.nBase : 1);
+    gl.uniform1i(ulT.uVis, 0);
+    gl.uniform1f(ulT.uVisW, visTex ? visW : 0);
+    gl.uniform1f(ulT.uVisN, (resMap && resMap.nBase) ? resMap.nBase : 1);
     uploadStateUniforms(progTube, renderer, true);
-    gl.uniformMatrix3fv(uLoc(progTube, 'uRot'), false, setRotMat3(R));
-    gl.uniform2f(uLoc(progTube, 'uSize'), activeW, activeH);
-    const fr = viewSpanOf(renderer);
-    const sh = [tubeCentre[0] - fr.centre[0], tubeCentre[1] - fr.centre[1],
-        tubeCentre[2] - fr.centre[2]];
-    gl.uniform3f(uLoc(progTube, 'uShift'), sh[0], sh[1], sh[2]);
-    const Rt = currentRot();
-    const dzTube = Rt[2][0] * sh[0] + Rt[2][1] * sh[1] + Rt[2][2] * sh[2];
+    gl.uniformMatrix3fv(ulT.uRot, false, setRotMat3(R));
+    gl.uniform2f(ulT.uSize, activeW, activeH);
+    const fr = viewSpanOf(renderer, true);
+    const sx = tubeCentre[0] - fr.centre[0];
+    const sy = tubeCentre[1] - fr.centre[1];
+    const sz = tubeCentre[2] - fr.centre[2];
+    gl.uniform3f(ulT.uShift, sx, sy, sz);
+    const dzTube = R[2][0] * sx + R[2][1] * sy + R[2][2] * sz;
     const zrTube = composeZ || [tubeRange[0] + dzTube, tubeRange[1] + dzTube];
-    gl.uniform2f(uLoc(progTube, 'uZRange'), zrTube[0], zrTube[1]);
-    u('uScale', (renderer._viewScale || 1) * ratio);
+    gl.uniform2f(ulT.uZRange, zrTube[0], zrTube[1]);
+    gl.uniform1f(ulT.uScale, (renderer._viewScale || 1) * ratio);
     uploadClip(progTube);
-    u('uPersp', isPersp() ? 1 : 0);
-    u('uFL', focalLength());
-    u('uRatio', ratio);
-    u('uDepthCue', 0);
-    gl.uniform2f(uLoc(progTube, 'uSizeF'), activeW, activeH);
+    gl.uniform1f(ulT.uPersp, isPersp() ? 1 : 0);
+    gl.uniform1f(ulT.uFL, focalLength());
+    gl.uniform1f(ulT.uRatio, ratio);
+    gl.uniform1f(ulT.uDepthCue, 0);
+    gl.uniform2f(ulT.uSizeF, activeW, activeH);
 
     const outW = (renderer.outlineMode !== 'none')
         ? Math.max(0, prm.outlineWidthPx || 0) : 0;
@@ -12502,15 +12410,19 @@ function drawTube(cv, renderer, prm) {
     if (wantAO) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, zFbo);
         setActiveViewport(0, 0, activeW, activeH);
-        gl.uniform2f(uLoc(progTube, 'uViewportOrg'), 0, 0);
+        gl.uniform2f(ulT.uViewportOrg, 0, 0);
         gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
         gl.clearColor(-1e9, 0, 0, 1);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-        u('uZOnly', 1); u('uUseAO', 0);
-        u('uGrowPx', 0); u('uPushZ', 0); u('uSkirtZ', 0); u('uEndCaps', 1);
-        u('uCapZ', 0);
-        gl.uniform1f(uLoc(progTube, 'uDarken'), 1.0);
-        gl.uniform1f(uLoc(progTube, 'uLit'), 0);
+        gl.uniform1f(ulT.uZOnly, 1);
+        gl.uniform1f(ulT.uUseAO, 0);
+        gl.uniform1f(ulT.uGrowPx, 0);
+        gl.uniform1f(ulT.uPushZ, 0);
+        gl.uniform1f(ulT.uSkirtZ, 0);
+        gl.uniform1f(ulT.uEndCaps, 1);
+        gl.uniform1f(ulT.uCapZ, 0);
+        gl.uniform1f(ulT.uDarken, 1.0);
+        gl.uniform1f(ulT.uLit, 0);
         const tmZ = tmStart('1-prepass');
         gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0, tubeCount);
         tmEnd(tmZ);
@@ -12532,11 +12444,11 @@ function drawTube(cv, renderer, prm) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, useG ? gFbo : null);
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, aoTex2);
-        gl.uniform1i(uLoc(progTube, 'uAOTex'), 1);
+        gl.uniform1i(ulT.uAOTex, 1);
         setActiveViewport(destX, destY, activeW, activeH, !useG);
-        gl.uniform2f(uLoc(progTube, 'uViewportOrg'), destX, destY);
-        gl.uniform2f(uLoc(progTube, 'uAOTexel'), 1 / occTexW, 1 / occTexH);
-        gl.uniform2f(uLoc(progTube, 'uAOUVMax'),
+        gl.uniform2f(ulT.uViewportOrg, destX, destY);
+        gl.uniform2f(ulT.uAOTexel, 1 / occTexW, 1 / occTexH);
+        gl.uniform2f(ulT.uAOUVMax,
             (activeW - 0.5) / occTexW, (activeH - 0.5) / occTexH);
         gl.enable(gl.DEPTH_TEST);
         gl.depthMask(true);
@@ -12546,17 +12458,17 @@ function drawTube(cv, renderer, prm) {
             gl.clear(gl.COLOR_BUFFER_BIT | (useG ? 0 : gl.DEPTH_BUFFER_BIT));
         }
     }
-    u('uZOnly', 0);
-    u('uUseAO', wantAO ? 1 : 0);
-    u('uDepthCue', renderer.cartoonTubeDepthCue === true && !wantAO ? 1 : 0);
-    u('uGrowPx', outW * 0.5);
-    u('uPushZ', 0.0008);
-    u('uSkirtZ', typeof renderer.cartoonSkirtZ === 'number'
+    gl.uniform1f(ulT.uZOnly, 0);
+    gl.uniform1f(ulT.uUseAO, wantAO ? 1 : 0);
+    gl.uniform1f(ulT.uDepthCue, renderer.cartoonTubeDepthCue === true && !wantAO ? 1 : 0);
+    gl.uniform1f(ulT.uGrowPx, outW * 0.5);
+    gl.uniform1f(ulT.uPushZ, 0.0008);
+    gl.uniform1f(ulT.uSkirtZ, typeof renderer.cartoonSkirtZ === 'number'
         ? renderer.cartoonSkirtZ : SKIRT_Z);
-    u('uEndCaps', renderer.outlineMode === 'partial' ? 0 : 1);
-    u('uCapZ', typeof renderer.cartoonCapZ === 'number' ? renderer.cartoonCapZ : CAP_Z);
-    gl.uniform1f(uLoc(progTube, 'uDarken'), 0.7);
-    gl.uniform1f(uLoc(progTube, 'uLit'),
+    gl.uniform1f(ulT.uEndCaps, renderer.outlineMode === 'partial' ? 0 : 1);
+    gl.uniform1f(ulT.uCapZ, typeof renderer.cartoonCapZ === 'number' ? renderer.cartoonCapZ : CAP_Z);
+    gl.uniform1f(ulT.uDarken, 0.7);
+    gl.uniform1f(ulT.uLit,
         renderer.cartoonTubeLit === true ? 1 : 0);
     const tmF = tmStart('4-draw');
     gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0, tubeCount);
@@ -12688,6 +12600,73 @@ function drawTubeInstances() {
  * gesture settles, so during a drag the digest is unchanged and the frame is one
  * uniform and two draw calls.
  */
+function fastMatchTubeSnap(r, S) {
+    const s = r._tubeFastSnap;
+    if (!s || !S || S.renderShadows) return null;
+    if (hasActivePlugin(r)) return null;
+    if (r.shownObjects != null || (r.overlayState && r.overlayState.enabled)
+        || (r.multiState && r.multiState.enabled)) return null;
+    const o = r.objectsData && r.objectsData[r.currentObjectName];
+    if (s.objName !== r.currentObjectName || s.o !== o || s.frame !== r.currentFrame) return null;
+    if (o && (o.color || o.sse || o.pairs || (o.contacts && o.contacts.length > 0))) return null;
+    const co = r.coords;
+    const coLen = co ? co.length : 0;
+    if (s.coords !== co || s.coordsLen !== coLen) return null;
+    if (coLen > 0) {
+        const p0 = co[0], pm = co[coLen >> 1], pe = co[coLen - 1];
+        if (s.p0 !== p0 || s.pm !== pm || s.pe !== pe) return null;
+        if (p0 && (p0.x !== s.p0x || p0.y !== s.p0y || p0.z !== s.p0z)) return null;
+        if (pm && (pm.x !== s.pmx || pm.y !== s.pmy || pm.z !== s.pmz)) return null;
+        if (pe && (pe.x !== s.pex || pe.y !== s.pey || pe.z !== s.pez)) return null;
+    }
+    const segLen = r.segmentIndices ? r.segmentIndices.length : -1;
+    if (s.segLen !== segLen) return null;
+    const vp = r.visiblePositions;
+    if (s.visPos !== vp || s.visPosSize !== (vp ? vp.size : -1)) return null;
+    if (s.scMap !== r.sidechainMap || s.scSize !== (r.sidechainMap ? r.sidechainMap.size : 0)) return null;
+    const shownSc = r.shownSidechainSet ? r.shownSidechainSet() : null;
+    if (s.shownSc !== shownSc || s.shownScSize !== (shownSc ? shownSc.size : -1)) return null;
+    const bb = r.backboneHiddenSet ? r.backboneHiddenSet() : (o && o.hiddenBackbone);
+    if (s.bb !== bb || s.bbSize !== (bb ? bb.size : -1)) return null;
+    if (s.lineWidth !== r.lineWidth || s.contactWidth !== r.contactWidth) return null;
+    if (s.colors !== S.colors || s.count !== S.count || s.compose !== !!S.compose) return null;
+    return s;
+}
+
+function recordTubeSnap(r, S, key, ck) {
+    if (!S || S.renderShadows || hasActivePlugin(r)) return;
+    if (r.shownObjects != null || (r.overlayState && r.overlayState.enabled)
+        || (r.multiState && r.multiState.enabled)) return;
+    const o = r.objectsData && r.objectsData[r.currentObjectName];
+    if (o && (o.color || o.sse || o.pairs || (o.contacts && o.contacts.length > 0))) return;
+    const co = r.coords;
+    const coLen = co ? co.length : 0;
+    const p0 = coLen > 0 ? co[0] : null;
+    const pm = coLen > 0 ? co[coLen >> 1] : null;
+    const pe = coLen > 0 ? co[coLen - 1] : null;
+    const vp = r.visiblePositions;
+    const shownSc = r.shownSidechainSet ? r.shownSidechainSet() : null;
+    const bb = r.backboneHiddenSet ? r.backboneHiddenSet() : (o && o.hiddenBackbone);
+    let rm = r._gpuResMap;
+    if (!rm) rm = (r._gpuResMap = { nBase: coLen, sidechainMap: r.sidechainMap || null });
+    else { rm.nBase = coLen; rm.sidechainMap = r.sidechainMap || null; }
+    r._tubeFastSnap = {
+        objName: r.currentObjectName, o, frame: r.currentFrame,
+        coords: co, coordsLen: coLen, p0, pm, pe,
+        p0x: p0 ? p0.x : 0, p0y: p0 ? p0.y : 0, p0z: p0 ? p0.z : 0,
+        pmx: pm ? pm.x : 0, pmy: pm ? pm.y : 0, pmz: pm ? pm.z : 0,
+        pex: pe ? pe.x : 0, pey: pe ? pe.y : 0, pez: pe ? pe.z : 0,
+        segLen: r.segmentIndices ? r.segmentIndices.length : -1,
+        visPos: vp, visPosSize: vp ? vp.size : -1,
+        scMap: r.sidechainMap, scSize: r.sidechainMap ? r.sidechainMap.size : 0,
+        shownSc, shownScSize: shownSc ? shownSc.size : -1,
+        bb, bbSize: bb ? bb.size : -1,
+        lineWidth: r.lineWidth, contactWidth: r.contactWidth,
+        colors: S.colors, count: S.count, compose: !!S.compose,
+        key, ck, resMap: rm,
+    };
+}
+
 function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
     if (typeof document === 'undefined') return false;
     const compose = S && S.compose;
@@ -12740,10 +12719,12 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
         //
         // Measured on 4UG0: 18 ms of a 26 ms frame, every frame, to arrive at
         // the buffer that was already there.
-        const key = tubeKeyOf(renderer, S);
+        const tubeFast = fastMatchTubeSnap(renderer, S);
+        const key = tubeFast ? tubeFast.key : tubeKeyOf(renderer, S);
         if (key === tubeTriKey) return false;
+        let ck = tubeFast ? tubeFast.ck : '';
         if (key !== tubeSig || tubeOwner !== renderer || !tubeCount) {
-            const ck = tubeCacheKeyOf(renderer, key);
+            if (!ck) ck = tubeCacheKeyOf(renderer, key);
             if (!restoreTube(key, renderer)) {
                 keepTube(tubeSig, ck);
                 const PL = (typeof window !== 'undefined') ? window.py2dmolPlugins : null;
@@ -12762,15 +12743,15 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
             if (renderer) renderer._lastTubeCacheKey = ck;
         }
         if (!tubeCount) return false;
-        // THE COVERAGE TEXTURE IS THE CARTOON PATH'S AND THIS PATH NEVER
-        // TOUCHED IT. A tube page never called ensureVisTexture, so uVisW was
-        // 0 and the shader took its own "nothing to fade" branch - the ghosting
-        // reached the tube's shader and was then read out of a texture nobody
-        // had sized. Set up here exactly as renderApp does it: the map, the
-        // texture, and then what the renderer says is ghosted.
-        setResidueMap({ nBase: renderer.coords ? renderer.coords.length : 0,
-            sidechainMap: renderer.sidechainMap || null });
-        ensureVisTexture(renderer.coords ? renderer.coords.length : 1);
+        if (!tubeFast) {
+            if (!ck) ck = tubeCacheKeyOf(renderer, key);
+            recordTubeSnap(renderer, S, key, ck);
+        }
+        let rmT = tubeFast ? tubeFast.resMap : renderer._gpuResMap;
+        if (!rmT) rmT = (renderer._gpuResMap = { nBase: renderer.coords ? renderer.coords.length : 0, sidechainMap: renderer.sidechainMap || null });
+        else if (!tubeFast) { rmT.nBase = renderer.coords ? renderer.coords.length : 0; rmT.sidechainMap = renderer.sidechainMap || null; }
+        setResidueMap(rmT);
+        ensureVisTexture(rmT.nBase || 1);
         applyResidueOpacity(renderer);
         if (!(targetInfo.mode === 'viewport-overlay' && !targetInfo.visible)) {
             const motionCoarse = isMotionCoarse(renderer, ctx, compose);

@@ -14622,7 +14622,13 @@ function initializePy2DmolViewer(containerElement, viewerId) {
 
         _scheduleAOSettle(delayMs = 140) {
             if (typeof setTimeout !== 'function') return;
+            const d = Math.max(16, delayMs);
+            const now = (typeof performance !== 'undefined') ? performance.now() : Date.now();
+            if (this._aoSettleTimer && d >= 60 && (now - (this._aoSettleSetAt || 0)) < 60) {
+                return;
+            }
             if (this._aoSettleTimer) clearTimeout(this._aoSettleTimer);
+            this._aoSettleSetAt = now;
             this._aoSettleTimer = setTimeout(() => {
                 this._aoSettleTimer = null;
                 if (!this._needsAOSettle) return;
@@ -14632,7 +14638,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 }
                 this._needsAOSettle = false;
                 this.renderSoon('ao-settle');
-            }, Math.max(16, delayMs));
+            }, d);
         }
 
         // Ensure the animation loop is running via the deck-wide dirty scheduler
@@ -14770,7 +14776,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             }
             if (needsRender || this._renderOwed) {
                 const cv = this.canvas;
-                const unseen = !!cv && (!cv.isConnected || cv.getClientRects().length === 0);
+                const unseen = !!cv && (!cv.isConnected || (this._boxValid ? !this._boxOk : cv.getClientRects().length === 0));
                 if (unseen) {
                     this._renderOwed = true;
                     if (!this._unseenRO && cv && typeof ResizeObserver === 'function') {
