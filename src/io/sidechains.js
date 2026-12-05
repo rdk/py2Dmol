@@ -497,9 +497,8 @@ function buildSidechainTable(coords, entries) {
         for (let k = 0; k < gn; k++) adjN[k] = 0;
         // ...from the right table. A base has its own, and a modified one that
         // is in neither falls to the distance rule.
-        const rn = (e.residue.resName || '').trim().toUpperCase();
         const known = e.nucleic
-            ? NUCLEIC_SIDECHAIN_BONDS[rn]
+            ? NUCLEIC_SIDECHAIN_BONDS[(e.residue.resName || '').trim().toUpperCase()]
             : PROTEIN_SIDECHAIN_BONDS[e.residue.resName];
         if (known) {
             const alias = e.nucleic
