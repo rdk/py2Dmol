@@ -4422,6 +4422,27 @@ const LIT_LM = len3(LIT_L[0], LIT_L[1], LIT_L[2]);
  *   for the test that decides it and stationRowsFromFaces for what the station
  *   table reads instead.
  */
+let _bmM = new Float64Array(0);
+let _bmHasM = new Uint8Array(0);
+let _bmNLen = new Float64Array(0);
+let _bmGHead = new Int32Array(0);
+let _bmGTail = new Int32Array(0);
+let _bmEF = new Float32Array(0);
+let _bmEIn = new Int32Array(0);
+let _bmEHi = new Uint32Array(0);
+let _bmENext = new Int32Array(0);
+let _bmEmKey = new Uint32Array(0);
+let _bmEmVal = new Int32Array(0);
+let _bmFsKeyA = new Uint32Array(0);
+let _bmFsKeyB = new Uint32Array(0);
+let _bmFsVal = new Int32Array(0);
+
+function _bmPow2(n) {
+    let p = 1024;
+    while (p < n) p <<= 1;
+    return p;
+}
+
 function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
     const P0 = prm || defaultParams();
     if (P0.ortho !== undefined) setOrtho(P0.ortho);
@@ -4435,6 +4456,16 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
             if (window.gc) { window.gc(); window.gc(); }
             MP[k + 'MB'] = Math.round(((performance.memory || {}).usedJSHeapSize || 0) / 1e6);
         } };
+    if (faces.length === 0 && (!lines || !lines.length)) {
+        const wantEdgesEmpty = !!P0.ink;
+        window.__edgeStats = { edges: 0, faces: 0, skipped: !wantEdgesEmpty };
+        mark('end');
+        return {
+            count: 0, rad: 0, scale, centroids: EMPTY_FILL,
+            fill: EMPTY_FILL, edges: null, edgeSrc: null, edgeCount: 0,
+            hasContacts: false, bytes: 0,
+        };
+    }
     const VR = currentRot();
     const inv = matT(VR);                                 // rotations are orthonormal
     // THE FLAT STROKES, lifted the same way the surfaces are. Each consecutive
@@ -4539,14 +4570,15 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
      * make that agreement depend on which side of a boundary the rounding
      * fell, and a missed match is a missed weld: a line drawn across a solid.
      */
-    const M = new Float64Array(faces.length * 12);
-    const hasM = new Uint8Array(faces.length);
-    // THE NEWELL LENGTH, FLAT, because the edge pass asks the same question of
-    // the same four corners a second time. As a property on the face it read
-    // just as well and cost 3-7 MB of peak live heap on a nucleosome - a
-    // hidden-class transition and a properties slot per face against eight
-    // bytes here, and this file's ceiling is a capsid.
-    const nLenOf = new Float64Array(faces.length);
+    const nFaces = faces.length;
+    const needM = nFaces * 12;
+    let M = _bmM.length >= needM ? _bmM : new Float64Array(needM);
+    if (nFaces <= 65536 && M !== _bmM) _bmM = M;
+    let hasM = _bmHasM.length >= nFaces ? _bmHasM : new Uint8Array(nFaces);
+    if (nFaces <= 65536 && hasM !== _bmHasM) _bmHasM = hasM;
+    hasM.fill(0, 0, nFaces);
+    let nLenOf = _bmNLen.length >= nFaces ? _bmNLen : new Float64Array(nFaces);
+    if (nFaces <= 65536 && nLenOf !== _bmNLen) _bmNLen = nLenOf;
     // ...and four scratch corners, so the passes that consumed `f._m` keep the
     // shape they were written for.
     const CS = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]];
@@ -4638,19 +4670,24 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
         // the same space and used to unproject them a second time. It goes into
         // the flat store rather than onto the face: the rails read it here and
         // now, and holding it per face is what cost 76 MB on a ribosome.
-        // THE FOUR ARRAYS ARE KEPT - the rails hold them until the piece's
-        // frames are built - so they are allocated, but the two intermediates
-        // per corner that `apply(inv, unproject(...))` built on the way are
-        // not: `unprojInto` writes the answer straight into the one that
-        // survives.
-        const m = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]];
-        for (let k = 0; k < 4; k++) unprojInto(m[k], f.q[k]);
-        storeM(fi, m);
+        cornersInto(fi, f.q);
         if (SM) continue;               // the frames come from the table
         let e = pieceRails.get(f.pieceId);
         if (!e) { e = { L: [], R: [], oB: f.oB, kAvg: f.kAvg }; pieceRails.set(f.pieceId, e); }
-        e.L[f.st] = m[0]; e.R[f.st] = m[1];          // station k
-        e.L[f.st + 1] = m[3]; e.R[f.st + 1] = m[2];  // station k+1
+        const s0 = f.st; const s1 = s0 + 1;
+        const c0 = CS[0]; const c1 = CS[1]; const c2 = CS[2]; const c3 = CS[3];
+        const l0 = e.L[s0];
+        if (l0) { l0[0] = c0[0]; l0[1] = c0[1]; l0[2] = c0[2]; }
+        else e.L[s0] = [c0[0], c0[1], c0[2]];
+        const r0 = e.R[s0];
+        if (r0) { r0[0] = c1[0]; r0[1] = c1[1]; r0[2] = c1[2]; }
+        else e.R[s0] = [c1[0], c1[1], c1[2]];
+        const l1 = e.L[s1];
+        if (l1) { l1[0] = c3[0]; l1[1] = c3[1]; l1[2] = c3[2]; }
+        else e.L[s1] = [c3[0], c3[1], c3[2]];
+        const r1 = e.R[s1];
+        if (r1) { r1[0] = c2[0]; r1[1] = c2[1]; r1[2] = c2[2]; }
+        else e.R[s1] = [c2[0], c2[1], c2[2]];
         if (f.ubA && f.waA && f.tvA) {
             if (!e.frames) e.frames = [];
             // BACK OUT OF THE VIEW ROTATION, exactly as the corner positions
@@ -4740,179 +4777,120 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
     }
 
 
-    // EDGE TABLE for the outline pass, keyed by the two endpoints so the two
-    // faces that share an edge find each other. Quantised to 1e-3 model units:
-    // the rails of adjacent strip quads are the SAME computed point, so they
-    // agree to floating point, and the quantisation is only insurance.
-    const edgeMap = new Map();
-
-    // ...and a NUMERIC version of the same thing, READ OFF THE FLAT STORE BY
-    // OFFSET. The edge pass asks for a corner's identity about eight times
-    // (four edges, two ends each), and on a structure the size of 9FOG that was
-    // half a million template literals built out of three Math.rounds apiece.
-    //
-    // NOTHING IS CACHED ON THE POINT, and nothing can be: the corners handed
-    // around here are a REUSED scratch, so a hash stashed on the array would be
-    // the previous face's. Taking the offset rather than an array is what saved
-    // the copy INTO that scratch - the twelve doubles of a face were loaded so
-    // that six of them could be hashed.
-    // 🔴 THE QUANTUM IS A HOISTED LOCAL SO THE HARNESS CAN MOVE IT, and for no
-    // other reason. tests/station_edges.py sets `window.__edgeQuantum` to prove
-    // that a change of CORNER IDENTITY reaches the arrays it diffs - which is
-    // the exact class of change stage 2 of the plan makes, so a harness blind
-    // to it would be blind to the thing it exists to check. Read once per
-    // build, never per call: this is the innermost read of the edge pass.
     const hashQ = window.__edgeQuantum || 1000;
-    // A CORNER ID, IN THE SAME SPACE AS A POSITION HASH. Knuth's multiplier
-    // spreads the small integers geom.js hands out across the word, so they
-    // land in the edge map's groups the way hashed positions do.
     const hashAt = (o) => {
         const h = Math.round(M[o] * hashQ) * 73856093
             ^ Math.round(M[o + 1] * hashQ) * 19349663
             ^ Math.round(M[o + 2] * hashQ) * 83492791;
         return h >>> 0;
     };
-    // ONE MAP AND A LINKED LIST, not a Map of Maps. An edge is identified by
-    // its two endpoint hashes; a single packed number would need 64 bits and
-    // collide past 2^53, so the first hash picks a GROUP and the second is
-    // searched within it. The groups used to be Maps - about one per edge on a
-    // large structure, each a hundred-odd bytes of object to hold two or three
-    // numbers. They are chains through an Int32Array now, and a chain is two
-    // or three long, so walking it beats hashing again.
-    //
-    // The ORDER is why it is a chain and not a table: the outline is emitted
-    // group by group in first-seen order and, within a group, in insertion
-    // order - which is exactly what a Map of Maps yields and what the ink pass
-    // (depth mask off, later strokes over earlier) is drawn from.
-    // 🔴 SIZED FROM THE FACE COUNT, NOT GROWN FROM 1024. A quad has four edges
-    // and neighbours share them, so the edge count lands near twice the face
-    // count - which is known here. Starting at 1024 and doubling meant seven
-    // reallocations of four arrays on a 46,463-face structure, copying about as
-    // much again as the final size and leaving every intermediate for the
-    // collector. The growth path is kept: it costs nothing when it never runs,
-    // and a structure that beats the estimate must still work.
-    // 🔴 2.5, NOT 2, AND THE NUMBER IS MEASURED. A quad has four edges and
-    // neighbours share them, so the count lands a little OVER twice the face
-    // count - the boundary edges are the ones nobody shares. Measured after the
-    // helix stopped being a zero-thickness slab, when its two width bands
-    // gained area and the edges that go with them:
-    //
-    //     1UBQ  2,088 edges / 1,019 faces = 2.049
-    //     3CHY  3,656 / 1,795            = 2.037
-    //     1AOI 36,618 / 17,552           = 2.087
-    //
-    // At a factor of 2 every one of those grows once, which tests/load_work.py
-    // caught the moment the thickness landed - a reallocation of four arrays
-    // of which the largest is megabytes. 2.5 is 20% clear of the worst measured
-    // and costs 15 floats and 9 ints per unused slot: 2.6 MB against 2.1 on
-    // 1AOI, and the growth path is still there for a shape that beats it.
-    let gCap = Math.max(1024, (faces.length * 2.5) | 0);
+    const wantEdges = !!P0.ink || contactEdges.length > 0;
+    const retainScratch = nFaces <= 65536;
+    let gCap = wantEdges ? Math.max(1024, (faces.length * 2.5) | 0) : 0;
     let gN = 0;
-    let gHead = new Int32Array(gCap);
-    let gTail = new Int32Array(gCap);
+    let gHead = null;
+    let gTail = null;
+    let emCap = 0;
+    let emMask = 0;
+    let emKey = null;
+    let emVal = null;
+    const emGrow = () => {
+        const oldK = emKey; const oldV = emVal; const oldCap = emCap;
+        emCap *= 2; emMask = emCap - 1;
+        const nk = _bmEmKey.length >= emCap ? _bmEmKey : new Uint32Array(emCap);
+        const nv = _bmEmVal.length >= emCap ? _bmEmVal : new Int32Array(emCap);
+        if (retainScratch && emCap <= 262144) { _bmEmKey = nk; _bmEmVal = nv; }
+        nv.fill(-1, 0, emCap);
+        for (let i = 0; i < oldCap; i++) {
+            const v = oldV[i];
+            if (v < 0) continue;
+            const k = oldK[i];
+            let s = (Math.imul(k, 2654435761) >>> 0) & emMask;
+            while (nv[s] >= 0) s = (s + 1) & emMask;
+            nk[s] = k; nv[s] = v;
+        }
+        emKey = nk; emVal = nv;
+    };
     const gGrow = () => {
         if (typeof window !== 'undefined') window.__gGrow = (window.__gGrow || 0) + 1;
         gCap *= 2;
         const h2 = new Int32Array(gCap); h2.set(gHead); gHead = h2;
         const t2 = new Int32Array(gCap); t2.set(gTail); gTail = t2;
+        if (retainScratch && gCap <= 262144) { _bmGHead = h2; _bmGTail = t2; }
     };
-    // GHOST EDGES. A face may need to be COUNTED along an edge without being
-    // allowed to ink it. The cross-strip edges of a rib quad are the case: the
-    // reference never runs ink across a ribbon, so a rib face must not create
-    // one - but the flat CAP at a piece end lands on exactly those four edges,
-    // and if the rib does not register there the cap's rim has one incident
-    // face, reads as an open boundary, and is drawn whatever the view. That is
-    // the square permanently ruled across the blunt back of every arrow.
-    //
-    // A ghost contributes its normal and its count and nothing else; an edge
-    // with no REAL face is never emitted. So a mid-strip cross edge still has
-    // two ghosts and stays invisible, while a cap rim has one real face and one
-    // ghost - two normals, and the ordinary silhouette test decides it.
-/**
- * AN EDGE IS SEVENTEEN NUMBERS, NOT AN OBJECT.
- *
- * The edge table is the largest allocation in a build - measured on 4UG0,
- * 188,738 ribbon faces: rails +76 MB, normals +69 MB, and the edge pass
- * +120 MB, against a fill of 36. It was one object per edge, nineteen fields
- * apiece, in a Map of Maps; a capsid multiplies that by ten and the build
- * already peaks at 4,160 MB against a ~4.3 GB limit.
- *
- * So the fields live in two flat arrays and the map holds an INDEX. The map
- * itself stays, and so does the ITERATION ORDER - the outline instances are
- * emitted in the order the map yields them, and the ink pass draws with the
- * depth mask off, so a later stroke paints over an earlier one. Reordering
- * them would be a picture change wearing a memory change's clothes.
- */
-    const E_F = 15;        // p0(3) p1(3) n0(3) n1(3) col(3)
-    // 🔴 FOUR MORE, SO AN EDGE CAN SAY WHERE IT CAME FROM. An endpoint is
-    // already an identity - `oa` is fi*12 + corner*3 into the flat corner store
-    // - and the two faces that claim an edge are what its two normals are. Kept,
-    // the whole instance can be rebuilt from a station table without running the
-    // hash and the adjacency again; not kept, the outline is frozen at the frame
-    // the mesh was built for. See refreshEdgesFromStations.
-    // ...and it is FIVE when nothing will read the other four. eIn is allocated
-    // and grown per build, so paying for four numbers a reader who never
-    // never turns the table on will never look at is the same tax as edgeSrc below.
+    const E_F = 15;
     const E_I = stationDraw ? 10 : 6;
-    // THE RESIDUE, at the end of whichever layout is in force. Put here rather
-    // than in the middle so the station slots keep the indices every reader
-    // already uses; one constant, written once and read once. It is what lets
-    // the OUTLINE be ghosted with the fill it outlines - see uVis in the ink
-    // vertex shader.
     const E_RES = stationDraw ? 9 : 5;
     const EB_TWO = 1; const EB_NOINK = 2; const EB_STICK = 4;
     const EB_FULL = 8; const EB_SEAM = 16; const EB_OUTER = 32;
     const EB_COL = 64; const EB_N0 = 128; const EB_N1 = 256;
-    // 🔴 A STRIP'S CROSS EDGE, which is the one edge in the ribbon whose
-    // existence follows the LETTER: a Richardson strand draws its creases and a
-    // loop does not (`fullOutline`). Marked here so the row can be emitted
-    // either way and the decision made per frame, the way the crease test
-    // already is - see refreshEdgesFromStations.
     const EB_CROSS = 512;
-    // ...and the other half of that question: does anything claim this edge for
-    // a reason the letter does NOT decide? A cap shares its rim with the
-    // strip's cross edge, and a cap's outline is a property of the chain. An
-    // edge with any such claim is never turned off by a letter.
     const EB_ALONG = 1024;
-    let eCap = Math.max(1024, (faces.length * 2.5) | 0);   // see gCap
-    let eF = new Float32Array(eCap * E_F);
-    let eIn = new Int32Array(eCap * E_I);
-    // UNSIGNED: the endpoint hashes are `h >>> 0` and half of them are past
-    // 2^31. In an Int32Array those come back negative and never compare equal
-    // to the number being looked up, so every edge is created fresh - which
-    // looks like a working build with twice the outline instances.
-    let eHi = new Uint32Array(eCap);       // the second endpoint's hash
-    let eNext = new Int32Array(eCap);      // ...and the next edge in its group
+    let eCap = gCap;
+    let eF = null;
+    let eIn = null;
+    let eHi = null;
+    let eNext = null;
     let eN = 0;
+    if (wantEdges) {
+        gHead = _bmGHead.length >= gCap ? _bmGHead : new Int32Array(gCap);
+        gTail = _bmGTail.length >= gCap ? _bmGTail : new Int32Array(gCap);
+        if (retainScratch) {
+            if (gHead !== _bmGHead) _bmGHead = gHead;
+            if (gTail !== _bmGTail) _bmGTail = gTail;
+        }
+        emCap = _bmPow2(gCap * 2);
+        emMask = emCap - 1;
+        emKey = _bmEmKey.length >= emCap ? _bmEmKey : new Uint32Array(emCap);
+        emVal = _bmEmVal.length >= emCap ? _bmEmVal : new Int32Array(emCap);
+        if (retainScratch && emCap <= 262144) {
+            if (emKey !== _bmEmKey) _bmEmKey = emKey;
+            if (emVal !== _bmEmVal) _bmEmVal = emVal;
+        }
+        emVal.fill(-1, 0, emCap);
+        const needEF = eCap * E_F;
+        const needEI = eCap * E_I;
+        eF = _bmEF.length >= needEF ? _bmEF : new Float32Array(needEF);
+        eIn = _bmEIn.length >= needEI ? _bmEIn : new Int32Array(needEI);
+        eHi = _bmEHi.length >= eCap ? _bmEHi : new Uint32Array(eCap);
+        eNext = _bmENext.length >= eCap ? _bmENext : new Int32Array(eCap);
+        if (retainScratch) {
+            if (eF !== _bmEF) _bmEF = eF;
+            if (eIn !== _bmEIn) _bmEIn = eIn;
+            if (eHi !== _bmEHi) _bmEHi = eHi;
+            if (eNext !== _bmENext) _bmENext = eNext;
+        }
+    }
     const eGrow = () => {
-        // HOW OFTEN THE ESTIMATE WAS BEATEN. Zero on every structure measured;
-        // tests/load_work.py fails if it is not, because a reallocation here
-        // copies four arrays of which the largest is megabytes.
         if (typeof window !== 'undefined') window.__eGrow = (window.__eGrow || 0) + 1;
         eCap *= 2;
         const f2 = new Float32Array(eCap * E_F); f2.set(eF); eF = f2;
         const i2 = new Int32Array(eCap * E_I); i2.set(eIn); eIn = i2;
         const h2 = new Uint32Array(eCap); h2.set(eHi); eHi = h2;
         const n2 = new Int32Array(eCap); n2.set(eNext); eNext = n2;
+        if (retainScratch && eCap <= 262144) {
+            _bmEF = f2; _bmEIn = i2; _bmEHi = h2; _bmENext = n2;
+        }
     };
     const eSc = window.__scProbe ? {} : null;
     const eOther = window.__scProbe ? {} : null;
-    // TWO OFFSETS AND THEIR HASHES, not two corner arrays. The caller has both
-    // hashes already - it builds the per-face duplicate key out of them a line
-    // above the call - and this recomputed them, six multiplies and three
-    // rounds twice over on every edge of every face; and the corners live in
-    // the flat store, so an offset is all the endpoint needs to be.
     const addEdge = (oa, ob, ha, hb, nrm, isStick, pal, ghost, two, noInk, col,
         full, seam, outer, sc, cross, res) => {
         if (ha === hb) return;      // the repeated corner of a fan-padded quad
         const lo = ha < hb ? ha : hb;
         const other = ha < hb ? hb : ha;
-        let g = edgeMap.get(lo);
-        if (g === undefined) {
+        let slot = (Math.imul(lo, 2654435761) >>> 0) & emMask;
+        let g = emVal[slot];
+        while (g >= 0 && emKey[slot] !== lo) {
+            slot = (slot + 1) & emMask;
+            g = emVal[slot];
+        }
+        if (g < 0) {
             g = gN++;
             if (gN > gCap) gGrow();
             gHead[g] = -1; gTail[g] = -1;
-            edgeMap.set(lo, g);
+            emKey[slot] = lo; emVal[slot] = g;
+            if (gN * 2 >= emCap) emGrow();
         }
         let e;
         for (let x = gHead[g]; x >= 0; x = eNext[x]) {
@@ -5396,7 +5374,6 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
     // ...and the pass runs for the strokes alone when the outline is off: a
     // contact is not an outline and switching the outline off must not delete
     // it. With neither, the whole 91% is skipped exactly as before.
-    const wantEdges = !!P0.ink || contactEdges.length > 0;
     const wantOutline = !!P0.ink;
     let partEdges = 0;               // this half's outline instances
     let edUp = null;
@@ -5448,38 +5425,10 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
         // wasted.
         //
         const flatPair = (f) => !!(f.sheetA && f.sheetB);
-        // STRAIGHT OUT OF THE FLAT STORE. It took `loadM(fi)`, which copies
-        // twelve doubles into the scratch so that four of them can be read
-        // back one at a time - once per face, on every face in the build.
-        const faceKeyAt = (fi) => {
-            let a = 0;
-            let b = 1;
-            const base = fi * 12;
-            for (let k = 0; k < 4; k++) {
-                const h = hashAt(base + k * 3);
-                a = (a + h) >>> 0; b = (b ^ h) >>> 0;
-            }
-            return a * 4294967296 + b;     // sum AND xor: order-free, collision-shy
-        };
-        // A STEP FACE BORROWS ITS NEIGHBOUR'S NORMAL. The arrow's step quad has
-        // no area, so the Newell normal computed for it above is noise - and
-        // that is why its shoulders had to be forced to draw. Forcing them is
-        // wrong in one visible way: it draws the pair on the UNDERSIDE as well,
-        // which reads as a stray line under the arrowhead.
-        //
-        // The step lies in the same plane as the quad next to it on the same
-        // surface of the same piece, so that quad's normal is the one it should
-        // have had. With a real normal the ordinary facing test applies and each
-        // side's shoulders appear only when that side is the one being looked at.
         const normDonor = new Map();
         for (const f of faces) {
             if (f.gA && f.gB) continue;               // the step itself
             if (f.pieceId === undefined || f.surf === undefined) continue;
-            // A NUMBER, NOT A STRING. `pieceId` counts up from zero and
-            // `surf` is one of four, so pieceId * 16 + surf is injective -
-            // and it allocates nothing, where the concatenation built a
-            // string for every ribbon face here and another in the walk
-            // below. The cheap test goes first, too.
             if (!f._inkN) continue;
             const k2 = f.pieceId * 16 + f.surf;
             if (!normDonor.has(k2)) normDonor.set(k2, f._inkN);
@@ -5489,34 +5438,50 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
             const d = normDonor.get(f.pieceId * 16 + f.surf);
             if (d) f._inkN = d;
         }
-        // ONE PASS AND ONE LOOKUP. It was a count per key and then a second walk
-        // of every face asking the map again - two `Map.get` and a `Map.set` per
-        // face on a key that is always past 2^32, so every one of them boxes a
-        // double. What the weld actually asks is "has anything else claimed
-        // these four corners", and the first claimant's index answers it: the
-        // second face to arrive marks them both.
-        //
-        // Four string keys, an array sort and a join, per face, is what this
-        // was before that. The key only has to be order-independent, so the
-        // corner hashes are added: addition commutes, which is the whole
-        // requirement.
         let nCaps = 0; let nRibs = 0;
         for (const f2 of faces) {
             if (f2.surf === undefined) continue;
             if (f2.surf >= 4) nCaps += 1; else nRibs += 1;
         }
         let nInterior = 0;
-        const faceSeen = new Map();
-        for (let fi = 0; wantOutline && fi < faces.length; fi++) {
-            const f = faces[fi];
-            if (!hasM[fi] || flatPair(f)) continue;
-            const k = faceKeyAt(fi);
-            f._fkey = k;
-            const prev = faceSeen.get(k);
-            if (prev === undefined) { faceSeen.set(k, fi); continue; }
-            const p = faces[prev];
-            if (!p._interior) { p._interior = 1; nInterior++; }
-            if (!f._interior) { f._interior = 1; nInterior++; }
+        if (wantOutline) {
+            const fsCap = _bmPow2(nFaces * 2);
+            const fsMask = fsCap - 1;
+            const fsKeyA = _bmFsKeyA.length >= fsCap ? _bmFsKeyA : new Uint32Array(fsCap);
+            const fsKeyB = _bmFsKeyB.length >= fsCap ? _bmFsKeyB : new Uint32Array(fsCap);
+            const fsVal = _bmFsVal.length >= fsCap ? _bmFsVal : new Int32Array(fsCap);
+            if (retainScratch && fsCap <= 262144) {
+                if (fsKeyA !== _bmFsKeyA) _bmFsKeyA = fsKeyA;
+                if (fsKeyB !== _bmFsKeyB) _bmFsKeyB = fsKeyB;
+                if (fsVal !== _bmFsVal) _bmFsVal = fsVal;
+            }
+            fsVal.fill(-1, 0, fsCap);
+            const scProbeOn = !!window.__scProbe;
+            for (let fi = 0; fi < faces.length; fi++) {
+                const f = faces[fi];
+                if (!hasM[fi] || flatPair(f)) continue;
+                const base = fi * 12;
+                const c0 = hashAt(base);
+                const c1 = hashAt(base + 3);
+                const c2 = hashAt(base + 6);
+                const c3 = hashAt(base + 9);
+                const a = (c0 + c1 + c2 + c3) >>> 0;
+                const b = (1 ^ c0 ^ c1 ^ c2 ^ c3) >>> 0;
+                if (scProbeOn) f._fkey = a * 4294967296 + b;
+                let idx = ((Math.imul(a, 2654435761) ^ b) >>> 0) & fsMask;
+                let prev = fsVal[idx];
+                while (prev >= 0 && (fsKeyA[idx] !== a || fsKeyB[idx] !== b)) {
+                    idx = (idx + 1) & fsMask;
+                    prev = fsVal[idx];
+                }
+                if (prev < 0) {
+                    fsKeyA[idx] = a; fsKeyB[idx] = b; fsVal[idx] = fi;
+                    continue;
+                }
+                const p = faces[prev];
+                if (!p._interior) { p._interior = 1; nInterior++; }
+                if (!f._interior) { f._interior = 1; nInterior++; }
+            }
         }
         // THE EDGES PHASE IS 78-81% OF A RIBBON BUILD, so it is split three
         // ways here: the interior weld, the table, and turning the table into
@@ -6047,7 +6012,8 @@ function ribbonHashOf(faces, scale, prm) {
         h ^= (q >>> 8) & 255; h = Math.imul(h, 16777619) >>> 0;
         h ^= (q >>> 16) & 255; h = Math.imul(h, 16777619) >>> 0;
     };
-    mix(faces.length);
+    const nF = faces ? faces.length : 0;
+    mix(nF);
     // Only parameters that actually affect mesh geometry in buildMeshPart.
     // Draw uniforms like inkWidth, shadeAmt, hiGain, etc. must not invalidate the ribbon mesh cache!
     if (prm) {
@@ -6057,6 +6023,7 @@ function ribbonHashOf(faces, scale, prm) {
         if (typeof prm.creaseDeg === 'number') mix(prm.creaseDeg);
         if (prm.frame === 'welded') mix(1); else mix(2);
     }
+    if (!nF) return h >>> 0;
     const VR = currentRot();
     const inv = matT(VR);
     const i00 = inv[0][0]; const i01 = inv[0][1]; const i02 = inv[0][2];
@@ -6067,29 +6034,29 @@ function ribbonHashOf(faces, scale, prm) {
     const dMz = currentCapCentre[2] - currentModelCenter[2];
     const fl = focalLength();
     const persp = isPersp();
-    const w2 = capW / 2;
-    const h2 = capH / 2;
-    // ...the inner loop, written out: no closure call, one multiply a number.
-    for (let i = 0; i < faces.length; i++) {
+    const w2 = capW * 0.5;
+    const h2 = capH * 0.5;
+    const invScale = 1 / scale;
+    const invSFl = 1 / (scale * fl);
+    // ...the inner loop, written out: no closure call, multiply only.
+    for (let i = 0; i < nF; i++) {
         const f = faces[i];
         const q = f.q;
         const p0 = q[0];
         const p2 = q[2] || p0;
 
         const z0 = p0[2];
-        const pe0 = persp ? fl / Math.max(0.1, fl - z0) : 1;
-        const k0 = scale * pe0;
-        const x0 = (p0[0] - w2) / k0;
-        const y0 = (h2 - p0[1]) / k0;
+        const invK0 = persp ? Math.max(0.1, fl - z0) * invSFl : invScale;
+        const x0 = (p0[0] - w2) * invK0;
+        const y0 = (h2 - p0[1]) * invK0;
         const m0x = i00 * x0 + i01 * y0 + i02 * z0 + dMx;
         const m0y = i10 * x0 + i11 * y0 + i12 * z0 + dMy;
         const m0z = i20 * x0 + i21 * y0 + i22 * z0 + dMz;
 
         const z2 = p2[2];
-        const pe2 = persp ? fl / Math.max(0.1, fl - z2) : 1;
-        const k2 = scale * pe2;
-        const x2 = (p2[0] - w2) / k2;
-        const y2 = (h2 - p2[1]) / k2;
+        const invK2 = persp ? Math.max(0.1, fl - z2) * invSFl : invScale;
+        const x2 = (p2[0] - w2) * invK2;
+        const y2 = (h2 - p2[1]) * invK2;
         const m2x = i00 * x2 + i01 * y2 + i02 * z2 + dMx;
         const m2y = i10 * x2 + i11 * y2 + i12 * z2 + dMy;
 
