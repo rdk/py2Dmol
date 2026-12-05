@@ -4426,6 +4426,78 @@ let _bmFsVal = new Int32Array(0);
 let _bmGhLo = new Uint32Array(0);
 let _bmGhHi = new Uint32Array(0);
 let _bmGhFi = new Uint32Array(0);
+let _bmWeldCands = new Int32Array(0);
+let _rcM = new Float64Array(0);
+let _rcH = new Uint32Array(0);
+let _rcN = new Float64Array(0);
+let _rcT = new Float64Array(0);
+let _rcW = new Float64Array(0);
+let _rcGhMeta = new Int32Array(0);
+let _rcCapInterior = new Uint8Array(0);
+let _rcCapNrm = new Float64Array(0);
+
+const _gpuRibCap = {
+    stCount: 0,
+    stCap: 4096,
+    stRot: new Float64Array(4096 * 12),
+    stFr: new Float64Array(4096 * 9),
+    stDots: new Float64Array(4096 * 6),
+    stThin: new Uint8Array(4096),
+    pieceCount: 0,
+    pieceCap: 2048,
+    pI: new Int32Array(2048 * 8),
+    pC: new Float32Array(2048 * 9),
+    faceCount: 0,
+    capCount: 0,
+    stepQuadCount: 0,
+    reset() {
+        this.stCount = 0;
+        this.pieceCount = 0;
+        this.faceCount = 0;
+        this.capCount = 0;
+        this.stepQuadCount = 0;
+    },
+    pushStations(rot, fr, dots, thin, n) {
+        const base = this.stCount;
+        const need = base + n;
+        if (need > this.stCap) {
+            let cap = this.stCap;
+            while (cap < need) cap *= 2;
+            const r2 = new Float64Array(cap * 12); r2.set(this.stRot.subarray(0, base * 12)); this.stRot = r2;
+            const f2 = new Float64Array(cap * 9); f2.set(this.stFr.subarray(0, base * 9)); this.stFr = f2;
+            const d2 = new Float64Array(cap * 6); d2.set(this.stDots.subarray(0, base * 6)); this.stDots = d2;
+            const t2 = new Uint8Array(cap); t2.set(this.stThin.subarray(0, base)); this.stThin = t2;
+            this.stCap = cap;
+        }
+        this.stRot.set(rot.subarray(0, n * 12), base * 12);
+        this.stFr.set(fr.subarray(0, n * 9), base * 9);
+        this.stDots.set(dots.subarray(0, n * 6), base * 6);
+        this.stThin.set(thin.subarray(0, n), base);
+        this.stCount = need;
+        return base;
+    },
+    pushPiece(stAbs0, ns, res, palSlot, palInk, seamAbs, a0, flags, r, g, b, kAvg, oB, oLb, oT, oN, oLn) {
+        const p = this.pieceCount;
+        if (p >= this.pieceCap) {
+            const cap = this.pieceCap * 2;
+            const pi2 = new Int32Array(cap * 8); pi2.set(this.pI.subarray(0, p * 8)); this.pI = pi2;
+            const pc2 = new Float32Array(cap * 9); pc2.set(this.pC.subarray(0, p * 9)); this.pC = pc2;
+            this.pieceCap = cap;
+        }
+        const ib = p * 8;
+        this.pI[ib] = stAbs0; this.pI[ib + 1] = ns; this.pI[ib + 2] = res;
+        this.pI[ib + 3] = palSlot; this.pI[ib + 4] = palInk; this.pI[ib + 5] = seamAbs;
+        this.pI[ib + 6] = a0; this.pI[ib + 7] = flags;
+        const cb = p * 9;
+        this.pC[cb] = r; this.pC[cb + 1] = g; this.pC[cb + 2] = b;
+        this.pC[cb + 3] = kAvg; this.pC[cb + 4] = oB; this.pC[cb + 5] = oLb;
+        this.pC[cb + 6] = oT; this.pC[cb + 7] = oN; this.pC[cb + 8] = oLn;
+        this.pieceCount = p + 1;
+        this.faceCount += (flags & 1) + ((flags >> 1) & 1) + (ns - 1) * 4;
+        this.capCount += (flags & 1) + ((flags >> 1) & 1);
+        if (seamAbs >= 0) this.stepQuadCount++;
+    }
+};
 
 function _bmPow2(n, minPow) {
     let p = minPow || 1024;
@@ -4448,6 +4520,800 @@ function _ribbonHashFromM(M, faces, hdrHash) {
         kh = (Math.imul(kh, 31) + (f.two ? 1 : 0)) | 0;
     }
     return kh >>> 0;
+}
+
+function _ribHashFromCollector(col, scale, hdrHash) {
+    const nF = col.faceCount;
+    if (!nF) return hdrHash >>> 0;
+    const VR = currentRot();
+    const inv = matT(VR);
+    const i00 = inv[0][0], i01 = inv[0][1], i02 = inv[0][2];
+    const i10 = inv[1][0], i11 = inv[1][1], i12 = inv[1][2];
+    const i20 = inv[2][0], i21 = inv[2][1], i22 = inv[2][2];
+    const dMx = currentCapCentre[0] - currentModelCenter[0];
+    const dMy = currentCapCentre[1] - currentModelCenter[1];
+    const dMz = currentCapCentre[2] - currentModelCenter[2];
+    const stCount = col.stCount;
+    const stRot = col.stRot;
+    if (_rcM.length < stCount * 12) _rcM = new Float64Array(stCount * 12);
+    const M = _rcM;
+    for (let s = 0; s < stCount; s++) {
+        const rb = s * 12;
+        for (let c = 0; c < 4; c++) {
+            const o = rb + c * 3;
+            const x = stRot[o], y = stRot[o + 1], z = stRot[o + 2];
+            M[o] = i00 * x + i01 * y + i02 * z + dMx;
+            M[o + 1] = i10 * x + i11 * y + i12 * z + dMy;
+            M[o + 2] = i20 * x + i21 * y + i22 * z + dMz;
+        }
+    }
+    const rich = !!(defaultParams && defaultParams().rich);
+    let h = hdrHash >>> 0;
+    const pI = col.pI, pC = col.pC, nP = col.pieceCount;
+    const mixPts = (o0, o2, r, res) => {
+        h = (Math.imul(h, 31) + ((M[o0] * 64) | 0)) | 0;
+        h = (Math.imul(h, 31) + ((M[o0 + 1] * 64) | 0)) | 0;
+        h = (Math.imul(h, 31) + ((M[o0 + 2] * 64) | 0)) | 0;
+        h = (Math.imul(h, 31) + ((M[o2] * 64) | 0)) | 0;
+        h = (Math.imul(h, 31) + ((M[o2 + 1] * 64) | 0)) | 0;
+        h = (Math.imul(h, 31) + (r | 0)) | 0;
+        h = (Math.imul(h, 31) + (res | 0)) | 0;
+        h = (Math.imul(h, 31) + 0) | 0;
+    };
+    for (let p = 0; p < nP; p++) {
+        const ib = p * 8, cb = p * 9;
+        const st0 = pI[ib], ns = pI[ib + 1], res = pI[ib + 2], flags = pI[ib + 7];
+        const r = pC[cb];
+        const pSS = (flags >> 6) & 3;
+        const capR = (rich && pSS === 2) ? 244 : r;
+        if (flags & 1) mixPts(st0 * 12, st0 * 12 + 9, capR, res);
+        if (flags & 2) { const se = (st0 + ns - 1) * 12; mixPts(se, se + 9, capR, res); }
+        const sideR = (rich && pSS === 2) ? 244 : r;
+        for (let k = 0; k + 1 < ns; k++) {
+            const sA = (st0 + k) * 12, sB = sA + 12;
+            mixPts(sA, sB + 6, r, res);
+            mixPts(sA + 3, sB + 9, r, res);
+            mixPts(sA, sB + 3, sideR, res);
+            mixPts(sA + 6, sB + 9, sideR, res);
+        }
+    }
+    return h >>> 0;
+}
+
+// Fast direct mesh builder for ribbon pieces captured into _gpuRibCap without intermediate JS face/corner objects.
+function buildRibbonMeshFromCollector(col, scale, prm, computeKeepHdr) {
+    const P0 = prm || defaultParams();
+    if (P0.ortho !== undefined) setOrtho(P0.ortho);
+    const nFaces = col.faceCount;
+    const MP = (window.__mrPhase = { t0: performance.now(), faces: nFaces });
+    const mark = (k) => { MP[k] = +(performance.now() - MP.t0).toFixed(1); };
+    if (!nFaces) {
+        const wantEdgesEmpty = !!P0.ink;
+        window.__edgeStats = { edges: 0, faces: 0, skipped: !wantEdgesEmpty };
+        mark('end');
+        return { count: 0, rad: 0, scale, centroids: EMPTY_FILL, fill: EMPTY_FILL, edges: null, edgeSrc: null, edgeCount: 0, hasContacts: false, bytes: 0, _ribHash: 0 };
+    }
+    const VR = currentRot();
+    const inv = matT(VR);
+    const vr00 = VR[0][0], vr01 = VR[0][1], vr02 = VR[0][2];
+    const vr10 = VR[1][0], vr11 = VR[1][1], vr12 = VR[1][2];
+    const vr20 = VR[2][0], vr21 = VR[2][1], vr22 = VR[2][2];
+    const i00 = inv[0][0], i01 = inv[0][1], i02 = inv[0][2];
+    const i10 = inv[1][0], i11 = inv[1][1], i12 = inv[1][2];
+    const i20 = inv[2][0], i21 = inv[2][1], i22 = inv[2][2];
+    const dMx = currentCapCentre[0] - currentModelCenter[0];
+    const dMy = currentCapCentre[1] - currentModelCenter[1];
+    const dMz = currentCapCentre[2] - currentModelCenter[2];
+    const fl0 = focalLength();
+    const persp0 = isPersp();
+    const wantOutline = !!P0.ink;
+    const hashQ = window.__edgeQuantum || 1000;
+    const stCount = col.stCount;
+    const retainScratch = nFaces <= 65536;
+    if (_rcM.length < stCount * 12) _rcM = new Float64Array(stCount * 12);
+    if (_rcN.length < stCount * 3) _rcN = new Float64Array(stCount * 3);
+    if (_rcT.length < stCount * 3) _rcT = new Float64Array(stCount * 3);
+    if (_rcW.length < stCount * 3) _rcW = new Float64Array(stCount * 3);
+    if (wantOutline && _rcH.length < stCount * 4) _rcH = new Uint32Array(stCount * 4);
+    const stM = _rcM, stN = _rcN, stT = _rcT, stW = _rcW, stH = _rcH;
+    const stRot = col.stRot, stFr = col.stFr, stDots = col.stDots, stThin = col.stThin;
+
+    let rad2 = 0;
+    mark('unprojectFrames');
+    for (let s = 0; s < stCount; s++) {
+        const rb = s * 12;
+        for (let c = 0; c < 4; c++) {
+            const o = rb + c * 3;
+            const rx = stRot[o], ry = stRot[o + 1], rz = stRot[o + 2];
+            const mx = i00 * rx + i01 * ry + i02 * rz + dMx;
+            const my = i10 * rx + i11 * ry + i12 * rz + dMy;
+            const mz = i20 * rx + i21 * ry + i22 * rz + dMz;
+            stM[o] = mx; stM[o + 1] = my; stM[o + 2] = mz;
+            const d = mx * mx + my * my + mz * mz;
+            if (d > rad2) rad2 = d;
+            if (wantOutline) {
+                stH[s * 4 + c] = (
+                    Math.imul(Math.round(mx * hashQ), 73856093)
+                    ^ Math.imul(Math.round(my * hashQ), 19349663)
+                    ^ Math.imul(Math.round(mz * hashQ), 83492791)
+                ) >>> 0;
+            }
+        }
+        const fb = s * 9, ob = s * 3;
+        const ubx = stFr[fb], uby = stFr[fb + 1], ubz = stFr[fb + 2];
+        const nx0 = i00 * ubx + i01 * uby + i02 * ubz;
+        const ny0 = i10 * ubx + i11 * uby + i12 * ubz;
+        const nz0 = i20 * ubx + i21 * uby + i22 * ubz;
+        const nl0 = 1 / (Math.sqrt(nx0 * nx0 + ny0 * ny0 + nz0 * nz0) || 1);
+        stN[ob] = nx0 * nl0; stN[ob + 1] = ny0 * nl0; stN[ob + 2] = nz0 * nl0;
+
+        const tvx = stFr[fb + 6], tvy = stFr[fb + 7], tvz = stFr[fb + 8];
+        const tx0 = i00 * tvx + i01 * tvy + i02 * tvz;
+        const ty0 = i10 * tvx + i11 * tvy + i12 * tvz;
+        const tz0 = i20 * tvx + i21 * tvy + i22 * tvz;
+        const tl0 = 1 / (Math.sqrt(tx0 * tx0 + ty0 * ty0 + tz0 * tz0) || 1);
+        stT[ob] = tx0 * tl0; stT[ob + 1] = ty0 * tl0; stT[ob + 2] = tz0 * tl0;
+
+        const wax = stFr[fb + 3], way = stFr[fb + 4], waz = stFr[fb + 5];
+        const wx0 = i00 * wax + i01 * way + i02 * waz;
+        const wy0 = i10 * wax + i11 * way + i12 * waz;
+        const wz0 = i20 * wax + i21 * way + i22 * waz;
+        const wl0 = -1 / (Math.sqrt(wx0 * wx0 + wy0 * wy0 + wz0 * wz0) || 1);
+        stW[ob] = wx0 * wl0; stW[ob + 1] = wy0 * wl0; stW[ob + 2] = wz0 * wl0;
+    }
+    const rad = Math.sqrt(rad2);
+    mark('rails');
+    mark('pieceFrames');
+    mark('normals');
+
+    const data = new Float32Array(nFaces * 48);
+    const cen = new Float32Array(nFaces * 3);
+    let foIdx = 0, ci2 = 0;
+
+    const nPieces = col.pieceCount;
+    const pI = col.pI, pC = col.pC;
+    const richMode = !!P0.rich;
+    const nCaps = col.capCount;
+    const nRibs = nFaces - nCaps;
+    if (wantOutline && nCaps > _rcCapInterior.length) {
+        _rcCapInterior = new Uint8Array(Math.max(64, nCaps));
+        _rcCapNrm = new Float64Array(Math.max(64, nCaps) * 4);
+    }
+    const capInt = _rcCapInterior;
+    const capNrm = _rcCapNrm;
+    if (wantOutline && nCaps > 0) {
+        capInt.fill(0, 0, nCaps);
+        let cIdx = 0;
+        let fsVal = null, fsKeyA = null, fsKeyB = null, fsMask = 0;
+        if (nCaps > 1) {
+            const fsCap = _bmPow2(nCaps * 2, 64);
+            fsMask = fsCap - 1;
+            fsKeyA = _bmFsKeyA.length >= fsCap ? _bmFsKeyA : new Uint32Array(fsCap);
+            fsKeyB = _bmFsKeyB.length >= fsCap ? _bmFsKeyB : new Uint32Array(fsCap);
+            fsVal = _bmFsVal.length >= fsCap ? _bmFsVal : new Int32Array(fsCap);
+            if (retainScratch && fsCap <= 262144) {
+                if (fsKeyA !== _bmFsKeyA) _bmFsKeyA = fsKeyA;
+                if (fsKeyB !== _bmFsKeyB) _bmFsKeyB = fsKeyB;
+                if (fsVal !== _bmFsVal) _bmFsVal = fsVal;
+            }
+            fsVal.fill(-1, 0, fsCap);
+        }
+        for (let p = 0; p < nPieces; p++) {
+            const ib = p * 8, flags = pI[ib + 7];
+            if (!(flags & 3)) continue;
+            const st0 = pI[ib], ns = pI[ib + 1];
+            for (let which = 0; which < 2; which++) {
+                if (!(flags & (1 << which))) continue;
+                const sc = (which === 0 ? st0 : (st0 + ns - 1));
+                const mb = sc * 12;
+                const x0 = stM[mb], y0 = stM[mb + 1], z0 = stM[mb + 2];
+                const x1 = stM[mb + 3], y1 = stM[mb + 4], z1 = stM[mb + 5];
+                const x2 = stM[mb + 9], y2 = stM[mb + 10], z2 = stM[mb + 11];
+                const x3 = stM[mb + 6], y3 = stM[mb + 7], z3 = stM[mb + 8];
+                let cnx = (y0 - y1) * (z0 + z1) + (y1 - y2) * (z1 + z2) + (y2 - y3) * (z2 + z3) + (y3 - y0) * (z3 + z0);
+                let cny = (z0 - z1) * (x0 + x1) + (z1 - z2) * (x1 + x2) + (z2 - z3) * (x2 + x3) + (z3 - z0) * (x3 + x0);
+                let cnz = (x0 - x1) * (y0 + y1) + (x1 - x2) * (y1 + y2) + (x2 - x3) * (y2 + y3) + (x3 - x0) * (y3 + y0);
+                const nl = Math.hypot(cnx, cny, cnz);
+                const nlInv = 1 / (nl || 1);
+                cnx *= nlInv; cny *= nlInv; cnz *= nlInv;
+                const vx0 = vr00 * x0 + vr01 * y0 + vr02 * z0;
+                const vy0 = vr10 * x0 + vr11 * y0 + vr12 * z0;
+                const vz0 = vr20 * x0 + vr21 * y0 + vr22 * z0;
+                const rnx = vr00 * cnx + vr01 * cny + vr02 * cnz;
+                const rny = vr10 * cnx + vr11 * cny + vr12 * cnz;
+                const rnz = vr20 * cnx + vr21 * cny + vr22 * cnz;
+                let vdx = 0, vdy = 0, vdz = 1;
+                if (persp0) {
+                    const dvx = -vx0, dvy = -vy0, dvz = fl0 - vz0;
+                    const vm = Math.hypot(dvx, dvy, dvz) || 1;
+                    vdx = dvx / vm; vdy = dvy / vm; vdz = dvz / vm;
+                }
+                const nlDot = which === 0 ? -stDots[sc * 6 + 2] : stDots[sc * 6 + 2];
+                if ((rnx * vdx + rny * vdy + rnz * vdz < 0) !== (nlDot < 0)) {
+                    cnx = -cnx; cny = -cny; cnz = -cnz;
+                }
+                const cnB = cIdx * 4;
+                capNrm[cnB] = cnx; capNrm[cnB + 1] = cny; capNrm[cnB + 2] = cnz; capNrm[cnB + 3] = nl;
+                if (fsVal) {
+                    const hb = sc * 4;
+                    const k0 = stH[hb], k1 = stH[hb + 1], k2 = stH[hb + 3], k3 = stH[hb + 2];
+                    const a = (k0 + k1 + k2 + k3) >>> 0;
+                    const b = (1 ^ k0 ^ k1 ^ k2 ^ k3) >>> 0;
+                    let idx = ((Math.imul(a, 2654435761) ^ b) >>> 0) & fsMask;
+                    let prev = fsVal[idx];
+                    while (prev >= 0 && (fsKeyA[idx] !== a || fsKeyB[idx] !== b)) {
+                        idx = (idx + 1) & fsMask;
+                        prev = fsVal[idx];
+                    }
+                    if (prev < 0) {
+                        fsKeyA[idx] = a; fsKeyB[idx] = b; fsVal[idx] = cIdx;
+                    } else {
+                        capInt[prev] = 1; capInt[cIdx] = 1;
+                    }
+                }
+                cIdx++;
+            }
+        }
+    }
+
+    let gCap = wantOutline ? Math.max(1024, (nFaces * (nFaces > 4096 ? 1.55 : 2.2)) | 0) : 0;
+    let gN = 0, eN = 0, emCap = 0, emMask = 0;
+    let gHead = null, gTail = null, emKey = null, emVal = null;
+    let eF = null, eIn = null, eHi = null, eNext = null;
+    const E_F = 15, E_I = 6, E_RES = 5;
+    const EB_NOINK = 2, EB_FULL = 8, EB_SEAM = 16, EB_OUTER = 32, EB_COL = 64, EB_N0 = 128, EB_N1 = 256, EB_CROSS = 512, EB_ALONG = 1024;
+    let eCap = gCap;
+    if (wantOutline) {
+        gHead = _bmGHead.length >= gCap ? _bmGHead : new Int32Array(gCap);
+        gTail = _bmGTail.length >= gCap ? _bmGTail : new Int32Array(gCap);
+        if (gHead.length > gCap && gTail.length > gCap) gCap = Math.min(gHead.length, gTail.length);
+        if (retainScratch) {
+            if (gHead !== _bmGHead) _bmGHead = gHead;
+            if (gTail !== _bmGTail) _bmGTail = gTail;
+        }
+        emCap = _bmPow2(gCap * 2);
+        emMask = emCap - 1;
+        emKey = _bmEmKey.length >= emCap ? _bmEmKey : new Uint32Array(emCap);
+        emVal = _bmEmVal.length >= emCap ? _bmEmVal : new Int32Array(emCap);
+        if (retainScratch && emCap <= 262144) {
+            if (emKey !== _bmEmKey) _bmEmKey = emKey;
+            if (emVal !== _bmEmVal) _bmEmVal = emVal;
+        }
+        emVal.fill(-1, 0, emCap);
+        const needEF = eCap * E_F, needEI = eCap * E_I;
+        eF = _bmEF.length >= needEF ? _bmEF : new Float32Array(needEF);
+        eIn = _bmEIn.length >= needEI ? _bmEIn : new Int32Array(needEI);
+        eHi = _bmEHi.length >= eCap ? _bmEHi : new Uint32Array(eCap);
+        eNext = _bmENext.length >= eCap ? _bmENext : new Int32Array(eCap);
+        const minSharedE = Math.min(Math.floor(eF.length / E_F), Math.floor(eIn.length / E_I), eHi.length, eNext.length);
+        if (minSharedE > eCap) eCap = minSharedE;
+        if (retainScratch) {
+            if (eF !== _bmEF) _bmEF = eF;
+            if (eIn !== _bmEIn) _bmEIn = eIn;
+            if (eHi !== _bmEHi) _bmEHi = eHi;
+            if (eNext !== _bmENext) _bmENext = eNext;
+        }
+    }
+    const emGrow = () => {
+        const oldK = emKey, oldV = emVal, oldCap = emCap;
+        emCap *= 2; emMask = emCap - 1;
+        const nk = _bmEmKey.length >= emCap ? _bmEmKey : new Uint32Array(emCap);
+        const nv = _bmEmVal.length >= emCap ? _bmEmVal : new Int32Array(emCap);
+        if (retainScratch && emCap <= 262144) { _bmEmKey = nk; _bmEmVal = nv; }
+        nv.fill(-1, 0, emCap);
+        for (let i = 0; i < oldCap; i++) {
+            const v = oldV[i];
+            if (v < 0) continue;
+            const k = oldK[i];
+            let s = (Math.imul(k, 2654435761) >>> 0) & emMask;
+            while (nv[s] >= 0) s = (s + 1) & emMask;
+            nk[s] = k; nv[s] = v;
+        }
+        emKey = nk; emVal = nv;
+    };
+    const gGrow = () => {
+        if (typeof window !== 'undefined') window.__gGrow = (window.__gGrow || 0) + 1;
+        const oldN = gN > 0 ? gN - 1 : 0;
+        while (gCap < gN) gCap *= 2;
+        if (gHead.length >= gCap && gTail.length >= gCap) return;
+        const h2 = new Int32Array(gCap); h2.set(gHead.subarray(0, oldN)); gHead = h2;
+        const t2 = new Int32Array(gCap); t2.set(gTail.subarray(0, oldN)); gTail = t2;
+        if (retainScratch && gCap <= 262144) { _bmGHead = h2; _bmGTail = t2; }
+    };
+    const eGrow = () => {
+        if (typeof window !== 'undefined') window.__eGrow = (window.__eGrow || 0) + 1;
+        const oldN = eN > 0 ? eN - 1 : 0;
+        while (eCap < eN) eCap *= 2;
+        const f2 = new Float32Array(eCap * E_F); f2.set(eF.subarray(0, oldN * E_F)); eF = f2;
+        const i2 = new Int32Array(eCap * E_I); i2.set(eIn.subarray(0, oldN * E_I)); eIn = i2;
+        const h2 = new Uint32Array(eCap); h2.set(eHi.subarray(0, oldN)); eHi = h2;
+        const n2 = new Int32Array(eCap); n2.set(eNext.subarray(0, oldN)); eNext = n2;
+        if (retainScratch && eCap <= 262144) { _bmEF = f2; _bmEIn = i2; _bmEHi = h2; _bmENext = n2; }
+    };
+    let ghLo = null, ghHi = null, ghFi = null, ghMeta = null;
+    let ghCap = 0, ghN = 0;
+    if (wantOutline && nRibs > 0) {
+        ghCap = Math.max(64, nRibs * 2);
+        ghLo = _bmGhLo.length >= ghCap ? _bmGhLo : new Uint32Array(ghCap);
+        ghHi = _bmGhHi.length >= ghCap ? _bmGhHi : new Uint32Array(ghCap);
+        ghFi = _bmGhFi.length >= ghCap ? _bmGhFi : new Uint32Array(ghCap);
+        ghMeta = _rcGhMeta.length >= ghCap ? _rcGhMeta : new Int32Array(ghCap);
+        if (retainScratch) {
+            if (ghLo !== _bmGhLo) _bmGhLo = ghLo;
+            if (ghHi !== _bmGhHi) _bmGhHi = ghHi;
+            if (ghFi !== _bmGhFi) _bmGhFi = ghFi;
+            if (ghMeta !== _rcGhMeta) _rcGhMeta = ghMeta;
+        }
+    }
+    const pushEdge = (lo, other, ax, ay, az, bx, by, bz, inx, iny, inz, noInk, fFull, seamCross, crossEdge, fOuter, fPal, r, g2, b) => {
+        let slot = (Math.imul(lo, 2654435761) >>> 0) & emMask;
+        let g = emVal[slot];
+        while (g >= 0 && emKey[slot] !== lo) {
+            slot = (slot + 1) & emMask;
+            g = emVal[slot];
+        }
+        if (g < 0) {
+            g = gN++;
+            if (gN > gCap) gGrow();
+            gHead[g] = -1; gTail[g] = -1;
+            emKey[slot] = lo; emVal[slot] = g;
+            if (gN * 2 >= emCap) emGrow();
+        }
+        let e = -1;
+        for (let x = gHead[g]; x >= 0; x = eNext[x]) {
+            if (eHi[x] === other) { e = x; break; }
+        }
+        if (e < 0) {
+            e = eN++;
+            if (eN > eCap) eGrow();
+            const f0 = e * E_F;
+            eF[f0] = ax; eF[f0 + 1] = ay; eF[f0 + 2] = az;
+            eF[f0 + 3] = bx; eF[f0 + 4] = by; eF[f0 + 5] = bz;
+            const i0 = e * E_I;
+            eIn[i0] = 0; eIn[i0 + 1] = 0; eIn[i0 + 2] = 0;
+            eIn[i0 + 3] = -1; eIn[i0 + 4] = 0;
+            eIn[i0 + E_RES] = 0; // written below
+            eHi[e] = other; eNext[e] = -1;
+            if (gTail[g] < 0) gHead[g] = e; else eNext[gTail[g]] = e;
+            gTail[g] = e;
+        }
+        const eb = e * E_I, ef = e * E_F;
+        let bits = eIn[eb + 4];
+        eIn[eb]++;
+        if (noInk) bits |= EB_NOINK;
+        if (fFull) bits |= EB_FULL;
+        if (seamCross) bits |= EB_SEAM;
+        if (crossEdge) bits |= EB_CROSS; else bits |= EB_ALONG;
+        if (fOuter) bits |= EB_OUTER;
+        if (eIn[eb + 3] < 0 && fPal >= 0) eIn[eb + 3] = fPal;
+        if (!(bits & EB_COL)) {
+            bits |= EB_COL;
+            eF[ef + 12] = r; eF[ef + 13] = g2; eF[ef + 14] = b;
+        }
+        eIn[eb + 1]++;
+        const nc = eIn[eb + 2];
+        if (nc === 0) {
+            eF[ef + 6] = inx; eF[ef + 7] = iny; eF[ef + 8] = inz;
+            bits |= EB_N0;
+            eIn[eb + 2] = 1;
+        } else if (nc === 1) {
+            eF[ef + 9] = inx; eF[ef + 10] = iny; eF[ef + 11] = inz;
+            bits |= EB_N1;
+            eIn[eb + 2] = 2;
+        }
+        eIn[eb + 4] = bits;
+        return e;
+    };
+
+    const ownLo = new Uint32Array(4), ownHi = new Uint32Array(4);
+    let capIdx = 0;
+    let o = 0;
+    let kh = computeKeepHdr !== undefined ? (computeKeepHdr >>> 0) : 0;
+    const doHash = computeKeepHdr !== undefined && (nFaces * 192 <= MESH_KEEP_MAX_BYTES);
+
+    for (let p = 0; p < nPieces; p++) {
+        const ib = p * 8, cb = p * 9;
+        const st0 = pI[ib], ns = pI[ib + 1], res = pI[ib + 2];
+        const palSlot = pI[ib + 3], palInk = pI[ib + 4], seamAbs = pI[ib + 5];
+        const a0 = pI[ib + 6], flags = pI[ib + 7];
+        const pSS = (flags >> 6) & 3;
+        const co = (flags & 16) !== 0;
+        const sqLoop = (flags & 32) !== 0;
+        const r = pC[cb], g2 = pC[cb + 1], b = pC[cb + 2];
+        const kAvg = pC[cb + 3], oB = pC[cb + 4], oLb = pC[cb + 5];
+        const oT = pC[cb + 6], oN = pC[cb + 7], oLn = pC[cb + 8];
+        const sideWhite = richMode && pSS === 2;
+        const fullOut = sideWhite ? 1 : 0;
+        const outOnly = (sqLoop || !richMode) ? 1 : 0;
+        const bColMode = (richMode && pSS === 1 && !co) ? 3 : 0;
+        const sColMode = palSlot < 0 ? 0 : (sideWhite ? 2 : 0);
+        const sr = sideWhite ? 244 : r, sg = sideWhite ? 246 : g2, sb2 = sideWhite ? 240 : b;
+        const capMode = palInk < 0 ? 0 : (sideWhite ? 2 : 0);
+
+        let wmx = 0, wmy = 0, wmz = 0, nmx = 0, nmy = 0, nmz = 0;
+        for (let sk = 0; sk < ns; sk++) {
+            const ob = (st0 + sk) * 3;
+            wmx += stW[ob]; wmy += stW[ob + 1]; wmz += stW[ob + 2];
+            nmx += stN[ob]; nmy += stN[ob + 1]; nmz += stN[ob + 2];
+        }
+        const wl = 1 / (Math.hypot(wmx, wmy, wmz) || 1);
+        const nl2 = 1 / (Math.hypot(nmx, nmy, nmz) || 1);
+        wmx *= wl; wmy *= wl; wmz *= wl;
+        nmx *= nl2; nmy *= nl2; nmz *= nl2;
+
+        // Caps first, matching facesOf ordering
+        if (flags & 3) {
+            for (let which = 0; which < 2; which++) {
+                if (!(flags & (1 << which))) continue;
+                const sc = which === 0 ? st0 : (st0 + ns - 1);
+                const mb = sc * 12;
+                let cnx, cny, cnz, cnl = 1;
+                if (wantOutline) {
+                    const cnB = capIdx * 4;
+                    cnx = capNrm[cnB]; cny = capNrm[cnB + 1]; cnz = capNrm[cnB + 2]; cnl = capNrm[cnB + 3];
+                } else {
+                    const x0 = stM[mb], y0 = stM[mb + 1], z0 = stM[mb + 2];
+                    const x1 = stM[mb + 3], y1 = stM[mb + 4], z1 = stM[mb + 5];
+                    const x2 = stM[mb + 9], y2 = stM[mb + 10], z2 = stM[mb + 11];
+                    const x3 = stM[mb + 6], y3 = stM[mb + 7], z3 = stM[mb + 8];
+                    cnx = (y0 - y1) * (z0 + z1) + (y1 - y2) * (z1 + z2) + (y2 - y3) * (z2 + z3) + (y3 - y0) * (z3 + z0);
+                    cny = (z0 - z1) * (x0 + x1) + (z1 - z2) * (x1 + x2) + (z2 - z3) * (x2 + x3) + (z3 - z0) * (x3 + x0);
+                    cnz = (x0 - x1) * (y0 + y1) + (x1 - x2) * (y1 + y2) + (x2 - x3) * (y2 + y3) + (x3 - x0) * (y3 + y0);
+                    const nlInv = 1 / (Math.hypot(cnx, cny, cnz) || 1);
+                    cnx *= nlInv; cny *= nlInv; cnz *= nlInv;
+                    const vx0 = vr00 * x0 + vr01 * y0 + vr02 * z0;
+                    const vy0 = vr10 * x0 + vr11 * y0 + vr12 * z0;
+                    const vz0 = vr20 * x0 + vr21 * y0 + vr22 * z0;
+                    const rnx = vr00 * cnx + vr01 * cny + vr02 * cnz;
+                    const rny = vr10 * cnx + vr11 * cny + vr12 * cnz;
+                    const rnz = vr20 * cnx + vr21 * cny + vr22 * cnz;
+                    let vdx = 0, vdy = 0, vdz = 1;
+                    if (persp0) {
+                        const dvx = -vx0, dvy = -vy0, dvz = fl0 - vz0;
+                        const vm = Math.hypot(dvx, dvy, dvz) || 1;
+                        vdx = dvx / vm; vdy = dvy / vm; vdz = dvz / vm;
+                    }
+                    const nlDot = which === 0 ? -stDots[sc * 6 + 2] : stDots[sc * 6 + 2];
+                    if ((rnx * vdx + rny * vdy + rnz * vdz < 0) !== (nlDot < 0)) {
+                        cnx = -cnx; cny = -cny; cnz = -cnz;
+                    }
+                }
+                const c0 = mb, c1 = mb + 3, c2 = mb + 9, c3 = mb + 6;
+                data[o++] = stM[c0]; data[o++] = stM[c0 + 1]; data[o++] = stM[c0 + 2];
+                data[o++] = stM[c1]; data[o++] = stM[c1 + 1]; data[o++] = stM[c1 + 2];
+                data[o++] = stM[c2]; data[o++] = stM[c2 + 1]; data[o++] = stM[c2 + 2];
+                data[o++] = stM[c3]; data[o++] = stM[c3 + 1]; data[o++] = stM[c3 + 2];
+                data[o++] = cnx; data[o++] = cny; data[o++] = cnz;
+                data[o++] = cnx; data[o++] = cny; data[o++] = cnz;
+                data[o++] = 1; data[o++] = 0; data[o++] = 0;
+                data[o++] = 1; data[o++] = 0; data[o++] = 0;
+                data[o++] = cnx; data[o++] = cny; data[o++] = cnz;
+                data[o++] = cnx; data[o++] = cny; data[o++] = cnz;
+                data[o++] = 0; data[o++] = 0; data[o++] = 0;
+                data[o++] = sr; data[o++] = sg; data[o++] = sb2;
+                data[o++] = 0; data[o++] = 1; data[o++] = 1; data[o++] = 0;
+                data[o++] = 0; data[o++] = 1; data[o++] = 0; data[o++] = res;
+                data[o++] = palInk; data[o++] = capMode; data[o++] = 0; data[o++] = 0;
+                cen[ci2++] = (stM[c0] + stM[c1] + stM[c2] + stM[c3]) * 0.25;
+                cen[ci2++] = (stM[c0 + 1] + stM[c1 + 1] + stM[c2 + 1] + stM[c3 + 1]) * 0.25;
+                cen[ci2++] = (stM[c0 + 2] + stM[c1 + 2] + stM[c2 + 2] + stM[c3 + 2]) * 0.25;
+                if (doHash) {
+                    kh = (Math.imul(kh, 31) + ((stM[c0] * 64) | 0)) | 0;
+                    kh = (Math.imul(kh, 31) + ((stM[c0 + 1] * 64) | 0)) | 0;
+                    kh = (Math.imul(kh, 31) + ((stM[c0 + 2] * 64) | 0)) | 0;
+                    kh = (Math.imul(kh, 31) + ((stM[c2] * 64) | 0)) | 0;
+                    kh = (Math.imul(kh, 31) + ((stM[c2 + 1] * 64) | 0)) | 0;
+                    kh = (Math.imul(kh, 31) + (sr | 0)) | 0;
+                    kh = (Math.imul(kh, 31) + (res | 0)) | 0;
+                    kh = (Math.imul(kh, 31) + 0) | 0;
+                }
+                if (wantOutline && !capInt[capIdx] && cnl >= 1e-6) {
+                    const hb = sc * 4;
+                    const h0 = stH[hb], h1 = stH[hb + 1], h2 = stH[hb + 3], h3 = stH[hb + 2];
+                    const allDistinct = (h0 !== h1 && h1 !== h2 && h2 !== h3 && h3 !== h0 && h0 !== h2 && h1 !== h3);
+                    let ownN = 0;
+                    const cNoInk = which === 0 ? ((flags & 4) ? 1 : 0) : ((flags & 8) ? 1 : 0);
+                    const csA = [c0, c1, c2, c3];
+                    const hsA = [h0, h1, h2, h3];
+                    for (let i2 = 0; i2 < 4; i2++) {
+                        const ka = hsA[i2], kb = hsA[(i2 + 1) & 3];
+                        if (ka === kb) continue;
+                        const lo = ka < kb ? ka : kb, other = ka < kb ? kb : ka;
+                        if (!allDistinct) {
+                            let dup = false;
+                            for (let k2 = 0; k2 < ownN; k2++) if (ownLo[k2] === lo && ownHi[k2] === other) { dup = true; break; }
+                            if (dup) continue;
+                            if (ownN < 4) { ownLo[ownN] = lo; ownHi[ownN] = other; ownN++; }
+                        }
+                        const ca = csA[i2], cb2 = csA[(i2 + 1) & 3];
+                        const eIdx = pushEdge(lo, other, stM[ca], stM[ca + 1], stM[ca + 2], stM[cb2], stM[cb2 + 1], stM[cb2 + 2],
+                            cnx, cny, cnz, cNoInk, 0, false, false, false, palInk, sr, sg, sb2);
+                        eIn[eIdx * E_I + E_RES] = res;
+                    }
+                }
+                capIdx++;
+                foIdx++;
+            }
+        }
+
+        for (let k = 0; k + 1 < ns; k++) {
+            const sA = st0 + k, sB = sA + 1;
+            const gA = (seamAbs >= 0 && (a0 + k === seamAbs || a0 + k === seamAbs + 1)) ? 1 : 0;
+            const gB = (seamAbs >= 0 && (a0 + k + 1 === seamAbs || a0 + k + 1 === seamAbs + 1)) ? 1 : 0;
+            const stepQuad = !!(gA && gB);
+            const aB3 = sA * 3, bB3 = sB * 3;
+            const nAx = stN[aB3], nAy = stN[aB3 + 1], nAz = stN[aB3 + 2];
+            const nBx = stN[bB3], nBy = stN[bB3 + 1], nBz = stN[bB3 + 2];
+            const wAx = stW[aB3], wAy = stW[aB3 + 1], wAz = stW[aB3 + 2];
+            const wBx = stW[bB3], wBy = stW[bB3 + 1], wBz = stW[bB3 + 2];
+            const tAx = stT[aB3], tAy = stT[aB3 + 1], tAz = stT[aB3 + 2];
+            const tBx = stT[bB3], tBy = stT[bB3 + 1], tBz = stT[bB3 + 2];
+            const thA = stThin[sA], thB = stThin[sB];
+            const mA = sA * 12, mB = sB * 12;
+            const hA = sA * 4, hB = sB * 4;
+            for (let si = 0; si < 4; si++) {
+                const isSide = si >= 2;
+                const top = (si === 0 || si === 2) ? 1 : 0;
+                const c0 = mA + (si === 0 ? 0 : si === 1 ? 3 : si === 2 ? 0 : 6);
+                const c1 = mA + (si === 0 ? 6 : si === 1 ? 9 : si === 2 ? 3 : 9);
+                const c2 = mB + (si === 0 ? 6 : si === 1 ? 9 : si === 2 ? 3 : 9);
+                const c3 = mB + (si === 0 ? 0 : si === 1 ? 3 : si === 2 ? 0 : 6);
+                const sgn = isSide ? (si === 2 ? -1 : 1) : 0;
+                const fnAx = isSide ? wAx * sgn : nAx, fnAy = isSide ? wAy * sgn : nAy, fnAz = isSide ? wAz * sgn : nAz;
+                const fnBx = isSide ? wBx * sgn : nBx, fnBy = isSide ? wBy * sgn : nBy, fnBz = isSide ? wBz * sgn : nBz;
+                const fox = isSide ? fnAx : (top ? nAx : -nAx);
+                const foy = isSide ? fnAy : (top ? nAy : -nAy);
+                const foz = isSide ? fnAz : (top ? nAz : -nAz);
+                const nfx = isSide ? wmx * sgn : nmx, nfy = isSide ? wmy * sgn : nmy, nfz = isSide ? wmz * sgn : nmz;
+                const cr = isSide ? sr : r, cg = isSide ? sg : g2, cbv = isSide ? sb2 : b;
+                const fOB = isSide ? (si === 2 ? oN : -oN) : oB;
+                const fOLb = isSide ? (si === 2 ? oLn : -oLn) : oLb;
+                const shA = isSide ? 0 : thA, shB = isSide ? 0 : thB;
+                const x0 = stM[c0], y0 = stM[c0 + 1], z0 = stM[c0 + 2];
+                const x1 = stM[c1], y1 = stM[c1 + 1], z1 = stM[c1 + 2];
+                const x2 = stM[c2], y2 = stM[c2 + 1], z2 = stM[c2 + 2];
+                const x3 = stM[c3], y3 = stM[c3 + 1], z3 = stM[c3 + 2];
+                data[o++] = x0; data[o++] = y0; data[o++] = z0;
+                data[o++] = x1; data[o++] = y1; data[o++] = z1;
+                data[o++] = x2; data[o++] = y2; data[o++] = z2;
+                data[o++] = x3; data[o++] = y3; data[o++] = z3;
+                data[o++] = fnAx; data[o++] = fnAy; data[o++] = fnAz;
+                data[o++] = fnBx; data[o++] = fnBy; data[o++] = fnBz;
+                data[o++] = tAx; data[o++] = tAy; data[o++] = tAz;
+                data[o++] = tBx; data[o++] = tBy; data[o++] = tBz;
+                data[o++] = fox; data[o++] = foy; data[o++] = foz;
+                data[o++] = nfx; data[o++] = nfy; data[o++] = nfz;
+                data[o++] = fOB; data[o++] = fOLb; data[o++] = oT;
+                data[o++] = cr; data[o++] = cg; data[o++] = cbv;
+                data[o++] = kAvg; data[o++] = top; data[o++] = 1; data[o++] = 0;
+                data[o++] = isSide ? 1 : 0; data[o++] = 0; data[o++] = shA; data[o++] = res;
+                data[o++] = palSlot; data[o++] = isSide ? sColMode : bColMode; data[o++] = 0; data[o++] = shB;
+                cen[ci2++] = (x0 + x1 + x2 + x3) * 0.25;
+                cen[ci2++] = (y0 + y1 + y2 + y3) * 0.25;
+                cen[ci2++] = (z0 + z1 + z2 + z3) * 0.25;
+                if (doHash) {
+                    kh = (Math.imul(kh, 31) + ((x0 * 64) | 0)) | 0;
+                    kh = (Math.imul(kh, 31) + ((y0 * 64) | 0)) | 0;
+                    kh = (Math.imul(kh, 31) + ((z0 * 64) | 0)) | 0;
+                    kh = (Math.imul(kh, 31) + ((x2 * 64) | 0)) | 0;
+                    kh = (Math.imul(kh, 31) + ((y2 * 64) | 0)) | 0;
+                    kh = (Math.imul(kh, 31) + (cr | 0)) | 0;
+                    kh = (Math.imul(kh, 31) + (res | 0)) | 0;
+                    kh = (Math.imul(kh, 31) + 0) | 0;
+                }
+                if (wantOutline) {
+                    let skipFace = false;
+                    if (isSide) {
+                        const qnx = (y0 - y1) * (z0 + z1) + (y1 - y2) * (z1 + z2) + (y2 - y3) * (z2 + z3) + (y3 - y0) * (z3 + z0);
+                        const qny = (z0 - z1) * (x0 + x1) + (z1 - z2) * (x1 + x2) + (z2 - z3) * (x2 + x3) + (z3 - z0) * (x3 + x0);
+                        const qnz = (x0 - x1) * (y0 + y1) + (x1 - x2) * (y1 + y2) + (x2 - x3) * (y2 + y3) + (x3 - x0) * (y3 + y0);
+                        if (qnx * qnx + qny * qny + qnz * qnz < 1e-12) skipFace = true;
+                    }
+                    if (!skipFace) {
+                        // Match donor normal from k=0 for stepQuad when ns > 2
+                        let inkX = fox, inkY = foy, inkZ = foz;
+                        if (stepQuad && k > 0) {
+                            const dfB = st0 * 3;
+                            inkX = isSide ? stW[dfB] * sgn : (top ? stN[dfB] : -stN[dfB]);
+                            inkY = isSide ? stW[dfB + 1] * sgn : (top ? stN[dfB + 1] : -stN[dfB + 1]);
+                            inkZ = isSide ? stW[dfB + 2] * sgn : (top ? stN[dfB + 2] : -stN[dfB + 2]);
+                        }
+                        const h0 = stH[hA + (si === 0 ? 0 : si === 1 ? 1 : si === 2 ? 0 : 2)];
+                        const h1 = stH[hA + (si === 0 ? 2 : si === 1 ? 3 : si === 2 ? 1 : 3)];
+                        const h2 = stH[hB + (si === 0 ? 2 : si === 1 ? 3 : si === 2 ? 1 : 3)];
+                        const h3 = stH[hB + (si === 0 ? 0 : si === 1 ? 1 : si === 2 ? 0 : 2)];
+                        const allDistinct = (h0 !== h1 && h1 !== h2 && h2 !== h3 && h3 !== h0 && h0 !== h2 && h1 !== h3);
+                        let ownN = 0;
+                        for (let i2 = 0; i2 < 4; i2++) {
+                            if (stepQuad && (i2 === 0 || i2 === 2)) continue;
+                            const ka = i2 === 0 ? h0 : i2 === 1 ? h1 : i2 === 2 ? h2 : h3;
+                            const kb = i2 === 0 ? h1 : i2 === 1 ? h2 : i2 === 2 ? h3 : h0;
+                            if (ka === kb) continue;
+                            const lo = ka < kb ? ka : kb, other = ka < kb ? kb : ka;
+                            if (!allDistinct) {
+                                let dup = false;
+                                for (let k2 = 0; k2 < ownN; k2++) if (ownLo[k2] === lo && ownHi[k2] === other) { dup = true; break; }
+                                if (dup) continue;
+                                if (ownN < 4) { ownLo[ownN] = lo; ownHi[ownN] = other; ownN++; }
+                            }
+                            if (!fullOut && (i2 === 0 || i2 === 2)) {
+                                if (ghN >= ghCap) {
+                                    ghCap = Math.max(ghCap * 2, ghN + 64);
+                                    const l2 = new Uint32Array(ghCap); l2.set(ghLo.subarray(0, ghN)); ghLo = l2;
+                                    const h2b = new Uint32Array(ghCap); h2b.set(ghHi.subarray(0, ghN)); ghHi = h2b;
+                                    const f2b = new Uint32Array(ghCap); f2b.set(ghFi.subarray(0, ghN)); ghFi = f2b;
+                                    const m2b = new Int32Array(ghCap); m2b.set(ghMeta.subarray(0, ghN)); ghMeta = m2b;
+                                    if (retainScratch) { _bmGhLo = ghLo; _bmGhHi = ghHi; _bmGhFi = ghFi; _rcGhMeta = ghMeta; }
+                                }
+                                ghLo[ghN] = lo;
+                                ghHi[ghN] = other;
+                                ghFi[ghN] = p;
+                                ghMeta[ghN] = (k << 4) | (si << 2) | i2;
+                                ghN++;
+                                continue;
+                            }
+                            const ax = i2 === 0 ? x0 : i2 === 1 ? x1 : i2 === 2 ? x2 : x3;
+                            const ay = i2 === 0 ? y0 : i2 === 1 ? y1 : i2 === 2 ? y2 : y3;
+                            const az = i2 === 0 ? z0 : i2 === 1 ? z1 : i2 === 2 ? z2 : z3;
+                            const bx = i2 === 0 ? x1 : i2 === 1 ? x2 : i2 === 2 ? x3 : x0;
+                            const by = i2 === 0 ? y1 : i2 === 1 ? y2 : i2 === 2 ? y3 : y0;
+                            const bz = i2 === 0 ? z1 : i2 === 1 ? z2 : i2 === 2 ? z3 : z0;
+                            const seamCross = (i2 === 0 && gA) || (i2 === 2 && gB);
+                            const crossEdge = richMode && (i2 === 0 || i2 === 2);
+                            const eIdx = pushEdge(lo, other, ax, ay, az, bx, by, bz, inkX, inkY, inkZ,
+                                0, fullOut, seamCross, crossEdge, outOnly, palInk, cr, cg, cbv);
+                            eIn[eIdx * E_I + E_RES] = res;
+                        }
+                    }
+                }
+                foIdx++;
+            }
+        }
+    }
+
+    if (wantOutline) {
+        for (let gi = 0; gi < ghN; gi++) {
+            const lo = ghLo[gi];
+            let slot = (Math.imul(lo, 2654435761) >>> 0) & emMask;
+            let g = emVal[slot];
+            while (g >= 0 && emKey[slot] !== lo) {
+                slot = (slot + 1) & emMask;
+                g = emVal[slot];
+            }
+            if (g < 0) continue;
+            const other = ghHi[gi];
+            let e = -1;
+            for (let x = gHead[g]; x >= 0; x = eNext[x]) {
+                if (eHi[x] === other) { e = x; break; }
+            }
+            if (e < 0) continue;
+            const p = ghFi[gi], meta = ghMeta[gi];
+            const k = meta >> 4, si = (meta >> 2) & 3, i2 = meta & 3;
+            const ib = p * 8;
+            const st0 = pI[ib], palInk = pI[ib + 4], seamAbs = pI[ib + 5], a0 = pI[ib + 6];
+            const sA = st0 + k;
+            const gA = (seamAbs >= 0 && (a0 + k === seamAbs || a0 + k === seamAbs + 1)) ? 1 : 0;
+            const gB = (seamAbs >= 0 && (a0 + k + 1 === seamAbs || a0 + k + 1 === seamAbs + 1)) ? 1 : 0;
+            const isSide = si >= 2, top = (si === 0 || si === 2) ? 1 : 0;
+            const sgn = isSide ? (si === 2 ? -1 : 1) : 0;
+            const stUse = (gA && gB && k > 0) ? st0 : sA;
+            const b3 = stUse * 3;
+            const inkX = isSide ? stW[b3] * sgn : (top ? stN[b3] : -stN[b3]);
+            const inkY = isSide ? stW[b3 + 1] * sgn : (top ? stN[b3 + 1] : -stN[b3 + 1]);
+            const inkZ = isSide ? stW[b3 + 2] * sgn : (top ? stN[b3 + 2] : -stN[b3 + 2]);
+            const eb = e * E_I, ef = e * E_F;
+            let bits = eIn[eb + 4];
+            if ((i2 === 0 && gA) || (i2 === 2 && gB)) bits |= EB_SEAM;
+            if (richMode) bits |= EB_CROSS; else bits |= EB_ALONG;
+            if (eIn[eb + 3] < 0 && palInk >= 0) eIn[eb + 3] = palInk;
+            eIn[eb + 1]++;
+            const nc = eIn[eb + 2];
+            if (nc === 0) {
+                eF[ef + 6] = inkX; eF[ef + 7] = inkY; eF[ef + 8] = inkZ;
+                bits |= EB_N0;
+                eIn[eb + 2] = 1;
+            } else if (nc === 1) {
+                eF[ef + 9] = inkX; eF[ef + 10] = inkY; eF[ef + 11] = inkZ;
+                bits |= EB_N1;
+                eIn[eb + 2] = 2;
+            }
+            eIn[eb + 4] = bits;
+        }
+    }
+
+    mark('facesAndEmit');
+    mark('weld');
+    mark('table');
+
+    let partEdges = 0, edUp = null;
+    if (wantOutline) {
+        const edgeTotal = eN;
+        const creaseDeg = P0.creaseDeg, creaseCos = Math.cos(creaseDeg * Math.PI / 180);
+        const richDeg = RICH_CREASE_DEG, richCos = RICH_CREASE_COS;
+        edgeRichPreset = !!P0.rich;
+        const ed = new Float32Array(edgeTotal * ED_FLOATS);
+        let eo = 0, nBoundary = 0, nCrease = 0, nNonManifold = 0, nGhostOnly = 0;
+        const edgeFlipFirst = !!window.__edgeFlipFirst;
+        for (let g = 0; g < gN; g++) for (let e = gHead[g]; e >= 0; e = eNext[e]) {
+            const eb = e * E_I, ef = e * E_F, bits = eIn[eb + 4];
+            if (!eIn[eb] || (bits & EB_NOINK) || (bits & EB_SEAM)) { nGhostOnly++; continue; }
+            if (eIn[eb + 1] > 2) { nNonManifold++; continue; }
+            const a0x = (bits & EB_N0) ? eF[ef + 6] : 0;
+            const a0y = (bits & EB_N0) ? eF[ef + 7] : 0;
+            const a0z = (bits & EB_N0) ? eF[ef + 8] : 1;
+            const b0x = (bits & EB_N1) ? eF[ef + 9] : a0x;
+            const b0y = (bits & EB_N1) ? eF[ef + 10] : a0y;
+            const b0z = (bits & EB_N1) ? eF[ef + 11] : a0z;
+            let always = 0;
+            if (eIn[eb + 2] < 2) { always = 2; nBoundary++; }
+            if (edgeFlipFirst && eo === 0) always = always === 2 ? 5 : 2;
+            else {
+                const d2 = Math.abs(a0x * b0x + a0y * b0y + a0z * b0z);
+                const cDeg = (bits & EB_FULL) ? richDeg : creaseDeg;
+                const cCos = (bits & EB_FULL) ? richCos : creaseCos;
+                if (cDeg < 180 && d2 < cCos) { always = 2; nCrease++; }
+            }
+            ed[eo++] = eF[ef]; ed[eo++] = eF[ef + 1]; ed[eo++] = eF[ef + 2];
+            ed[eo++] = eF[ef + 3]; ed[eo++] = eF[ef + 4]; ed[eo++] = eF[ef + 5];
+            ed[eo++] = a0x; ed[eo++] = a0y; ed[eo++] = a0z;
+            ed[eo++] = b0x; ed[eo++] = b0y; ed[eo++] = b0z;
+            ed[eo++] = always;
+            ed[eo++] = (bits & EB_OUTER) ? 2 : 0;
+            ed[eo++] = eIn[eb + 3];
+            const hasCol = (bits & EB_COL) !== 0;
+            ed[eo++] = hasCol ? eF[ef + 12] : 0;
+            ed[eo++] = hasCol ? eF[ef + 13] : 0;
+            ed[eo++] = hasCol ? eF[ef + 14] : 0;
+            ed[eo++] = 0;
+            ed[eo++] = eIn[eb + E_RES];
+        }
+        partEdges = eo / ED_FLOATS;
+        edUp = ed.subarray(0, eo);
+        window.__edgeStats = { edges: partEdges, boundary: nBoundary, crease: nCrease, faces: nFaces,
+            interiorDropped: 0, nonManifoldDropped: nNonManifold, ghostOnly: nGhostOnly,
+            tableEdges: edgeTotal, groups: gN, caps: 0, ribs: nRibs };
+    } else {
+        window.__edgeStats = { edges: 0, faces: nFaces, skipped: true };
+    }
+    mark('edges');
+    mark('buffers');
+    mark('end');
+    const partBytes = data.byteLength + (edUp ? edUp.byteLength : 0);
+    return { count: nFaces, rad, scale, centroids: cen, fill: data, edges: edUp, edgeSrc: null,
+        edgeCount: partEdges, hasContacts: false, bytes: partBytes, _ribHash: doHash ? (kh >>> 0) : 0 };
+}
+
+function _mergeMeshParts(a, b) {
+    if (!a || !a.count) return b;
+    if (!b || !b.count) return a;
+    const count = a.count + b.count;
+    const fill = new Float32Array(a.fill.length + b.fill.length);
+    fill.set(a.fill, 0);
+    fill.set(b.fill, a.fill.length);
+    const centroids = new Float32Array(a.centroids.length + b.centroids.length);
+    centroids.set(a.centroids, 0);
+    centroids.set(b.centroids, a.centroids.length);
+    const edgeCount = a.edgeCount + b.edgeCount;
+    let edges = null;
+    if (edgeCount > 0) {
+        edges = new Float32Array(edgeCount * ED_FLOATS);
+        let eoff = 0;
+        if (a.edges && a.edges.length) { edges.set(a.edges, 0); eoff = a.edges.length; }
+        if (b.edges && b.edges.length) edges.set(b.edges, eoff);
+    }
+    return {
+        count,
+        rad: Math.max(a.rad, b.rad),
+        scale: a.scale,
+        centroids,
+        fill,
+        edges,
+        edgeSrc: null,
+        edgeCount,
+        hasContacts: !!(a.hasContacts || b.hasContacts),
+        bytes: fill.byteLength + (edges ? edges.byteLength : 0),
+        _ribHash: 0,
+    };
 }
 
 function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKeepHdr) {
@@ -5256,7 +6122,9 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKe
         let hasStepQuad = false;
         let nCaps = 0; let nRibs = 0;
         let nWeldCand = 0;
-        const weldCands = (!scProbeOn && wantOutline) ? new Int32Array(Math.min(nFaces, 65536)) : null;
+        const weldCands = (!scProbeOn && wantOutline)
+            ? (_bmWeldCands.length >= nFaces ? _bmWeldCands : (_bmWeldCands = new Int32Array(nFaces)))
+            : null;
         let weldList = weldCands;
         for (let fi = 0; fi < faces.length; fi++) {
             const f = faces[fi];
@@ -5265,14 +6133,7 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKe
             }
             if (f.gA && f.gB) hasStepQuad = true;
             if (f.cap || f.stick || f.plate || f.surf === undefined) {
-                if (weldList) {
-                    if (nWeldCand >= weldList.length) {
-                        const wl2 = new Int32Array(nFaces);
-                        wl2.set(weldList);
-                        weldList = wl2;
-                    }
-                    weldList[nWeldCand] = fi;
-                }
+                if (weldList) weldList[nWeldCand] = fi;
                 nWeldCand += 1;
             }
         }
@@ -6453,7 +7314,7 @@ function faceGroup(f) {
     return 0;
 }
 
-function makeResident(faces, scale, prm, lines) {
+function makeResident(faces, scale, prm, lines, ribCap) {
     const P0 = prm || defaultParams();
     // THREE GROUPS, AND EACH ONE CHANGES FOR ITS OWN REASONS.
     //
@@ -6579,13 +7440,17 @@ function makeResident(faces, scale, prm, lines) {
             window.__ribbonRowsBuilt = (window.__ribbonRowsBuilt || 0)
                 + (rowsUnused ? 0 : 1);
         }
-        const canKeep = rowsUnused || (face.length * 192 <= MESH_KEEP_MAX_BYTES);
+        const hasRibCap = (g === 0 && ribCap && ribCap.pieceCount > 0 && !rowsUnused);
+        const totalFaceN = hasRibCap ? (ribCap.faceCount + face.length) : face.length;
+        const canKeep = rowsUnused || (totalFaceN * 192 <= MESH_KEEP_MAX_BYTES && !(hasRibCap && face.length > 0));
         const lKey = (g === 1) ? linesKeyOf(ln) : 0;
         const extraKey = lKey ^ (rowsUnused ? 0x5bf03635 : 0);
-        const hdrHash = canKeep ? _ribbonHdrHash(face.length, P0) : 0;
-        const mayHitSlot = !!(slot && canKeep && slot.nF === face.length && slot.scale === scale
+        const hdrHash = canKeep ? _ribbonHdrHash(totalFaceN, P0) : 0;
+        const mayHitSlot = !!(slot && canKeep && slot.nF === totalFaceN && slot.scale === scale
             && slot.hdrHash === hdrHash && slot.extraKey === extraKey);
-        const hash = mayHitSlot ? ((ribbonHashOf(face, scale, P0) ^ extraKey) >>> 0) : 0;
+        const hash = mayHitSlot
+            ? (((hasRibCap ? _ribHashFromCollector(ribCap, scale, hdrHash) : ribbonHashOf(face, scale, P0)) ^ extraKey) >>> 0)
+            : 0;
         let part = (mayHitSlot && slot.hash === hash) ? slot.part : null;
         const cameFromCache = !!part;
         if (g === 0) {
@@ -6597,18 +7462,25 @@ function makeResident(faces, scale, prm, lines) {
         }
         if (g === 1) RB.otherReused = cameFromCache;
         if (!part) {
-            part = buildMeshPart(face, scale, P0, ln, rowsUnused, 0, canKeep ? hdrHash : undefined);
+            if (hasRibCap) {
+                const ribPart0 = buildRibbonMeshFromCollector(ribCap, scale, P0, (canKeep && face.length === 0) ? hdrHash : undefined);
+                part = face.length > 0
+                    ? _mergeMeshParts(ribPart0, buildMeshPart(face, scale, P0, ln, false, 0, undefined))
+                    : ribPart0;
+            } else {
+                part = buildMeshPart(face, scale, P0, ln, rowsUnused, 0, canKeep ? hdrHash : undefined);
+            }
             if (g === 0) {
                 window.__mrRibbon = Object.assign({}, window.__mrPhase);
                 window.__edgeStatsRibbon = Object.assign({}, window.__edgeStats);
             }
             const finalHash = canKeep ? ((part._ribHash ^ extraKey) >>> 0) : 0;
             const keep = (canKeep && part.bytes <= MESH_KEEP_MAX_BYTES)
-                ? { hash: finalHash, part, nF: face.length, scale, hdrHash, extraKey }
+                ? { hash: finalHash, part, nF: totalFaceN, scale, hdrHash, extraKey }
                 : null;
             if (g === 0) ribbonPart = keep; else otherPart = keep;
         } else {
-            patchPalette(part, face, RB);
+            if (face.length > 0) patchPalette(part, face, RB);
         }
         parts.push(part);
     }
@@ -9973,6 +10845,13 @@ function captureFrom(renderer, w, h, colors) {
     // draw divides that zoom out again so turning and zooming stay redraws.
     // ...and never with the grain: it is composited over the finished frame,
     // and there is no finished frame here.
+    const useRibCap = !stationDraw && !window.__gpuDiag && !window.__stationFaceProbes && renderer._keepFoldCuts !== true;
+    if (useRibCap) {
+        _gpuRibCap.reset();
+        renderer._gpuRibCollector = _gpuRibCap;
+    } else {
+        renderer._gpuRibCollector = null;
+    }
     renderer.cartoonPencil = 0;
     setCapturing(true);
     try {
@@ -9988,9 +10867,10 @@ function captureFrom(renderer, w, h, colors) {
         // ...and no capZoom: the zoom is inside the half-span the view span
         // multiplier is built from, so recording it here and dividing it out
         // at draw time would apply it twice.
-        return { prims: renderer._primProbe || [], scale: renderer._viewScale,
+        return { prims: renderer._primProbe || [], ribCap: useRibCap ? _gpuRibCap : null, scale: renderer._viewScale,
             pos: renderer._posProbe, trace: renderer._traceProbe };
     } finally {
+        renderer._gpuRibCollector = null;
         if (typeof window !== 'undefined') {
             window.__captureMs = (window.__captureMs || 0) + (performance.now() - capT0);
         }
@@ -11406,7 +12286,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
             // for one answer. See heldCapture.
             const reuse = heldCapture;
             heldCapture = null;
-            const { prims, scale, pos, trace } = reuse || captureFrom(renderer,
+            const { prims, ribCap, scale, pos, trace } = reuse || captureFrom(renderer,
                 displayWidth, displayHeight, colors);
             if (typeof window !== 'undefined' && reuse) {
                 window.__capturesReused = (window.__capturesReused || 0) + 1;
@@ -11419,9 +12299,9 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
             if (trace && renderer._storeRibbonTrace) {
                 renderer._storeRibbonTrace(trace);
             }
-            hm('afterCapture', prims.length);
+            hm('afterCapture', prims.length + (ribCap ? ribCap.pieceCount : 0));
             RB.capture = +(performance.now() - RB.t0).toFixed(1);
-            if (!prims.length) return false;
+            if (!prims.length && !(ribCap && ribCap.pieceCount)) return false;
             // 🔴 THE STATION TABLE'S MESH, FROM THESE PRIMS, BEFORE facesOf
             // EATS THEM. facesOf(consume) nulls each prim as it reads it and
             // the array is emptied straight after, so this is the last moment
@@ -11459,7 +12339,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
             prims.length = 0;
             hm('primsDropped');
             RB.facesOf = +(performance.now() - RB.t0).toFixed(1);
-            makeResident(faces, scale, prm, lines);
+            makeResident(faces, scale, prm, lines, ribCap);
             hm('afterMesh');
             // ...and the stage-1 measurement, when a probe asks. Here as well
             // as after a station update, because a structure that never moves

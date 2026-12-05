@@ -6981,12 +6981,12 @@ const emitSlabInk = (Lp, Lm, Rp, Rm, oN, oB, oK, col, selFlag, gs0In,
     // loop; the context is built once rather than per run.
     const runCtx = {
         arrowsOn, at, baseFramesRot, bbSeg, colors,
-        cullSeg, emitSlabInk, fl, frameProbe, hasColorOverrides,
-        inkKept, loopCont, loopSquare, n, naFrames,
+        cullSeg, emitSlabInk, fl, frameProbe, gpuRibCap: (!inkKept && renderer._gpuRibCollector) ? renderer._gpuRibCollector : null,
+        hasColorOverrides, inkKept, loopCont, loopSquare, n, naFrames,
         naHalfT, naPos, naWidthA, pairOf, persp,
         positionTypes, prims, project, protHalfT, protHalfW,
         protSide, q0, registerJoint, renderer, rich,
-        rotated, runClose, runs, sec, selInk,
+        rotated, runClose, runs, scale, sec, selInk,
         sheetSides, sideOf, ssColor, ssPal, vis,
         resolvedCols, resolvedHalves, preResolved,
         widthScale,
@@ -7337,15 +7337,29 @@ const emitSlabInk = (Lp, Lm, Rp, Rm, oN, oB, oK, col, selFlag, gs0In,
 // as, the rest of that run reads it back, and so does the code after the
 // loop. It lives on the context for that reason and is deliberately not
 // destructured, because a local copy would be written and thrown away.
+let _grStCap = 64;
+let _grStRot = new Float64Array(64 * 12);
+let _grStFr = new Float64Array(64 * 9);
+let _grStDots = new Float64Array(64 * 6);
+let _grStThin = new Uint8Array(64);
+function _grEnsure(need) {
+    if (need <= _grStCap) return;
+    while (_grStCap < need) _grStCap *= 2;
+    _grStRot = new Float64Array(_grStCap * 12);
+    _grStFr = new Float64Array(_grStCap * 9);
+    _grStDots = new Float64Array(_grStCap * 6);
+    _grStThin = new Uint8Array(_grStCap);
+}
+
 function drawRun(runIdx, ctx) {
     const {
         arrowsOn, at, baseFramesRot, bbSeg, colors,
-        cullSeg, emitSlabInk, fl, frameProbe, hasColorOverrides,
+        cullSeg, emitSlabInk, fl, frameProbe, gpuRibCap, hasColorOverrides,
         inkKept, loopCont, loopSquare, n, naFrames,
         naHalfT, naPos, naWidthA, pairOf, persp,
         positionTypes, prims, project, protHalfT, protHalfW,
         protSide, q0, registerJoint, renderer, rich,
-        rotated, runClose, runs, sec, selInk,
+        rotated, runClose, runs, scale, sec, selInk,
         sheetSides, sideOf, ssColor, ssPal, vis,
         resolvedCols, resolvedHalves, preResolved,
         widthScale, traceProbe,
@@ -8883,23 +8897,24 @@ function drawRun(runIdx, ctx) {
                             ? renderer.cartoonThickness / 2
                             : RIBBON_TH_A));
                 const ht = htFlat;
-                const Lp = [];
-                const Lm = [];
-                const Rp = [];
-                const Rm = [];
-                const oN = [];
-                const oB = [];
-                const oT = [];
-                const oK = [];
-                const oLb = [];
-                const oLn = [];
-                const oLt = [];
+                const Lp = gpuRibCap ? null : [];
+                const Lm = gpuRibCap ? null : [];
+                const Rp = gpuRibCap ? null : [];
+                const Rm = gpuRibCap ? null : [];
+                const oN = gpuRibCap ? null : [];
+                const oB = gpuRibCap ? null : [];
+                const oT = gpuRibCap ? null : [];
+                const oK = gpuRibCap ? null : [];
+                const oLb = gpuRibCap ? null : [];
+                const oLn = gpuRibCap ? null : [];
+                const oLt = gpuRibCap ? null : [];
                 const centres = traceProbe ? [] : null;
                 // model-space frame per station, only when asked for
-                const mUb = [];
-                const mWa = [];
-                const mT = [];
-                const mHalf = [];      // [halfW, halfT] a station
+                const mUb = (gpuRibCap || !frameProbe) ? null : [];
+                const mWa = (gpuRibCap || !frameProbe) ? null : [];
+                const mT = (gpuRibCap || !frameProbe) ? null : [];
+                const mHalf = (gpuRibCap || !frameProbe) ? null : [];
+                let stWriteIdx = 0;
                 let ok = true;
                 let zSum = 0;
                 const evalSlab = (u, afterSeam, atRim) => {
@@ -9034,20 +9049,20 @@ function drawRun(runIdx, ctx) {
                     const wx = nx * hwU;
                     const wy = ny * hwU;
                     const wz = nz * hwU;
-                    const c0 = project(q0[0] + wx + bx, q0[1] + wy + by, q0[2] + wz + bz);
-                    const c1 = project(q0[0] + wx - bx, q0[1] + wy - by, q0[2] + wz - bz);
-                    const c2 = project(q0[0] - wx + bx, q0[1] - wy + by, q0[2] - wz + bz);
-                    const c3 = project(q0[0] - wx - bx, q0[1] - wy - by, q0[2] - wz - bz);
-                    if (!c0 || !c1 || !c2 || !c3) return false;
-                    // Orientation of the frame vectors AGAINST THE EYE
-                    // RAY at this station, not against the world z axis:
-                    // under perspective the eye rays diverge, and a face
-                    // near the canvas edge can face the eye while its
-                    // normal's raw z-component is negative - orientation
-                    // by nz alone culled faces (and edges) that were
-                    // plainly visible whenever the ortho slider added
-                    // perspective. Under ortho the eye ray IS +z and
-                    // this reduces to the old values.
+                    const c0x = q0[0] + wx + bx, c0y = q0[1] + wy + by, c0z = q0[2] + wz + bz;
+                    const c1x = q0[0] + wx - bx, c1y = q0[1] + wy - by, c1z = q0[2] + wz - bz;
+                    const c2x = q0[0] - wx + bx, c2y = q0[1] - wy + by, c2z = q0[2] - wz + bz;
+                    const c3x = q0[0] - wx - bx, c3y = q0[1] - wy - by, c3z = q0[2] - wz - bz;
+                    let c0 = null, c1 = null, c2 = null, c3 = null;
+                    if (gpuRibCap) {
+                        if (persp && (fl - c0z <= 0.1 || fl - c1z <= 0.1 || fl - c2z <= 0.1 || fl - c3z <= 0.1)) return false;
+                    } else {
+                        c0 = project(c0x, c0y, c0z);
+                        c1 = project(c1x, c1y, c1z);
+                        c2 = project(c2x, c2y, c2z);
+                        c3 = project(c3x, c3y, c3z);
+                        if (!c0 || !c1 || !c2 || !c3) return false;
+                    }
                     let vx = 0;
                     let vy = 0;
                     let vz = 1;
@@ -9059,55 +9074,57 @@ function drawRun(runIdx, ctx) {
                         vx /= vm; vy /= vm; vz /= vm;
                     }
                     const tm = len3(tx, ty, tz) || 1;
+                    const sON = nx * vx + ny * vy + nz * vz;
+                    const sOB = ubx * vx + uby * vy + ubz * vz;
+                    const sOT = (tx * vx + ty * vy + tz * vz) / tm;
+                    const sOK = ubx * kvx + uby * kvy + ubz * kvz;
+                    const sOLb = ubx * LIGHT[0] + uby * LIGHT[1] + ubz * LIGHT[2];
+                    const sOLn = nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2];
+                    if (gpuRibCap) {
+                        const k = stWriteIdx++;
+                        const rb = k * 12;
+                        _grStRot[rb] = c0x; _grStRot[rb + 1] = c0y; _grStRot[rb + 2] = c0z;
+                        _grStRot[rb + 3] = c1x; _grStRot[rb + 4] = c1y; _grStRot[rb + 5] = c1z;
+                        _grStRot[rb + 6] = c2x; _grStRot[rb + 7] = c2y; _grStRot[rb + 8] = c2z;
+                        _grStRot[rb + 9] = c3x; _grStRot[rb + 10] = c3y; _grStRot[rb + 11] = c3z;
+                        const fb = k * 9;
+                        _grStFr[fb] = ubx; _grStFr[fb + 1] = uby; _grStFr[fb + 2] = ubz;
+                        _grStFr[fb + 3] = nx; _grStFr[fb + 4] = ny; _grStFr[fb + 5] = nz;
+                        _grStFr[fb + 6] = tx / tm; _grStFr[fb + 7] = ty / tm; _grStFr[fb + 8] = tz / tm;
+                        const db = k * 6;
+                        _grStDots[db] = sON; _grStDots[db + 1] = sOB; _grStDots[db + 2] = sOT;
+                        _grStDots[db + 3] = sOK; _grStDots[db + 4] = sOLb; _grStDots[db + 5] = sOLn;
+                        let dx, dy;
+                        if (persp) {
+                            const pe0 = fl / (fl - c0z), pe1 = fl / (fl - c1z);
+                            dx = (c0x * pe0 - c1x * pe1) * scale;
+                            dy = (c1y * pe1 - c0y * pe0) * scale;
+                        } else {
+                            dx = (c0x - c1x) * scale;
+                            dy = (c1y - c0y) * scale;
+                        }
+                        const dz = c0z - c1z;
+                        _grStThin[k] = (dx * dx + dy * dy + dz * dz <= 0.0004) ? 1 : 0;
+                        if (traceProbe) centres.push([q0[0], q0[1], q0[2]]);
+                        return true;
+                    }
                     Lp.push(c0);
                     Lm.push(c1);
                     Rp.push(c2);
                     Rm.push(c3);
-                    oN.push(nx * vx + ny * vy + nz * vz);
-                    oB.push(ubx * vx + uby * vy + ubz * vz);
-                    oT.push((tx * vx + ty * vy + tz * vz) / tm);
-                    // inner-ness of the +b face: how much it points
-                    // into the local concavity (weighted unit k)
-                    oK.push(ubx * kvx + uby * kvy + ubz * kvz);
-                    // lighting dots: face normal . L, width normal
-                    // . L, tangent . L (for cross-section caps)
-                    oLb.push(ubx * LIGHT[0] + uby * LIGHT[1] + ubz * LIGHT[2]);
-                    oLn.push(nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2]);
+                    oN.push(sON);
+                    oB.push(sOB);
+                    oT.push(sOT);
+                    oK.push(sOK);
+                    oLb.push(sOLb);
+                    oLn.push(sOLn);
                     oLt.push((tx * LIGHT[0] + ty * LIGHT[1] + tz * LIGHT[2]) / tm);
-                    // THE FRAME ITSELF, IN MODEL SPACE, for a consumer that
-                    // re-uses the geometry at other views. Everything above
-                    // is this frame already dotted with the eye or the
-                    // light - one view baked in - and a consumer handed only
-                    // those has to invert the projection and rebuild the
-                    // frame by cross products, which recovers its DIRECTION
-                    // but not its SIGN. Nothing in a projected drawing says
-                    // which side of a ribbon was the outside.
-                    // Off by default: it is three arrays per station that a
-                    // normal render never reads.
                     if (frameProbe) {
-                        // ub is the FACE normal, n the WIDTH normal (it is
-                        // what oN above is built from), t the tangent
                         mUb.push([ubx, uby, ubz]);
                         mWa.push([nx, ny, nz]);
                         mT.push([tx / tm, ty / tm, tz / tm]);
-                        // 🔴 ...AND THE TWO SCALARS, which make this a
-                        // STATION rather than just a frame. A consumer
-                        // placing the corners needs
-                        //     Lp = mid + n*halfW + ub*halfT
-                        // and had no way to ask for halfW and halfT: they
-                        // are computed here, used three lines up, and were
-                        // thrown away. tests/cartoon_station.js FITS them
-                        // out of the projected corners for want of them,
-                        // which is a regression test doing arithmetic that
-                        // the renderer already did.
                         mHalf.push([hwU, htU, 0]);
                     }
-                    // THE CENTRE, IN THE SPACE THE CURVE WAS EVALUATED IN.
-                    // Not derivable from the corners above: those are
-                    // PROJECTED - paintgl unprojects them to build its mesh -
-                    // and averaging four projected corners gives a screen
-                    // point, which is a different thing from the centre line
-                    // in space.
                     if (traceProbe) centres.push([q0[0], q0[1], q0[2]]);
                     zSum += (c0[2] + c1[2] + c2[2] + c3[2]) * 0.25;
                     return true;
@@ -9235,6 +9252,7 @@ function drawRun(runIdx, ctx) {
                     for (let k = 0; k <= nsub; k++) us.push(k / nsub);
                 }
                 nsub = us.length - 1;   // everything below indexes stations
+                if (gpuRibCap) _grEnsure(nsub + 1);
                 for (let k = 0; k <= nsub; k++) {
                     if (!evalSlab(us[k], arrowHead && k > seamIdx,
                         rimIdx >= 0 && k === rimIdx)) {
@@ -9245,16 +9263,7 @@ function drawRun(runIdx, ctx) {
                 // the consumer walks a run: residue i to i+1 is traceProbe[i]
                 if (traceProbe && centres.length) traceProbe[i] = centres;
                 if (!ok) continue;
-                // Two primitives per interval. One per interval lets a
-                // prim's own fill fold over its boundary at a winding apex
-                // and erase its understroke; per-sub-quad pieces make
-                // neighbouring fills nibble each other's understrokes into
-                // fur. Halves are coarse enough for clean stroke
-                // continuity and fine enough that self-overlap within one
-                // piece (half a residue, ~50 degrees of twist) is rare.
-                // Shade uses the INTERVAL mean depth so the face keeps one
-                // colour.
-                const zShade = zSum / (nsub + 1);
+                const zShade = gpuRibCap ? 0 : (zSum / (nsub + 1));
                 // In continuous mode the chain is one uninterrupted
                 // strip, so the only cross-section rims are the run's own
                 // termini - capping at element boundaries would draw a
@@ -9438,6 +9447,50 @@ function drawRun(runIdx, ctx) {
                     }
                 }
                 cutSet.sort((a, b) => a - b);
+                if (gpuRibCap) {
+                    const stBase = gpuRibCap.pushStations(
+                        _grStRot, _grStFr, _grStDots, _grStThin, stWriteIdx
+                    );
+                    const ssCode = ssCls === 'H' ? 1 : (ssCls === 'E' ? 2 : 0);
+                    const sqBit = squareLoop ? 32 : 0;
+                    const seamAbs = seamIdx > 0 ? seamIdx : -1;
+                    for (let ci = 0; ci + 1 < cutSet.length; ci++) {
+                        const a0 = cutSet[ci];
+                        const e0 = cutSet[ci + 1];
+                        if (e0 <= a0) continue;
+                        const far = a0 >= midCut;
+                        const pieceCol = far ? colFar : col;
+                        const halfSlot = far ? 2 : 1;
+                        const pieceOv = far ? ovN : ovI;
+                        const nsPiece = e0 - a0 + 1;
+                        let nSum = 0, bSum = 0, tSum = 0, kSum = 0, lbSum = 0, lnSum = 0;
+                        for (let sk = a0; sk <= e0; sk++) {
+                            const db = sk * 6;
+                            nSum += _grStDots[db];
+                            bSum += _grStDots[db + 1];
+                            tSum += _grStDots[db + 2];
+                            kSum += _grStDots[db + 3];
+                            lbSum += _grStDots[db + 4];
+                            lnSum += _grStDots[db + 5];
+                        }
+                        const invN = 1 / nsPiece;
+                        const capStartB = (a0 === 0 && capStartV) ? 1 : 0;
+                        const capEndB = (e0 === nsub && capEndV) ? 2 : 0;
+                        const s0B = (seamIdx > 0 && a0 === seamIdx) ? 4 : 0;
+                        const s1B = (seamIdx > 0 && e0 === seamIdx) ? 8 : 0;
+                        const coB = pieceOv ? 16 : 0;
+                        const flags = capStartB | capEndB | s0B | s1B | coB | sqBit | (ssCode << 6);
+                        gpuRibCap.pushPiece(
+                            stBase + a0, nsPiece,
+                            Math.round(i + a0 / nsub),
+                            segIdx * 3 + halfSlot, segIdx * 3,
+                            seamAbs, a0, flags,
+                            pieceCol.r, pieceCol.g, pieceCol.b,
+                            kSum * invN, bSum * invN, lbSum * invN,
+                            tSum * invN, nSum * invN, lnSum * invN
+                        );
+                    }
+                } else {
                 const cutsQ = [];
                 for (let ci = 0; ci + 1 < cutSet.length; ci++) {
                     if (cutSet[ci + 1] > cutSet[ci]) {
@@ -9450,98 +9503,19 @@ function drawRun(runIdx, ctx) {
                     for (let k = a0; k <= e0; k++) {
                         zSeg += (Lp[k][2] + Lm[k][2] + Rp[k][2] + Rm[k][2]) / 4;
                     }
-                    // Sort by CENTROID depth. Measured against the true
-                    // pairwise overlap order on 1TIM (4 rotations, faces
-                    // from different pieces), mis-ordered pairs:
-                    //     zMean              0.71% / 0.69%  (detail 2 / 4)
-                    //     zMax               0.85% / 0.78%
-                    //     zMax + facingBias  1.13% / 0.92%   <- previous
-                    //     zMean + facingBias 1.22% / 1.27%
-                    // The facing tiebreaker (0.35 A * mean oB) was tuned
-                    // around the max-z key and makes a centroid key WORSE
-                    // than either alone, so it goes with it. What it used
-                    // to buy: at a winding apex the near and folded-back
-                    // surfaces converge in depth, and it forced the
-                    // front-facing piece to occlude. Watch for lighter
-                    // far-side planes popping over near outlines as the
-                    // view turns - that is this bias being missed.
                     const zSort = zSeg / (e0 - a0 + 1);
-                    // which residue this piece belongs to: the one its own
-                    // midpoint is nearer to
-                    // the boundary IS the forced cut, so a piece is far
-                    // when it starts at or after it - comparing midpoints
-                    // instead lets the piece straddling the cut fall on the
-                    // wrong side of it
-                    // ...AND EVERY PIECE TAKES THE COLOUR OF THE RESIDUE IT
-                    // BELONGS TO, not only where the two ends differ. This
-                    // used to be gated on `twoTone`, so in every colour MODE
-                    // (pLDDT, hydrophobicity, chain, rainbow, entropy) the
-                    // whole interval took its FIRST residue's colour and the
-                    // drawing sat half a residue downstream of the data.
                     const far = a0 >= midCut;
                     const pieceCol = far ? colFar : col;
-                    // WHICH PALETTE TEXEL THIS PIECE READS: 0 the segment's own
-                    // colour, 1 and 2 the two sides of a colour cut. Without it
-                    // both halves of a cut interval read slot 0 and the far one
-                    // draws the near one's colour, which is why a rib face
-                    // could not be a lookup at all while ss mode was on.
-                    // 🔴 ALWAYS 1 OR 2, NEVER 0, AND THAT IS WHAT KEEPS A
-                    // COLOUR CHANGE A TEXTURE UPLOAD. The slot is baked into
-                    // the instance row, so a slot that depends on whether two
-                    // residues happen to differ changes when the colour MODE
-                    // does - and the mesh has to be rebuilt to say so. Slots 1
-                    // and 2 fall back to the segment's own colour when the
-                    // palette carries no halves (setPalette), so naming them
-                    // unconditionally is right in every case.
                     const halfSlot = far ? 2 : 1;
                     const pieceOv = far ? ovN : ovI;
                     const prim = {
                         kind: 'rib',
-                        // WHICH OUTLINE RULE THIS PIECE TAKES, stated on the
-                        // prim so a consumer does not have to re-derive it.
-                        // emitSlabInk is called with `squareLoop || !rich`
-                        // just below, and a renderer that rebuilds the
-                        // outline from these prims has to make the same
-                        // choice or its interiors disagree with this one's.
                         squareLoop,
-                        // SS class of this interval, so paintSide can give
-                        // strand EDGES their own colour (see below) and
-                        // paintFace can find the two-tone underside. Same
-                        // value the colour above used, so a transition
-                        // interval cannot be drawn helix-coloured but
-                        // two-toned as coil.
                         ss: ssCls,
-                        // colour was set by hand, not derived from a mode -
-                        // see the inner-face tint in paintFace
                         co: !!pieceOv,
                         arrow: arrowHead,
-                        // WHICH END OF THIS PIECE IS THE ARROW'S BARB STEP.
-                        // The interval is cut at seamIdx because the step is
-                        // a real discontinuity, so the arrow arrives as two
-                        // pieces and the seam is an END on both of them. A
-                        // consumer that outlines piece boundaries needs to
-                        // know which boundary this is: inking across the
-                        // seam draws a line over the full barb width, which
-                        // is the inner arrow line nobody wants, while every
-                        // other boundary on the arrow is real outline.
                         seam0: seamIdx > 0 && a0 === seamIdx,
                         seam1: seamIdx > 0 && e0 === seamIdx,
-                        // ...AND THE SEAM AS AN ABSOLUTE STATION, which is
-                        // the only form that survives how this interval gets
-                        // cut. seam0/seam1 say "this piece BEGINS/ENDS at the
-                        // seam", and that is not the same question. For an
-                        // arrow nsub is 2*halfN+1, so the midpoint cut and
-                        // the quarter cut q2c both land beside seamIdx - and
-                        // when one of them is seamIdx+1 the step becomes its
-                        // own two-station piece. The pieces either side then
-                        // begin and end at those cuts rather than at the
-                        // seam, carry no flag, and draw their cross-sections:
-                        // one line at barb width, one at shaft width, which
-                        // is the double line at the base of the arrowhead.
-                        //
-                        // The station index does not care how the interval
-                        // was divided, so a consumer can ask "is this station
-                        // the seam" wherever it lands.
                         seamA: seamIdx > 0 ? seamIdx : -1,
                         st0: a0,
                         Lp: Lp.slice(a0, e0 + 1),
@@ -9555,8 +9529,6 @@ function drawRun(runIdx, ctx) {
                         oLb: oLb.slice(a0, e0 + 1),
                         oLn: oLn.slice(a0, e0 + 1),
                         oLt: oLt.slice(a0, e0 + 1),
-                        // the model-space frame, when renderer._frameProbe
-                        // asked for it - see evalSlab
                         ub: frameProbe ? mUb.slice(a0, e0 + 1) : undefined,
                         half: frameProbe ? mHalf.slice(a0, e0 + 1) : undefined,
                         wa: frameProbe ? mWa.slice(a0, e0 + 1) : undefined,
@@ -9564,27 +9536,8 @@ function drawRun(runIdx, ctx) {
                         z: zSort,
                         zShade,
                         c: pieceCol,
-                        // WHICH SLOT OF `colors` THIS PIECE TOOK, so a
-                        // consumer holding the geometry can repaint it from
-                        // a new palette without asking for it again. Only
-                        // meaningful when the colour came from the palette:
-                        // an override or an ss-mode colour did not, and says
-                        // so, because a lookup would then be wrong.
                         ci: frameProbe ? segIdx : undefined,
-                        // ALWAYS a lookup now. It used to be false in ss mode
-                        // and under overrides because the colour drawn was not
-                        // colors[segIdx] - it is still not, but the palette
-                        // above carries the resolved value, so the lookup is
-                        // right again and a colour change stays an upload.
                         ciPalette: frameProbe ? true : undefined,
-                        // 🔴 NOT `half`. That name is taken: the frame probe
-                        // puts [halfWidth, halfThickness] per station on
-                        // `p.half`, and stationMeshOf reads hf[0]/hf[1] off it
-                        // to place the corners. Writing a palette index there
-                        // made every rib prim look frameless, the station table
-                        // covered 0 of 6927 rows, and the whole fast path went
-                        // away - which tests/station_sidechains.py caught and
-                        // nothing about the colours would have.
                         ciHalf: frameProbe ? halfSlot : undefined,
                         capStart: a0 === 0 && capStartV,
                         capEnd: e0 === nsub && capEndV,
@@ -9594,6 +9547,7 @@ function drawRun(runIdx, ctx) {
                     if (a0 === 0) registerJoint(`R${i}`, prim);
                     if (e0 === nsub) registerJoint(`R${iN}`, prim);
                     prims.push(prim);
+                }
                 }
                 // INK as SEPARATE prims sorted at their OWN depth
                 // (nearer fills cover occluded runs; the up-bias lets
