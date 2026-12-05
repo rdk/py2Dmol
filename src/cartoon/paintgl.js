@@ -5755,21 +5755,37 @@ let otherPart = null;            // ...and the ligands, plates and contacts
  */
 function ribbonHashOf(faces, scale, prm) {
     let h = 2166136261 >>> 0;
-    const mix = (v) => {
-        const q = Math.round(v * 1000) | 0;
-        h ^= q & 255; h = Math.imul(h, 16777619) >>> 0;
-        h ^= (q >>> 8) & 255; h = Math.imul(h, 16777619) >>> 0;
-        h ^= (q >>> 16) & 255; h = Math.imul(h, 16777619) >>> 0;
-    };
-    mix(faces.length);
+    let q = Math.round(faces.length * 1000) | 0;
+    h ^= q & 255; h = Math.imul(h, 16777619) >>> 0;
+    h ^= (q >>> 8) & 255; h = Math.imul(h, 16777619) >>> 0;
+    h ^= (q >>> 16) & 255; h = Math.imul(h, 16777619) >>> 0;
     // Only parameters that actually affect mesh geometry in buildMeshPart.
     // Draw uniforms like inkWidth, shadeAmt, hiGain, etc. must not invalidate the ribbon mesh cache!
     if (prm) {
-        if (typeof prm.ortho === 'number') mix(prm.ortho);
-        mix(prm.rich ? 1 : 0);
-        mix(prm.ink ? 1 : 0);
-        if (typeof prm.creaseDeg === 'number') mix(prm.creaseDeg);
-        if (prm.frame === 'welded') mix(1); else mix(2);
+        if (typeof prm.ortho === 'number') {
+            q = Math.round(prm.ortho * 1000) | 0;
+            h ^= q & 255; h = Math.imul(h, 16777619) >>> 0;
+            h ^= (q >>> 8) & 255; h = Math.imul(h, 16777619) >>> 0;
+            h ^= (q >>> 16) & 255; h = Math.imul(h, 16777619) >>> 0;
+        }
+        q = prm.rich ? 1000 : 0;
+        h ^= q & 255; h = Math.imul(h, 16777619) >>> 0;
+        h ^= (q >>> 8) & 255; h = Math.imul(h, 16777619) >>> 0;
+        h ^= (q >>> 16) & 255; h = Math.imul(h, 16777619) >>> 0;
+        q = prm.ink ? 1000 : 0;
+        h ^= q & 255; h = Math.imul(h, 16777619) >>> 0;
+        h ^= (q >>> 8) & 255; h = Math.imul(h, 16777619) >>> 0;
+        h ^= (q >>> 16) & 255; h = Math.imul(h, 16777619) >>> 0;
+        if (typeof prm.creaseDeg === 'number') {
+            q = Math.round(prm.creaseDeg * 1000) | 0;
+            h ^= q & 255; h = Math.imul(h, 16777619) >>> 0;
+            h ^= (q >>> 8) & 255; h = Math.imul(h, 16777619) >>> 0;
+            h ^= (q >>> 16) & 255; h = Math.imul(h, 16777619) >>> 0;
+        }
+        q = prm.frame === 'welded' ? 1000 : 2000;
+        h ^= q & 255; h = Math.imul(h, 16777619) >>> 0;
+        h ^= (q >>> 8) & 255; h = Math.imul(h, 16777619) >>> 0;
+        h ^= (q >>> 16) & 255; h = Math.imul(h, 16777619) >>> 0;
     }
     const VR = currentRot();
     const inv = matT(VR);
@@ -10687,20 +10703,77 @@ function wgpuEmitFastSpin(WGPU, renderer, we, rot) {
     return true;
 }
 
+function wgpuTubeFastMatch(we, renderer, w, h, dw, dh) {
+    if (!renderer._pureSpinTick || !we || !we.tubeFastOk || we.kind !== 'tube' || !we.tubeFrameBuf) return false;
+    const m = we.tubeMeta;
+    const vs = renderer.viewerState;
+    const vc = vs && vs.center;
+    if (!m || m.w !== w || m.h !== h || m.dw !== dw || m.dh !== dh
+        || m.coords !== renderer.coords
+        || m.cLen !== (renderer.coords ? renderer.coords.length : 0)
+        || m.visPos !== renderer.visiblePositions
+        || m.objName !== renderer.currentObjectName
+        || m.style !== renderer.style || m.stP !== renderer.stylePreset
+        || m.zoom !== (vs && vs.zoom) || m.ext !== (vs && vs.extent)
+        || m.ortho !== (vs && vs.ortho) || m.fl !== (vs && vs.focalLength)
+        || m.vcOn !== !!vc || (vc && (m.vcX !== vc.x || m.vcY !== vc.y || m.vcZ !== vc.z))
+        || m.bg !== renderer.backgroundColor || m.trans !== renderer.isTransparent
+        || m.shad !== renderer.shadowEnabled || m.shadStr !== renderer.shadowStrength
+        || m.shadInt !== renderer.shadowIntensity || m.outM !== renderer.outlineMode
+        || m.outW !== renderer.relativeOutlineWidth || m.lw !== renderer.lineWidth
+        || m.tLit !== renderer.cartoonTubeLit || m.tDc !== renderer.cartoonTubeDepthCue
+        || m.tSk !== renderer.cartoonSkirtZ || m.tCp !== renderer.cartoonCapZ
+        || m.visV !== (renderer._opacityVersion || 0)
+        || m.hlV !== (renderer._highlightStateVersion || 0)
+        || m.cNear !== renderer.clipNear || m.cFar !== renderer.clipFar
+        || renderer.isDragging) {
+        return false;
+    }
+    return true;
+}
+
+function wgpuEmitFastTubeSpin(WGPU, renderer, we, rot) {
+    const tf = we.tubeFrameBuf;
+    const sh = tf.shift;
+    const dz = rot[2][0] * sh[0] + rot[2][1] * sh[1] + rot[2][2] * sh[2];
+    const rg = we.tubeRange || [-10, 10];
+    tf.isSpin = true;
+    tf.rot = rot;
+    tf.zMin = rg[0] + dz;
+    tf.zMax = rg[1] + dz;
+    tf.shadeMin = tf.zMin;
+    tf.shadeMax = tf.zMax;
+    renderer._viewScale = we.tubeMeta.viewScale;
+    WGPU.queueDraw(renderer, tf);
+    return true;
+}
+
 function wgpuFastTick(renderer) {
     const WGPU = window.py2dmolCartoonWGPU;
     if (!WGPU || !WGPU.isActiveFor(renderer) || !renderer.canvas) return false;
     const we = WGPU.getEntry(renderer);
-    const f = we && we.fastMeta;
-    if (!f || !we.fastOk || we.kind !== 'fill' || !we.frameBuf) return false;
+    if (!we) return false;
     const w = renderer.canvas.width, h = renderer.canvas.height;
     if (!(w > 0 && h > 0)) return false;
-    const colors = f.colors;
-    const dw = renderer._wgpuDW || f.dw;
-    const dh = renderer._wgpuDH || f.dh;
-    if (!wgpuSpinFastMatch(we, renderer, w, h, dw, dh, colors)) return false;
-    const rot = (renderer.viewerState && renderer.viewerState.rotation) || [[1,0,0],[0,1,0],[0,0,1]];
-    return wgpuEmitFastSpin(WGPU, renderer, we, rot);
+    if (we.kind === 'fill' && we.fastOk && we.frameBuf) {
+        const f = we.fastMeta;
+        if (!f) return false;
+        const dw = renderer._wgpuDW || f.dw;
+        const dh = renderer._wgpuDH || f.dh;
+        if (!wgpuSpinFastMatch(we, renderer, w, h, dw, dh, f.colors)) return false;
+        const rot = (renderer.viewerState && renderer.viewerState.rotation) || [[1,0,0],[0,1,0],[0,0,1]];
+        return wgpuEmitFastSpin(WGPU, renderer, we, rot);
+    }
+    if (we.kind === 'tube' && we.tubeFastOk && we.tubeFrameBuf) {
+        const m = we.tubeMeta;
+        if (!m) return false;
+        const dw = renderer._wgpuDW || m.dw;
+        const dh = renderer._wgpuDH || m.dh;
+        if (!wgpuTubeFastMatch(we, renderer, w, h, dw, dh)) return false;
+        const rot = (renderer.viewerState && renderer.viewerState.rotation) || [[1,0,0],[0,1,0],[0,0,1]];
+        return wgpuEmitFastTubeSpin(WGPU, renderer, we, rot);
+    }
+    return false;
 }
 
 function renderAppWgpu(WGPU, renderer, ctx, displayWidth, displayHeight, colors) {
@@ -12843,6 +12916,25 @@ function renderTubeAppWgpu(WGPU, renderer, ctx, displayWidth, displayHeight, S) 
     tf.aoSelfBias = Math.max(0.6, (renderer.lineWidth || 3) * 0.5 * 1.1);
     tf.stateOn = fh.stateOn;
     tf.hoverTint = fh.hoverTint; tf.selectTint = fh.selectTint; tf.dimTint = fh.dimTint;
+    const vs = renderer.viewerState;
+    const vc = vs && vs.center;
+    we.tubeMeta = {
+        w, h, dw: displayWidth, dh: displayHeight,
+        coords: renderer.coords, cLen: renderer.coords ? renderer.coords.length : 0,
+        visPos: renderer.visiblePositions, objName: renderer.currentObjectName,
+        viewScale: scaleCss, style: renderer.style, stP: renderer.stylePreset,
+        zoom: vs && vs.zoom, ext: vs && vs.extent, ortho: vs && vs.ortho, fl: vs && vs.focalLength,
+        vcOn: !!vc, vcX: vc ? vc.x : 0, vcY: vc ? vc.y : 0, vcZ: vc ? vc.z : 0,
+        bg: renderer.backgroundColor, trans: renderer.isTransparent,
+        shad: renderer.shadowEnabled, shadStr: renderer.shadowStrength, shadInt: renderer.shadowIntensity,
+        outM: renderer.outlineMode, outW: renderer.relativeOutlineWidth, lw: renderer.lineWidth,
+        tLit: renderer.cartoonTubeLit, tDc: renderer.cartoonTubeDepthCue,
+        tSk: renderer.cartoonSkirtZ, tCp: renderer.cartoonCapZ,
+        visV: renderer._opacityVersion || 0, hlV: renderer._highlightStateVersion || 0,
+        cNear: renderer.clipNear, cFar: renderer.clipFar,
+    };
+    we.tubeFastOk = (we.kind === 'tube');
+    if (we.tubeFastOk) renderer._wgpuFastTick = wgpuFastTick;
     WGPU.queueDraw(renderer, tf);
     return true;
 }

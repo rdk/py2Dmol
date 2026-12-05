@@ -14023,10 +14023,23 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             // read to know which renderer they just measured.
             this.gpuDrewLastFrame = deferRot ? tubeGPUTook : false;
             if (deferRot && !tubeGPUTook) {
+                this._wgpuSpinSafe = false;
                 ensure2DClear();
                 // declined - the 2D pass below reads what was skipped above
                 this._ensureRotated();
             } else if (deferRot) {
+                const noOvMarksT = !(this._selectionPreview
+                    || (this.selectionInk ? this.selectionInk()?.size : this.residueSelection?.size)
+                    || this.highlightedAtoms?.size
+                    || (this.highlightedAtom !== null && this.highlightedAtom !== undefined)
+                    || (this.hoverInfo && this.hoverInfo.text));
+                this._wgpuDW = displayWidth;
+                this._wgpuDH = displayHeight;
+                this._wgpuSpinSafe = !!(tubeGPUTook && overlays && ctx === this.ctx
+                    && !this._exportPxScale && !this.drawMode && !this.isPlaying
+                    && groups.size <= 1 && noOvMarksT
+                    && !(this.drawnOpacity && this.drawnOpacity()?.size)
+                    && this._wgpuFastTick);
                 this._invalidateSelectionPreview();
                 if (overlays) this._paintOverlays(ctx, this._exportPxScale || 1, true);
                 return;
