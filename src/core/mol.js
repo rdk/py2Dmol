@@ -8911,10 +8911,18 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                     // positions once, note the chain of each polymer one, and any
                     // chain not noted is ligand-only. Same answer, O(n + chains).
                     const polymerChains = new Set();
+                    const pTypesP = this.positionTypes;
+                    const chsP = this.chains;
+                    const cKeysP = this._chainColorKeys;
+                    let prevPChain = null;
                     for (let i = 0; i < n; i++) {
-                        const type = this.positionTypes[i];
+                        const type = pTypesP[i];
                         if (type === 'P' || type === 'D' || type === 'R') {
-                            polymerChains.add(this.chainKeyAt(i));
+                            const cid = cKeysP ? cKeysP[i] : (chsP[i] || 'A');
+                            if (cid !== prevPChain) {
+                                prevPChain = cid;
+                                polymerChains.add(cid);
+                            }
                         }
                     }
                     for (const chainId of sortedUniqueChains) {

@@ -1320,7 +1320,15 @@
             for (const name of names) {
                 const fr = all[name] && all[name].frames && all[name].frames[0];
                 const chs = (fr && fr.chains) || [];
-                for (const c of [...new Set(chs)].sort()) {
+                const seen = new Set();
+                let prev = undefined;
+                for (let ci = 0; ci < chs.length; ci++) {
+                    const c = chs[ci];
+                    if (c !== prev) { prev = c; seen.add(c); }
+                }
+                const uniq = Array.from(seen).sort();
+                for (let ui = 0; ui < uniq.length; ui++) {
+                    const c = uniq[ui];
                     add(name, many ? (name + '|' + c) : c);
                 }
             }
@@ -1328,12 +1336,18 @@
             // later frame with an extra chain, a side chain appended under a
             // chain of its own. Appended after its own object's chains rather
             // than renumbered, so nothing above moves.
-            const n = this.chains ? this.chains.length : 0;
+            const chArr = this.chains;
+            const n = chArr ? chArr.length : 0;
+            const cKeys = this._chainColorKeys;
+            const curObj = this.currentObjectName;
+            let prevKey = null;
             for (let i = 0; i < n; i++) {
-                const key = this.chainKeyAt(i);
-                if (!key) continue;
+                const key = cKeys ? cKeys[i] : (chArr[i] || 'A');
+                if (!key || key === prevKey) continue;
+                prevKey = key;
+                if (map.has(key)) continue;
                 const bar = key.indexOf('|');
-                add(bar > 0 ? key.slice(0, bar) : this.currentObjectName, key);
+                add(bar > 0 ? key.slice(0, bar) : curObj, key);
             }
             this.chainIndexMap = map;
         },
