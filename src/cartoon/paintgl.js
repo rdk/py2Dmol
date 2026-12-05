@@ -13158,7 +13158,11 @@ function leaveViewportOverlay(renderer) {
         try { voRO.unobserve(renderer.canvas); } catch (_) {}
     }
     restoreVoViewerCss(renderer);
-    if (viewportOverlayShown) voNeedsClear = true;
+    if (viewportOverlayOn && voViewers.size === 0) {
+        releaseViewportOverlay();
+    } else if (viewportOverlayShown) {
+        voNeedsClear = true;
+    }
 }
 
 function releaseViewportOverlay() {
@@ -13167,7 +13171,7 @@ function releaseViewportOverlay() {
     if (gl) gl.disable(gl.SCISSOR_TEST);
     if (appCv) {
         appCv.removeAttribute('data-py2dmol-viewport-overlay');
-        if (viewportOverlayShown && appCv.parentNode) appCv.parentNode.removeChild(appCv);
+        if ((viewportOverlayShown || !directOwner) && appCv.parentNode) appCv.parentNode.removeChild(appCv);
     }
     for (const v of voViewers) restoreVoViewerCss(v);
     voViewers.clear();
