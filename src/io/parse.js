@@ -274,25 +274,26 @@ function _parseNumSpan(s, a, b) {
     let neg = false;
     if (c === 45) { neg = true; i++; }
     else if (c === 43) { i++; }
-    let intPart = 0, digits = 0;
+    const d0 = i;
+    let intPart = 0;
     while (i < b) {
-        c = s.charCodeAt(i);
-        if (c >= 48 && c <= 57) { intPart = intPart * 10 + (c - 48); digits++; i++; }
-        else break;
+        const ch = s.charCodeAt(i);
+        if (ch >= 48 && ch <= 57) { intPart = intPart * 10 + (ch - 48); i++; }
+        else { c = ch; break; }
     }
-    if (i >= b) return digits ? (neg ? -intPart : intPart) : (+s.slice(a, b));
-    if (s.charCodeAt(i) !== 46) return +s.slice(a, b);
+    if (i >= b) return i > d0 ? (neg ? -intPart : intPart) : (+s.slice(a, b));
+    if (c !== 46) return +s.slice(a, b);
     i++;
-    let frac = 0, fracLen = 0;
+    const f0 = i;
+    const fracLen = b - f0;
+    if (fracLen > 9) return +s.slice(a, b);
+    let frac = 0;
     while (i < b) {
-        c = s.charCodeAt(i);
-        if (c >= 48 && c <= 57) {
-            if (fracLen < 9) { frac = frac * 10 + (c - 48); fracLen++; }
-            else return +s.slice(a, b);
-            digits++; i++;
-        } else return +s.slice(a, b);
+        const ch = s.charCodeAt(i);
+        if (ch >= 48 && ch <= 57) { frac = frac * 10 + (ch - 48); i++; }
+        else return +s.slice(a, b);
     }
-    if (!digits) return NaN;
+    if (i === d0 + 1 && fracLen === 0) return NaN;
     const p = _POW10[fracLen];
     const val = (intPart * p + frac) / p;
     return neg ? -val : val;
@@ -356,13 +357,9 @@ function _readCIFAtomFast(
     st._authB = 0;
 
     while (i < n && col < dropLimit) {
-        let c = 0;
-        if (noTab) {
-            while (i < n && (c = s.charCodeAt(i)) === 32) i++;
-        } else {
-            while (i < n && ((c = s.charCodeAt(i)) === 32 || c === 9)) i++;
-        }
+        while (i < n && s.charCodeAt(i) <= 32) i++;
         if (i >= n) break;
+        const c = s.charCodeAt(i);
         if (c === 39 || c === 34) {
             let j = ++i;
             while (j < n && s.charCodeAt(j) !== c) j++;
@@ -384,12 +381,7 @@ function _readCIFAtomFast(
             i = j < n ? j + 1 : n;
         } else {
             let j = i;
-            let d = 0;
-            if (noTab) {
-                while (j < n && s.charCodeAt(j) !== 32) j++;
-            } else {
-                while (j < n && (d = s.charCodeAt(j)) !== 32 && d !== 9) j++;
-            }
+            while (j < n && s.charCodeAt(j) > 32) j++;
             if (col === idxAtomName) {
                 const al = j - i;
                 if (al === 1) {
@@ -433,40 +425,10 @@ function _readCIFAtomFast(
         }
     }
 
-    if (noTab) {
-        while (i < n && col < maxCol) {
-            let c = 0;
-            while (i < n && (c = s.charCodeAt(i)) === 32) i++;
-            if (i >= n) break;
-            const wm = wantMask[col];
-            if (c === 39 || c === 34) {
-                let j = ++i;
-                while (j < n && s.charCodeAt(j) !== c) j++;
-                if (wm !== 0) {
-                    if (wm === 2) numOut[col] = _parseNumSpan(s, i, j);
-                    else if (wm === 1) out[col] = _readStrTok(s, i, j, true, col, idxRecord);
-                    else { st._authA = i; st._authB = j; }
-                }
-                i = j < n ? j + 1 : n;
-            } else {
-                let j = i;
-                while (j < n && s.charCodeAt(j) !== 32) j++;
-                if (wm !== 0) {
-                    if (wm === 2) numOut[col] = _parseNumSpan(s, i, j);
-                    else if (wm === 1) out[col] = _readStrTok(s, i, j, false, col, idxRecord);
-                    else { st._authA = i; st._authB = j; }
-                }
-                i = j;
-            }
-            col++;
-        }
-        return col;
-    }
-
     while (i < n && col < maxCol) {
-        let c = 0;
-        while (i < n && ((c = s.charCodeAt(i)) === 32 || c === 9)) i++;
+        while (i < n && s.charCodeAt(i) <= 32) i++;
         if (i >= n) break;
+        const c = s.charCodeAt(i);
         const wm = wantMask[col];
         if (c === 39 || c === 34) {
             let j = ++i;
@@ -479,8 +441,7 @@ function _readCIFAtomFast(
             i = j < n ? j + 1 : n;
         } else {
             let j = i;
-            let d = 0;
-            while (j < n && (d = s.charCodeAt(j)) !== 32 && d !== 9) j++;
+            while (j < n && s.charCodeAt(j) > 32) j++;
             if (wm !== 0) {
                 if (wm === 2) numOut[col] = _parseNumSpan(s, i, j);
                 else if (wm === 1) out[col] = _readStrTok(s, i, j, false, col, idxRecord);

@@ -1590,10 +1590,11 @@ function predictBackbone(at, n, want, out, mirrored) {
         // O opposite the CA-C / N-C bisector, in their plane (sp2 carbon)
         let a1x = p1.x - ccx, a1y = p1.y - ccy, a1z = p1.z - ccz;
         let a2x = nnx - ccx, a2y = nny - ccy, a2z = nnz - ccz;
-        const l1 = len3(a1x, a1y, a1z), l2 = len3(a2x, a2y, a2z);
+        const l1 = Math.sqrt(a1x * a1x + a1y * a1y + a1z * a1z);
+        const l2 = Math.sqrt(a2x * a2x + a2y * a2y + a2z * a2z);
         if (l1 < 1e-6 || l2 < 1e-6) continue;
         let bx = a1x / l1 + a2x / l2, by = a1y / l1 + a2y / l2, bz = a1z / l1 + a2z / l2;
-        const bl = len3(bx, by, bz);
+        const bl = Math.sqrt(bx * bx + by * by + bz * bz);
         if (bl < 1e-6) continue;
         bx /= bl; by /= bl; bz /= bl;
         const o = i * 9;
@@ -2047,10 +2048,11 @@ function _ssPredictBackbone(coords, n, positionTypes, links, loP, hiP, bb, mirro
         const nnz = p1.z + uz * PEPTIDE_TABLE[t + 3] + vz * PEPTIDE_TABLE[t + 4] + wz * nw;
         const a1x = p1.x - ccx, a1y = p1.y - ccy, a1z = p1.z - ccz;
         const a2x = nnx - ccx, a2y = nny - ccy, a2z = nnz - ccz;
-        const l1 = len3(a1x, a1y, a1z), l2 = len3(a2x, a2y, a2z);
+        const l1 = Math.sqrt(a1x * a1x + a1y * a1y + a1z * a1z);
+        const l2 = Math.sqrt(a2x * a2x + a2y * a2y + a2z * a2z);
         if (l1 < 1e-6 || l2 < 1e-6) continue;
         let bx = a1x / l1 + a2x / l2, by = a1y / l1 + a2y / l2, bz = a1z / l1 + a2z / l2;
-        const bl = len3(bx, by, bz);
+        const bl = Math.sqrt(bx * bx + by * by + bz * bz);
         if (bl < 1e-6) continue;
         bx /= bl; by /= bl; bz /= bl;
         const o = i * 9;
@@ -2076,10 +2078,11 @@ function _ssComputeHAndPhiPsi(coords, n, positionTypes, links, bb, mirrored, loP
         const ax = bb[o + 6] - bb[pc], ay = bb[o + 7] - bb[pc + 1], az = bb[o + 8] - bb[pc + 2];
         const p = coords[i];
         const cx = bb[o + 6] - p.x, cy = bb[o + 7] - p.y, cz = bb[o + 8] - p.z;
-        const la = len3(ax, ay, az), lc = len3(cx, cy, cz);
+        const la = Math.sqrt(ax * ax + ay * ay + az * az);
+        const lc = Math.sqrt(cx * cx + cy * cy + cz * cz);
         if (la < 1e-6 || lc < 1e-6) continue;
         const hx = ax / la + cx / lc, hy = ay / la + cy / lc, hz = az / la + cz / lc;
-        const lh = len3(hx, hy, hz);
+        const lh = Math.sqrt(hx * hx + hy * hy + hz * hz);
         if (lh < 1e-6) continue;
         const q = i * 3;
         H[q] = bb[o + 6] + hx / lh * HB_NH_LENGTH;

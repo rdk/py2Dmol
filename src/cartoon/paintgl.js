@@ -5253,7 +5253,7 @@ function _rcPrepEdgeState(wantOutline, nFaces, nRibs, retainScratch) {
         _rc_gCap = 0; _rc_eCap = 0; _rc_emCap = 0; _rc_emMask = 0; _rc_ghCap = 0;
         return;
     }
-    let gCap = Math.max(1024, (nFaces * (nFaces > 4096 ? 1.55 : 2.2)) | 0);
+    let gCap = Math.max(1024, (nFaces * (nFaces > 16384 ? 1.08 : (nFaces > 4096 ? 1.55 : 2.2))) | 0);
     const gHead = _bmGHead.length >= gCap ? _bmGHead : new Int32Array(gCap);
     const gTail = _bmGTail.length >= gCap ? _bmGTail : new Int32Array(gCap);
     if (gHead.length > gCap && gTail.length > gCap) gCap = Math.min(gHead.length, gTail.length);
@@ -5261,7 +5261,7 @@ function _rcPrepEdgeState(wantOutline, nFaces, nRibs, retainScratch) {
         if (gHead !== _bmGHead) _bmGHead = gHead;
         if (gTail !== _bmGTail) _bmGTail = gTail;
     }
-    const emCap = _bmPow2(gCap * 2);
+    const emCap = (nFaces > 16384) ? _bmPow2(Math.max(1024, (nFaces * 2.0) | 0)) : _bmPow2(gCap * 2);
     const emCap2 = emCap * 2;
     const emKV = _bmRcEmKV.length >= emCap2 ? _bmRcEmKV : new Int32Array(emCap2);
     if (retainScratch && emCap <= 262144) {
