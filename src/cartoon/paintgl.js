@@ -2521,7 +2521,7 @@ const _octTmpI32 = new Int32Array(_octTmpBuf);
 function _octPack(x, y, z) {
     const ax = x < 0 ? -x : x, ay = y < 0 ? -y : y, az = z < 0 ? -z : z;
     const s = ax + ay + az;
-    if (s <= 1e-12) return 0;
+    if (!(s > 1e-12)) return 0;
     const inv = 1 / s;
     let ox = x * inv, oy = y * inv;
     if (z < 0) {
@@ -2529,10 +2529,8 @@ function _octPack(x, y, z) {
         ox = (1 - (oy < 0 ? -oy : oy)) * (tx >= 0 ? 1 : -1);
         oy = (1 - (tx < 0 ? -tx : tx)) * (oy >= 0 ? 1 : -1);
     }
-    let q0 = Math.round(ox * 32767) | 0;
-    let q1 = Math.round(oy * 32767) | 0;
-    if (q0 > 32767) q0 = 32767; else if (q0 < -32767) q0 = -32767;
-    if (q1 > 32767) q1 = 32767; else if (q1 < -32767) q1 = -32767;
+    const q0 = Math.round(ox * 32767);
+    const q1 = Math.round(oy * 32767);
     if (_IS_LE) return (q0 & 0xFFFF) | (q1 << 16);
     _octTmpI16[0] = q0; _octTmpI16[1] = q1;
     return _octTmpI32[0];
@@ -2540,7 +2538,7 @@ function _octPack(x, y, z) {
 function _octPackInto(i16, idx, x, y, z) {
     const ax = x < 0 ? -x : x, ay = y < 0 ? -y : y, az = z < 0 ? -z : z;
     const s = ax + ay + az;
-    if (s <= 1e-12) { i16[idx] = 0; i16[idx + 1] = 0; return; }
+    if (!(s > 1e-12)) { i16[idx] = 0; i16[idx + 1] = 0; return; }
     const inv = 1 / s;
     let ox = x * inv, oy = y * inv;
     if (z < 0) {
@@ -2548,46 +2546,32 @@ function _octPackInto(i16, idx, x, y, z) {
         ox = (1 - (oy < 0 ? -oy : oy)) * (tx >= 0 ? 1 : -1);
         oy = (1 - (tx < 0 ? -tx : tx)) * (oy >= 0 ? 1 : -1);
     }
-    let q0 = Math.round(ox * 32767) | 0;
-    let q1 = Math.round(oy * 32767) | 0;
-    if (q0 > 32767) q0 = 32767; else if (q0 < -32767) q0 = -32767;
-    if (q1 > 32767) q1 = 32767; else if (q1 < -32767) q1 = -32767;
-    i16[idx] = q0; i16[idx + 1] = q1;
+    i16[idx] = Math.round(ox * 32767);
+    i16[idx + 1] = Math.round(oy * 32767);
 }
 function _octPackPosNeg(x, y, z, posOut, negOut, idx) {
     const ax = x < 0 ? -x : x, ay = y < 0 ? -y : y, az = z < 0 ? -z : z;
     const s = ax + ay + az;
-    if (s <= 1e-12) { posOut[idx] = 0; negOut[idx] = 0; return; }
+    if (!(s > 1e-12)) { posOut[idx] = 0; negOut[idx] = 0; return; }
     const inv = 1 / s;
     const bx = x * inv, by = y * inv;
-    let ox = bx, oy = by;
+    let ox = bx, oy = by, nox = -bx, noy = -by;
     if (z < 0) {
-        ox = (1 - (oy < 0 ? -oy : oy)) * (bx >= 0 ? 1 : -1);
+        ox = (1 - (by < 0 ? -by : by)) * (bx >= 0 ? 1 : -1);
         oy = (1 - (bx < 0 ? -bx : bx)) * (by >= 0 ? 1 : -1);
+    } else if (z > 0) {
+        const nx = nox, ny = noy;
+        nox = (1 - (ny < 0 ? -ny : ny)) * (nx >= 0 ? 1 : -1);
+        noy = (1 - (nx < 0 ? -nx : nx)) * (ny >= 0 ? 1 : -1);
     }
-    let q0 = Math.round(ox * 32767) | 0;
-    let q1 = Math.round(oy * 32767) | 0;
-    if (q0 > 32767) q0 = 32767; else if (q0 < -32767) q0 = -32767;
-    if (q1 > 32767) q1 = 32767; else if (q1 < -32767) q1 = -32767;
+    const q0 = Math.round(ox * 32767), q1 = Math.round(oy * 32767);
+    const nq0 = Math.round(nox * 32767), nq1 = Math.round(noy * 32767);
     if (_IS_LE) {
         posOut[idx] = (q0 & 0xFFFF) | (q1 << 16);
+        negOut[idx] = (nq0 & 0xFFFF) | (nq1 << 16);
     } else {
         _octTmpI16[0] = q0; _octTmpI16[1] = q1;
         posOut[idx] = _octTmpI32[0];
-    }
-    const nx = -bx, ny = -by;
-    let nox = nx, noy = ny;
-    if (-z < 0) {
-        nox = (1 - (noy < 0 ? -noy : noy)) * (nx >= 0 ? 1 : -1);
-        noy = (1 - (nx < 0 ? -nx : nx)) * (ny >= 0 ? 1 : -1);
-    }
-    let nq0 = Math.round(nox * 32767) | 0;
-    let nq1 = Math.round(noy * 32767) | 0;
-    if (nq0 > 32767) nq0 = 32767; else if (nq0 < -32767) nq0 = -32767;
-    if (nq1 > 32767) nq1 = 32767; else if (nq1 < -32767) nq1 = -32767;
-    if (_IS_LE) {
-        negOut[idx] = (nq0 & 0xFFFF) | (nq1 << 16);
-    } else {
         _octTmpI16[0] = nq0; _octTmpI16[1] = nq1;
         negOut[idx] = _octTmpI32[0];
     }
@@ -5107,24 +5091,43 @@ function _rcUnprojectStations(col, i00, i01, i02, i10, i11, i12, i20, i21, i22, 
 
     let rad2 = 0;
     for (let s = 0; s < stCount; s++) {
-        const rb = s * 12;
-        for (let c = 0; c < 4; c++) {
-            const o = rb + c * 3;
-            const rx = stRot[o], ry = stRot[o + 1], rz = stRot[o + 2];
-            const mx = i00 * rx + i01 * ry + i02 * rz + dMx;
-            const my = i10 * rx + i11 * ry + i12 * rz + dMy;
-            const mz = i20 * rx + i21 * ry + i22 * rz + dMz;
-            stM[o] = mx; stM[o + 1] = my; stM[o + 2] = mz;
-            const d = mx * mx + my * my + mz * mz;
-            if (d > rad2) rad2 = d;
-            if (wantOutline) {
-                stH[s * 4 + c] = (
-                    Math.imul(Math.round(mx * hashQ), 73856093)
-                    ^ Math.imul(Math.round(my * hashQ), 19349663)
-                    ^ Math.imul(Math.round(mz * hashQ), 83492791)
-                ) >>> 0;
-            }
-        }
+        const rb = s * 12, hb = s * 4;
+        let rx = stRot[rb], ry = stRot[rb + 1], rz = stRot[rb + 2];
+        let mx = i00 * rx + i01 * ry + i02 * rz + dMx;
+        let my = i10 * rx + i11 * ry + i12 * rz + dMy;
+        let mz = i20 * rx + i21 * ry + i22 * rz + dMz;
+        stM[rb] = mx; stM[rb + 1] = my; stM[rb + 2] = mz;
+        let d = mx * mx + my * my + mz * mz;
+        if (d > rad2) rad2 = d;
+        if (wantOutline) stH[hb] = (Math.imul(Math.round(mx * hashQ), 73856093) ^ Math.imul(Math.round(my * hashQ), 19349663) ^ Math.imul(Math.round(mz * hashQ), 83492791)) >>> 0;
+
+        rx = stRot[rb + 3]; ry = stRot[rb + 4]; rz = stRot[rb + 5];
+        mx = i00 * rx + i01 * ry + i02 * rz + dMx;
+        my = i10 * rx + i11 * ry + i12 * rz + dMy;
+        mz = i20 * rx + i21 * ry + i22 * rz + dMz;
+        stM[rb + 3] = mx; stM[rb + 4] = my; stM[rb + 5] = mz;
+        d = mx * mx + my * my + mz * mz;
+        if (d > rad2) rad2 = d;
+        if (wantOutline) stH[hb + 1] = (Math.imul(Math.round(mx * hashQ), 73856093) ^ Math.imul(Math.round(my * hashQ), 19349663) ^ Math.imul(Math.round(mz * hashQ), 83492791)) >>> 0;
+
+        rx = stRot[rb + 6]; ry = stRot[rb + 7]; rz = stRot[rb + 8];
+        mx = i00 * rx + i01 * ry + i02 * rz + dMx;
+        my = i10 * rx + i11 * ry + i12 * rz + dMy;
+        mz = i20 * rx + i21 * ry + i22 * rz + dMz;
+        stM[rb + 6] = mx; stM[rb + 7] = my; stM[rb + 8] = mz;
+        d = mx * mx + my * my + mz * mz;
+        if (d > rad2) rad2 = d;
+        if (wantOutline) stH[hb + 2] = (Math.imul(Math.round(mx * hashQ), 73856093) ^ Math.imul(Math.round(my * hashQ), 19349663) ^ Math.imul(Math.round(mz * hashQ), 83492791)) >>> 0;
+
+        rx = stRot[rb + 9]; ry = stRot[rb + 10]; rz = stRot[rb + 11];
+        mx = i00 * rx + i01 * ry + i02 * rz + dMx;
+        my = i10 * rx + i11 * ry + i12 * rz + dMy;
+        mz = i20 * rx + i21 * ry + i22 * rz + dMz;
+        stM[rb + 9] = mx; stM[rb + 10] = my; stM[rb + 11] = mz;
+        d = mx * mx + my * my + mz * mz;
+        if (d > rad2) rad2 = d;
+        if (wantOutline) stH[hb + 3] = (Math.imul(Math.round(mx * hashQ), 73856093) ^ Math.imul(Math.round(my * hashQ), 19349663) ^ Math.imul(Math.round(mz * hashQ), 83492791)) >>> 0;
+
         const fb = s * 9, ob = s * 3;
         const ubx = stFr[fb], uby = stFr[fb + 1], ubz = stFr[fb + 2];
         const nx0 = i00 * ubx + i01 * uby + i02 * ubz;
@@ -5869,9 +5872,14 @@ function _rcEmitEdges(col, P0, wantOutline, richMode, nFaces, nRibs) {
         let qa0x = Math.round((a0x || 0) * 32767); if (qa0x > 32767) qa0x = 32767; else if (qa0x < -32767) qa0x = -32767;
         let qa0y = Math.round((a0y || 0) * 32767); if (qa0y > 32767) qa0y = 32767; else if (qa0y < -32767) qa0y = -32767;
         let qa0z = Math.round((a0z || 0) * 32767); if (qa0z > 32767) qa0z = 32767; else if (qa0z < -32767) qa0z = -32767;
-        let qb0x = Math.round((b0x || 0) * 32767); if (qb0x > 32767) qb0x = 32767; else if (qb0x < -32767) qb0x = -32767;
-        let qb0y = Math.round((b0y || 0) * 32767); if (qb0y > 32767) qb0y = 32767; else if (qb0y < -32767) qb0y = -32767;
-        let qb0z = Math.round((b0z || 0) * 32767); if (qb0z > 32767) qb0z = 32767; else if (qb0z < -32767) qb0z = -32767;
+        let qb0x, qb0y, qb0z;
+        if (bits & _RC_EB_N1) {
+            qb0x = Math.round((b0x || 0) * 32767); if (qb0x > 32767) qb0x = 32767; else if (qb0x < -32767) qb0x = -32767;
+            qb0y = Math.round((b0y || 0) * 32767); if (qb0y > 32767) qb0y = 32767; else if (qb0y < -32767) qb0y = -32767;
+            qb0z = Math.round((b0z || 0) * 32767); if (qb0z > 32767) qb0z = 32767; else if (qb0z < -32767) qb0z = -32767;
+        } else {
+            qb0x = qa0x; qb0y = qa0y; qb0z = qa0z;
+        }
         const flagByte = ((always + 1) & 7) | ((bits & _RC_EB_OUTER) ? 16 : 0);
         if (isLE) {
             ei32[ew + 6] = (qa0x & 0xFFFF) | (qa0y << 16);
