@@ -29,10 +29,47 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
     let emaRafMs = 16.7;
     let rrCursor = 0;
     let bgQuota = 0;
+    const boxMap = typeof WeakMap === 'function' ? new WeakMap() : null;
+    let boxRO = null;
+    function ensureBoxObserver() {
+        if (boxRO || typeof ResizeObserver !== 'function') return boxRO;
+        boxRO = new ResizeObserver((entries) => {
+            let woke = false;
+            for (let i = 0; i < entries.length; i++) {
+                const e = entries[i];
+                const v = boxMap ? boxMap.get(e.target) : null;
+                if (!v) continue;
+                const r = e.contentRect;
+                const ok = !!(r && (r.width > 0 || r.height > 0));
+                v._boxOk = ok;
+                v._boxValid = true;
+                if (ok && needsTick(v)) woke = true;
+            }
+            if (woke) schedule();
+        });
+        return boxRO;
+    }
 
     function isVisibleForTick(v) {
         const cv = v && v.canvas;
-        return !cv || (cv.isConnected && (!cv.getClientRects || cv.getClientRects().length > 0));
+        if (!cv) return true;
+        if (!cv.isConnected) return false;
+        if (v._boxValid) return !!v._boxOk;
+        const ok = !cv.getClientRects || cv.getClientRects().length > 0;
+        v._boxOk = ok;
+        if (!cv.getClientRects) {
+            v._boxValid = true;
+            return ok;
+        }
+        const ro = ensureBoxObserver();
+        if (ro) {
+            if (!v._boxObserved && boxMap) {
+                boxMap.set(cv, v);
+                try { ro.observe(cv); v._boxObserved = true; } catch (_) {}
+            }
+            v._boxValid = true;
+        }
+        return ok;
     }
 
     function needsTick(v) {
@@ -151,12 +188,20 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
             if (needsTick(v)) schedule();
         },
         unregister(v) {
-            if (v) viewers.delete(v);
+            if (v) {
+                viewers.delete(v);
+                if (boxRO && v._boxObserved && v.canvas) {
+                    try { boxRO.unobserve(v.canvas); } catch (_) {}
+                    v._boxObserved = false;
+                }
+                v._boxValid = false;
+            }
         },
         markDirty(v, reason) {
             if (!v || v._disposed) return;
             v._pendingSoon = true;
             if (reason) v._soonReason = reason;
+            if (reason !== 'vo-scroll' && reason !== 'vo-refresh') v._boxValid = false;
             viewers.add(v);
             schedule();
         },

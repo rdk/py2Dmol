@@ -2740,6 +2740,107 @@ const liveGLHandles = new Set();
 const bufVaoMap = new Map();
 const uLocCache = new WeakMap();
 const aLocCache = new WeakMap();
+const p3ALocCache = new WeakMap();
+const pDrawULocCache = new WeakMap();
+const P3_ATTR_NAMES = [
+    'aC0', 'aC1', 'aC2', 'aC3',
+    'aNA', 'aNB', 'aTA', 'aTB',
+    'aFlatN', 'aFlatShade', 'aDots', 'aBase',
+    'aFlags0', 'aFlags1', 'aFlags2',
+];
+const P3_ATTR_SIZES = new Int32Array([3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4]);
+const P3_ATTR_OFFS = new Int32Array([0, 12, 24, 36, 48, 60, 72, 84, 96, 108, 120, 132, 144, 160, 176]);
+function getP3AttrLocs(p) {
+    let locs = p3ALocCache.get(p);
+    if (!locs) {
+        locs = new Int32Array(P3_ATTR_NAMES.length);
+        for (let i = 0; i < P3_ATTR_NAMES.length; i++) locs[i] = aLoc(p, P3_ATTR_NAMES[i]);
+        p3ALocCache.set(p, locs);
+    }
+    return locs;
+}
+function getPDrawULocs(p) {
+    let ul = pDrawULocCache.get(p);
+    if (!ul) {
+        ul = {
+            uStations: uLoc(p, 'uStations'),
+            uStationW: uLoc(p, 'uStationW'),
+            uPieces: uLoc(p, 'uPieces'),
+            uPieceW: uLoc(p, 'uPieceW'),
+            uRot: uLoc(p, 'uRot'),
+            uSize: uLoc(p, 'uSize'),
+            uViewportOrg: uLoc(p, 'uViewportOrg'),
+            uZRange: uLoc(p, 'uZRange'),
+            uShift: uLoc(p, 'uShift'),
+            uShadeRange: uLoc(p, 'uShadeRange'),
+            uScale: uLoc(p, 'uScale'),
+            uPersp: uLoc(p, 'uPersp'),
+            uFL: uLoc(p, 'uFL'),
+            uShowRibbon: uLoc(p, 'uShowRibbon'),
+            uShowSticks: uLoc(p, 'uShowSticks'),
+            uDiscInk: uLoc(p, 'uDiscInk'),
+            uVis: uLoc(p, 'uVis'),
+            uVisW: uLoc(p, 'uVisW'),
+            uVisN: uLoc(p, 'uVisN'),
+            uPal: uLoc(p, 'uPal'),
+            uPalW: uLoc(p, 'uPalW'),
+            uFlatCull: uLoc(p, 'uFlatCull'),
+            uPaper: uLoc(p, 'uPaper'),
+            uShadeAmt: uLoc(p, 'uShadeAmt'),
+            uInnerShade: uLoc(p, 'uInnerShade'),
+            uTintK0: uLoc(p, 'uTintK0'),
+            uTintK1: uLoc(p, 'uTintK1'),
+            uHiGain: uLoc(p, 'uHiGain'),
+            uKnee: uLoc(p, 'uKnee'),
+            uStickKnee: uLoc(p, 'uStickKnee'),
+            uDepthFloor: uLoc(p, 'uDepthFloor'),
+            uCel: uLoc(p, 'uCel'),
+            uExact: uLoc(p, 'uExact'),
+            uZOnly: uLoc(p, 'uZOnly'),
+            uAOTex: uLoc(p, 'uAOTex'),
+            uSizeF: uLoc(p, 'uSizeF'),
+            uAOTexel: uLoc(p, 'uAOTexel'),
+            uAOUVMax: uLoc(p, 'uAOUVMax'),
+            uUseAO: uLoc(p, 'uUseAO'),
+            uAOAmt: uLoc(p, 'uAOAmt'),
+        };
+        pDrawULocCache.set(p, ul);
+    }
+    return ul;
+}
+function getPInkULocs(p) {
+    let ul = pDrawULocCache.get(p);
+    if (!ul) {
+        ul = {
+            uRot: uLoc(p, 'uRot'),
+            uSize: uLoc(p, 'uSize'),
+            uViewportOrg: uLoc(p, 'uViewportOrg'),
+            uZRange: uLoc(p, 'uZRange'),
+            uShift: uLoc(p, 'uShift'),
+            uShadeRange: uLoc(p, 'uShadeRange'),
+            uScale: uLoc(p, 'uScale'),
+            uVis: uLoc(p, 'uVis'),
+            uVisW: uLoc(p, 'uVisW'),
+            uVisN: uLoc(p, 'uVisN'),
+            uPersp: uLoc(p, 'uPersp'),
+            uFL: uLoc(p, 'uFL'),
+            uShowRibbon: uLoc(p, 'uShowRibbon'),
+            uShowSticks: uLoc(p, 'uShowSticks'),
+            uWidth: uLoc(p, 'uWidth'),
+            uBias: uLoc(p, 'uBias'),
+            uInkTint: uLoc(p, 'uInkTint'),
+            uHandoff: uLoc(p, 'uHandoff'),
+            uBiasMax: uLoc(p, 'uBiasMax'),
+            uInkBase: uLoc(p, 'uInkBase'),
+            uInkFloor: uLoc(p, 'uInkFloor'),
+            uPaperInk: uLoc(p, 'uPaperInk'),
+            uPal: uLoc(p, 'uPal'),
+            uPalW: uLoc(p, 'uPalW'),
+        };
+        pDrawULocCache.set(p, ul);
+    }
+    return ul;
+}
 const rotMat3 = new Float32Array(9);
 function setRotMat3(R) {
     rotMat3[0] = R[0][0]; rotMat3[1] = R[1][0]; rotMat3[2] = R[2][0];
@@ -2777,8 +2878,7 @@ function getOrCreateVAO(key, vbo, setupFn) {
 }
 function trackGL(h) { if (h) liveGLHandles.add(h); return h; }
 function dropGLBuf(b) {
-    if (!b) return;
-    liveGLHandles.delete(b);
+    if (!b || !liveGLHandles.delete(b)) return;
     const rec = bufVaoMap.get(b);
     if (rec) {
         if (gl) {
@@ -2789,31 +2889,56 @@ function dropGLBuf(b) {
     if (gl) gl.deleteBuffer(b);
 }
 function dropGLTex(t) {
-    if (!t) return;
-    liveGLHandles.delete(t);
+    if (!t || !liveGLHandles.delete(t)) return;
     if (gl) gl.deleteTexture(t);
 }
 function isLiveGL(h) { return !!(gl && h && liveGLHandles.has(h)); }
 
+const cachedMeshRefs = {
+    glFillBuf: new Map(),
+    glEdgeBuf: new Map(),
+    glPalTex: new Map(),
+    glVisTex: new Map(),
+};
+const cachedTubeRefs = {
+    glTubeBuf: new Map(),
+    glVisTex: new Map(),
+};
+function incRef(map, handle) {
+    if (handle) map.set(handle, (map.get(handle) || 0) + 1);
+}
+function decRef(map, handle) {
+    if (!handle) return;
+    const n = map.get(handle) || 0;
+    if (n <= 1) map.delete(handle);
+    else map.set(handle, n - 1);
+}
+function adjustMeshEntryRefs(entry, delta) {
+    if (!entry) return;
+    const fn = delta > 0 ? incRef : decRef;
+    fn(cachedMeshRefs.glFillBuf, entry.glFillBuf);
+    fn(cachedMeshRefs.glEdgeBuf, entry.glEdgeBuf);
+    fn(cachedMeshRefs.glPalTex, entry.glPalTex);
+    fn(cachedMeshRefs.glVisTex, entry.glVisTex);
+}
+function adjustTubeEntryRefs(entry, delta) {
+    if (!entry) return;
+    const fn = delta > 0 ? incRef : decRef;
+    fn(cachedTubeRefs.glTubeBuf, entry.glTubeBuf);
+    fn(cachedTubeRefs.glVisTex, entry.glVisTex);
+}
+
 function isCachedHandle(field, handle) {
     if (!handle) return false;
-    for (const entry of meshCache.values()) {
-        if (entry && entry[field] === handle) return true;
-    }
-    if (field === 'glVisTex') {
-        for (const entry of tubeCache.values()) {
-            if (entry && entry.glVisTex === handle) return true;
-        }
-    }
-    return false;
+    const m = cachedMeshRefs[field];
+    if (m && m.has(handle)) return true;
+    return field === 'glVisTex' && cachedTubeRefs.glVisTex.has(handle);
 }
 
 function isCachedTubeHandle(field, handle) {
     if (!handle) return false;
-    for (const entry of tubeCache.values()) {
-        if (entry && entry[field] === handle) return true;
-    }
-    return false;
+    const m = cachedTubeRefs[field];
+    return !!(m && m.has(handle));
 }
 
 function freeTubeGL(t) {
@@ -2838,16 +2963,22 @@ function freeTubeGL(t) {
 function meshCacheSet(k, e) {
     if (meshCache.has(k)) {
         const old = meshCache.get(k);
+        adjustMeshEntryRefs(old, -1);
+        if (old) old._inMeshCache = false;
         meshCacheBytesTotal -= (old && old.bytes) || 0;
         meshCache.delete(k);
     }
     meshCache.set(k, e);
+    adjustMeshEntryRefs(e, 1);
+    if (e) e._inMeshCache = true;
     meshCacheBytesTotal += (e && e.bytes) || 0;
 }
 
 function meshCacheDelete(k) {
     const e = meshCache.get(k);
     if (!e && !meshCache.has(k)) return undefined;
+    adjustMeshEntryRefs(e, -1);
+    if (e) e._inMeshCache = false;
     meshCache.delete(k);
     meshCacheBytesTotal -= (e && e.bytes) || 0;
     if (meshCacheBytesTotal < 0) meshCacheBytesTotal = 0;
@@ -2855,6 +2986,11 @@ function meshCacheDelete(k) {
 }
 
 function meshCacheClear() {
+    for (const e of meshCache.values()) if (e) e._inMeshCache = false;
+    cachedMeshRefs.glFillBuf.clear();
+    cachedMeshRefs.glEdgeBuf.clear();
+    cachedMeshRefs.glPalTex.clear();
+    cachedMeshRefs.glVisTex.clear();
     meshCache.clear();
     meshCacheBytesTotal = 0;
 }
@@ -2862,16 +2998,22 @@ function meshCacheClear() {
 function tubeCacheSet(k, e) {
     if (tubeCache.has(k)) {
         const old = tubeCache.get(k);
+        adjustTubeEntryRefs(old, -1);
+        if (old) old._inTubeCache = false;
         tubeCacheBytesTotal -= (old && old.bytes) || 0;
         tubeCache.delete(k);
     }
     tubeCache.set(k, e);
+    adjustTubeEntryRefs(e, 1);
+    if (e) e._inTubeCache = true;
     tubeCacheBytesTotal += (e && e.bytes) || 0;
 }
 
 function tubeCacheDelete(k) {
     const e = tubeCache.get(k);
     if (!e && !tubeCache.has(k)) return undefined;
+    adjustTubeEntryRefs(e, -1);
+    if (e) e._inTubeCache = false;
     tubeCache.delete(k);
     tubeCacheBytesTotal -= (e && e.bytes) || 0;
     if (tubeCacheBytesTotal < 0) tubeCacheBytesTotal = 0;
@@ -2879,15 +3021,20 @@ function tubeCacheDelete(k) {
 }
 
 function tubeCacheClear() {
+    for (const e of tubeCache.values()) if (e) e._inTubeCache = false;
+    cachedTubeRefs.glTubeBuf.clear();
+    cachedTubeRefs.glVisTex.clear();
     tubeCache.clear();
     tubeCacheBytesTotal = 0;
 }
 
 function clearTubeCache() {
-    for (const entry of tubeCache.values()) freeTubeGL(entry);
-    if (spareTube && !tubeCache.has(spareTube.cacheKey || spareTube.sig)) freeTubeGL(spareTube);
+    const entries = Array.from(tubeCache.values());
+    const sp = spareTube;
     spareTube = null;
     tubeCacheClear();
+    for (const entry of entries) freeTubeGL(entry);
+    if (sp) freeTubeGL(sp);
     tubeLive = null;
     tubeSig = null;
     tubeOwner = null;
@@ -2943,10 +3090,12 @@ function releaseUnsharedLiveGL(keepFill, keepEdge, keepPal, keepVis) {
 }
 
 function clearCacheEntries() {
-    for (const entry of meshCache.values()) freeMeshGL(entry);
-    if (spareMesh && !meshCache.has(spareMesh.sig)) freeMeshGL(spareMesh);
+    const entries = Array.from(meshCache.values());
+    const sp = spareMesh;
     spareMesh = null;
     meshCacheClear();
+    for (const entry of entries) freeMeshGL(entry);
+    if (sp) freeMeshGL(sp);
     if (typeof window !== 'undefined' && window.__spareMesh) window.__spareMesh = null;
 }
 
@@ -3658,6 +3807,7 @@ function ensureCartoonProgs(needInk) {
 
 function ensureStationProg() {
     if (progStations || stationProgAttempted || !gl) return progStations;
+    shadowUniforms(gl);
     stationProgAttempted = true;
     const out = linkProgs([['stations', VS3D_STATIONS, FS]], true);
     progStations = out.prog;
@@ -3703,7 +3853,6 @@ function initGL(cv, opts) {
     availCache = true;
     liveGLHandles.clear();
     bufVaoMap.clear();
-    shadowUniforms(gl);
     prog = null; buf = null; locPos = -1; locZ = -1; locCol = -1;
     prog3 = null; progInk = null; progTube = null; progAO = null; progBlur = null; progCopy = null;
     progStations = null; stationLinkError = null; stationProgAttempted = false;
@@ -9018,7 +9167,10 @@ function clearResidentStations() {
  */
 function setStationDraw(on) {
     stationDraw = !!on;
-    if (stationDraw && gl) ensureStationProg();
+    if (stationDraw && gl) {
+        shadowUniforms(gl);
+        ensureStationProg();
+    }
 }
 
 // WHAT EACH PROGRAM'S UNIFORMS WERE LAST SET TO, kept on this side of the
@@ -9174,17 +9326,10 @@ function drawResident(cv, prm, prmAO) {
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     }
     const stride = (useStations ? STATION_ROW : 48) * 4;
-    const bound = [];
-    const bindDefault = (name, size, off) => {
-        const l = aLoc(P, name);
-        if (l < 0) return;
-        gl.enableVertexAttribArray(l);
-        gl.vertexAttribPointer(l, size, gl.FLOAT, false, stride, off);
-        gl.vertexAttribDivisor(l, 1);
-        bound.push(l);
-    };
+    const ul = getPDrawULocs(P);
     const activeVbo = useStations ? residentStations.buf : buf3;
     let activeVao = null;
+    let p3Locs = null;
     if (useStations) {
         activeVao = getOrCreateVAO(P, activeVbo, () => {
             const bindVaoAttr = (name, size, off) => {
@@ -9199,72 +9344,74 @@ function drawResident(cv, prm, prmAO) {
             bindVaoAttr('aFlags0', 4, 24); bindVaoAttr('aFlags1', 4, 40); bindVaoAttr('aFlags2', 4, 56);
         });
     } else {
+        p3Locs = getP3AttrLocs(P);
         gl.bindBuffer(gl.ARRAY_BUFFER, activeVbo);
-        bindDefault('aC0', 3, 0); bindDefault('aC1', 3, 12); bindDefault('aC2', 3, 24); bindDefault('aC3', 3, 36);
-        bindDefault('aNA', 3, 48); bindDefault('aNB', 3, 60); bindDefault('aTA', 3, 72); bindDefault('aTB', 3, 84);
-        bindDefault('aFlatN', 3, 96); bindDefault('aFlatShade', 3, 108);
-        bindDefault('aDots', 3, 120); bindDefault('aBase', 3, 132);
-        bindDefault('aFlags0', 4, 144); bindDefault('aFlags1', 4, 160); bindDefault('aFlags2', 4, 176);
+        for (let i = 0; i < 15; i++) {
+            const l = p3Locs[i];
+            if (l < 0) continue;
+            gl.enableVertexAttribArray(l);
+            gl.vertexAttribPointer(l, P3_ATTR_SIZES[i], gl.FLOAT, false, stride, P3_ATTR_OFFS[i]);
+            gl.vertexAttribDivisor(l, 1);
+        }
     }
     if (useStations) {
         gl.activeTexture(gl.TEXTURE4);
         gl.bindTexture(gl.TEXTURE_2D, residentStations.stationTex);
-        gl.uniform1i(uLoc(P, 'uStations'), 4);
-        gl.uniform1f(uLoc(P, 'uStationW'), residentStations.stationW);
+        gl.uniform1i(ul.uStations, 4);
+        gl.uniform1f(ul.uStationW, residentStations.stationW);
         gl.activeTexture(gl.TEXTURE5);
         gl.bindTexture(gl.TEXTURE_2D, residentStations.pieceTex);
-        gl.uniform1i(uLoc(P, 'uPieces'), 5);
-        gl.uniform1f(uLoc(P, 'uPieceW'), residentStations.pieceW);
+        gl.uniform1i(ul.uPieces, 5);
+        gl.uniform1f(ul.uPieceW, residentStations.pieceW);
         gl.activeTexture(gl.TEXTURE0);
     }
     const R = currentRot();
-    gl.uniformMatrix3fv(uLoc(P, 'uRot'), false, setRotMat3(R));
-    gl.uniform2f(uLoc(P, 'uSize'), activeW, activeH);
-    gl.uniform2f(uLoc(P, 'uViewportOrg'), activeVX, activeVY);
+    gl.uniformMatrix3fv(ul.uRot, false, setRotMat3(R));
+    gl.uniform2f(ul.uSize, activeW, activeH);
+    gl.uniform2f(ul.uViewportOrg, activeVX, activeVY);
     const dzprog3 = shiftZ();
     const zr3 = composeZ || [resident.zMin + dzprog3, resident.zMax + dzprog3];
-    gl.uniform2f(uLoc(P, 'uZRange'), zr3[0], zr3[1]);
-    gl.uniform3f(uLoc(P, 'uShift'),
+    gl.uniform2f(ul.uZRange, zr3[0], zr3[1]);
+    gl.uniform3f(ul.uShift,
         viewShift[0], viewShift[1], viewShift[2]);
     const sr = shadeRange();
     // the shade range is measured off the unshifted centroids, and the
     // shader now evaluates a shifted one - so it travels with them
-    gl.uniform2f(uLoc(P, 'uShadeRange'), sr[0] + dzprog3, sr[1] + dzprog3);
-    gl.uniform1f(uLoc(P, 'uScale'), drawScale());
+    gl.uniform2f(ul.uShadeRange, sr[0] + dzprog3, sr[1] + dzprog3);
+    gl.uniform1f(ul.uScale, drawScale());
     uploadClip(P);
-    gl.uniform1f(uLoc(P, 'uPersp'), isPersp() ? 1 : 0);
-    gl.uniform1f(uLoc(P, 'uFL'), focalLength());
-    gl.uniform1f(uLoc(P, 'uShowRibbon'), showRibbon ? 1 : 0);
-    gl.uniform1f(uLoc(P, 'uShowSticks'), showSticks ? 1 : 0);
-    gl.uniform1f(uLoc(P, 'uDiscInk'),
+    gl.uniform1f(ul.uPersp, isPersp() ? 1 : 0);
+    gl.uniform1f(ul.uFL, focalLength());
+    gl.uniform1f(ul.uShowRibbon, showRibbon ? 1 : 0);
+    gl.uniform1f(ul.uShowSticks, showSticks ? 1 : 0);
+    gl.uniform1f(ul.uDiscInk,
         P0.ink ? P0.inkWidth * pixelRatio : 0);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, visTex);
-    gl.uniform1i(uLoc(P, 'uVis'), 0);
-    gl.uniform1f(uLoc(P, 'uVisW'), visTex ? visW : 0);
-    gl.uniform1f(uLoc(P, 'uVisN'),
+    gl.uniform1i(ul.uVis, 0);
+    gl.uniform1f(ul.uVisW, visTex ? visW : 0);
+    gl.uniform1f(ul.uVisN,
         (resMap && resMap.nBase) ? resMap.nBase : 1);
     uploadStateUniforms(P, (prm && prm.renderer) || appOwner, false);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, palTex);
-    gl.uniform1i(uLoc(P, 'uPal'), 1);
-    gl.uniform1f(uLoc(P, 'uPalW'), palTex ? palW : 0);
+    gl.uniform1i(ul.uPal, 1);
+    gl.uniform1f(ul.uPalW, palTex ? palW : 0);
     gl.activeTexture(gl.TEXTURE0);
-    gl.uniform1f(uLoc(P, 'uFlatCull'), P0.flatCull ? 1 : 0);
-    gl.uniform3f(uLoc(P, 'uPaper'), PAPER[0], PAPER[1], PAPER[2]);
+    gl.uniform1f(ul.uFlatCull, P0.flatCull ? 1 : 0);
+    gl.uniform3f(ul.uPaper, PAPER[0], PAPER[1], PAPER[2]);
     const sp = P0;
     bindPaper(P, cv, sp.pencil);
-    const u = (n2, v) => gl.uniform1f(uLoc(P, n2), v);
-    u('uShadeAmt', sp.shadeAmt);
-    u('uInnerShade', sp.innerShade);
-    u('uTintK0', sp.tintK0);
-    u('uTintK1', sp.tintK1);
-    u('uHiGain', sp.hiGain);
-    u('uKnee', sp.knee);
-    u('uStickKnee', sp.stickKnee);
-    u('uDepthFloor', sp.depthFloor);
-    u('uCel', sp.cel);
-    u('uExact', sp.exact ? 1 : 0);
+    gl.uniform1f(ul.uShadeAmt, sp.shadeAmt);
+    gl.uniform1f(ul.uInnerShade, sp.innerShade);
+    gl.uniform1f(ul.uTintK0, sp.tintK0);
+    gl.uniform1f(ul.uTintK1, sp.tintK1);
+    gl.uniform1f(ul.uHiGain, sp.hiGain);
+    gl.uniform1f(ul.uKnee, sp.knee);
+    gl.uniform1f(ul.uStickKnee, sp.stickKnee);
+    gl.uniform1f(ul.uDepthFloor, sp.depthFloor);
+    gl.uniform1f(ul.uCel, sp.cel);
+    gl.uniform1f(ul.uExact, sp.exact ? 1 : 0);
     timerOn = (typeof window !== 'undefined' && window.__gpuTimers === true);
     if (!activeVao) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, quadIdx);
 
@@ -9273,14 +9420,14 @@ function drawResident(cv, prm, prmAO) {
         const tmZ = tmStart('c0-prepass');
         gl.bindFramebuffer(gl.FRAMEBUFFER, zFbo);
         setActiveViewport(0, 0, activeW, activeH);
-        gl.uniform2f(uLoc(P, 'uViewportOrg'), 0, 0);
+        gl.uniform2f(ul.uViewportOrg, 0, 0);
         gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
         gl.clearColor(-1e9, 0, 0, 1);       // -1e9 is "no surface here"
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-        u('uZOnly', 1);
+        gl.uniform1f(ul.uZOnly, 1);
         gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0,
             capInstances(useStations ? residentStations.count : resident.count));
-        u('uZOnly', 0);
+        gl.uniform1f(ul.uZOnly, 0);
         tmEnd(tmZ);
         if (activeVao) gl.bindVertexArray(null);
         runOcclusion(cv, prmAO);
@@ -9290,20 +9437,20 @@ function drawResident(cv, prm, prmAO) {
         gl.bindTexture(gl.TEXTURE_2D, palTex);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         setActiveViewport(activeVX, activeVY, activeW, activeH, true);
-        gl.uniform2f(uLoc(P, 'uViewportOrg'), activeVX, activeVY);
+        gl.uniform2f(ul.uViewportOrg, activeVX, activeVY);
         gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
         gl.useProgram(P);
         if (activeVao) gl.bindVertexArray(activeVao);
         gl.activeTexture(gl.TEXTURE3);
         gl.bindTexture(gl.TEXTURE_2D, aoTex2);
-        gl.uniform1i(uLoc(P, 'uAOTex'), 3);
-        gl.uniform2f(uLoc(P, 'uSizeF'), activeW, activeH);
-        gl.uniform2f(uLoc(P, 'uAOTexel'), 1 / occTexW, 1 / occTexH);
-        gl.uniform2f(uLoc(P, 'uAOUVMax'),
+        gl.uniform1i(ul.uAOTex, 3);
+        gl.uniform2f(ul.uSizeF, activeW, activeH);
+        gl.uniform2f(ul.uAOTexel, 1 / occTexW, 1 / occTexH);
+        gl.uniform2f(ul.uAOUVMax,
             (activeW - 0.5) / occTexW, (activeH - 0.5) / occTexH);
     }
-    u('uUseAO', wantAO ? 1 : 0);
-    u('uAOAmt', wantAO && prmAO ? (typeof prmAO.amount === 'number' ? prmAO.amount : 0.8) : 0);
+    gl.uniform1f(ul.uUseAO, wantAO ? 1 : 0);
+    gl.uniform1f(ul.uAOAmt, wantAO && prmAO ? (typeof prmAO.amount === 'number' ? prmAO.amount : 0.8) : 0);
 
     const tmS = tmStart('c1-surfaces');
     gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_BYTE, 0,
@@ -9340,8 +9487,11 @@ function drawResident(cv, prm, prmAO) {
         gl.useProgram(P);
     } else if (activeVao) {
         gl.bindVertexArray(null);
-    } else {
-        for (const l of bound) gl.vertexAttribDivisor(l, 0);
+    } else if (p3Locs) {
+        for (let i = 0; i < 15; i++) {
+            const l = p3Locs[i];
+            if (l >= 0) gl.vertexAttribDivisor(l, 0);
+        }
     }
     if (sp.ink || residentHasContacts) drawInk(cv, sp);
     if (prog) gl.useProgram(prog);
@@ -9374,42 +9524,43 @@ function drawInk(cv, prm) {
         }
     });
     const R = currentRot();
-    gl.uniformMatrix3fv(uLoc(progInk, 'uRot'), false, setRotMat3(R));
-    gl.uniform2f(uLoc(progInk, 'uSize'), activeW, activeH);
-    gl.uniform2f(uLoc(progInk, 'uViewportOrg'), activeVX, activeVY);
+    const ulI = getPInkULocs(progInk);
+    gl.uniformMatrix3fv(ulI.uRot, false, setRotMat3(R));
+    gl.uniform2f(ulI.uSize, activeW, activeH);
+    gl.uniform2f(ulI.uViewportOrg, activeVX, activeVY);
     const dzprogInk = shiftZ();
     const zrInk = composeZ || [resident.zMin + dzprogInk, resident.zMax + dzprogInk];
-    gl.uniform2f(uLoc(progInk, 'uZRange'), zrInk[0], zrInk[1]);
-    gl.uniform3f(uLoc(progInk, 'uShift'),
+    gl.uniform2f(ulI.uZRange, zrInk[0], zrInk[1]);
+    gl.uniform3f(ulI.uShift,
         viewShift[0], viewShift[1], viewShift[2]);
     const srI = shadeRange();
-    gl.uniform2f(uLoc(progInk, 'uShadeRange'), srI[0] + dzprogInk, srI[1] + dzprogInk);
-    gl.uniform1f(uLoc(progInk, 'uScale'), drawScale());
+    gl.uniform2f(ulI.uShadeRange, srI[0] + dzprogInk, srI[1] + dzprogInk);
+    gl.uniform1f(ulI.uScale, drawScale());
     uploadClip(progInk);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, visTex);
-    gl.uniform1i(uLoc(progInk, 'uVis'), 0);
-    gl.uniform1f(uLoc(progInk, 'uVisW'), visTex ? visW : 0);
-    gl.uniform1f(uLoc(progInk, 'uVisN'),
+    gl.uniform1i(ulI.uVis, 0);
+    gl.uniform1f(ulI.uVisW, visTex ? visW : 0);
+    gl.uniform1f(ulI.uVisN,
         (resMap && resMap.nBase) ? resMap.nBase : 1);
-    gl.uniform1f(uLoc(progInk, 'uPersp'), isPersp() ? 1 : 0);
-    gl.uniform1f(uLoc(progInk, 'uFL'), focalLength());
-    gl.uniform1f(uLoc(progInk, 'uShowRibbon'), showRibbon ? 1 : 0);
-    gl.uniform1f(uLoc(progInk, 'uShowSticks'), showSticks ? 1 : 0);
-    gl.uniform1f(uLoc(progInk, 'uWidth'), spI.inkWidth * pixelRatio);
-    gl.uniform1f(uLoc(progInk, 'uBias'), spI.inkBias);
-    gl.uniform1f(uLoc(progInk, 'uInkTint'), spI.outlineTint || 0);
-    gl.uniform1f(uLoc(progInk, 'uHandoff'), spI.handoff);
-    gl.uniform1f(uLoc(progInk, 'uBiasMax'),
+    gl.uniform1f(ulI.uPersp, isPersp() ? 1 : 0);
+    gl.uniform1f(ulI.uFL, focalLength());
+    gl.uniform1f(ulI.uShowRibbon, showRibbon ? 1 : 0);
+    gl.uniform1f(ulI.uShowSticks, showSticks ? 1 : 0);
+    gl.uniform1f(ulI.uWidth, spI.inkWidth * pixelRatio);
+    gl.uniform1f(ulI.uBias, spI.inkBias);
+    gl.uniform1f(ulI.uInkTint, spI.outlineTint || 0);
+    gl.uniform1f(ulI.uHandoff, spI.handoff);
+    gl.uniform1f(ulI.uBiasMax,
         spI.biasMax);
-    gl.uniform1f(uLoc(progInk, 'uInkBase'), INK_BASE);
-    gl.uniform1f(uLoc(progInk, 'uInkFloor'),
+    gl.uniform1f(ulI.uInkBase, INK_BASE);
+    gl.uniform1f(ulI.uInkFloor,
         1 - (1 - (spI.depthFloor === undefined ? 1 : spI.depthFloor)) * 0.35);
-    gl.uniform3f(uLoc(progInk, 'uPaperInk'), PAPER[0], PAPER[1], PAPER[2]);
+    gl.uniform3f(ulI.uPaperInk, PAPER[0], PAPER[1], PAPER[2]);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, palTex);
-    gl.uniform1i(uLoc(progInk, 'uPal'), 1);
-    gl.uniform1f(uLoc(progInk, 'uPalW'), palTex ? palW : 0);
+    gl.uniform1i(ulI.uPal, 1);
+    gl.uniform1f(ulI.uPalW, palTex ? palW : 0);
     gl.activeTexture(gl.TEXTURE0);
     bindPaper(progInk, cv, spI.pencil);
     const tmI = tmStart('c2-ink');
@@ -10237,10 +10388,12 @@ function restoreMeshGL(m, hasEdges) {
         gl.bindBuffer(gl.ARRAY_BUFFER, bufInk);
         gl.bufferData(gl.ARRAY_BUFFER, m.edges, gl.STATIC_DRAW);
     }
+    if (m._inMeshCache) adjustMeshEntryRefs(m, -1);
     m.glFillBuf = buf3;
     m.glEdgeBuf = hasEdges ? bufInk : null;
     m.glPalTex = null; m.glPalW = 0; m.glPalH = 0; m.glPalSig = '';
     m.glVisTex = null; m.glVisW = 0; m.glVisH = 0; m.glVisData = null; m.glVisStamp = '';
+    if (m._inMeshCache) adjustMeshEntryRefs(m, 1);
     return true;
 }
 
@@ -10888,7 +11041,6 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
             setResidueMap({ nBase: renderer.coords.length,
                 sidechainMap: renderer.sidechainMap || null });
             setSize(displayWidth, displayHeight);
-            if (typeof renderer._ensureRotated === 'function') renderer._ensureRotated();
             const wantPalSig = palSigOf(renderer, colors);
             if (!palTex || appPalSig !== wantPalSig) {
                 recolour();
@@ -11823,10 +11975,12 @@ function captureTube(sig) {
 
 function evictTubeCache(protectedKey) {
     if (meshCacheMaxEntries <= 0 || meshCacheMaxBytes <= 0) {
-        for (const entry of tubeCache.values()) freeTubeGL(entry);
-        if (spareTube && !tubeCache.has(spareTube.cacheKey || spareTube.sig)) freeTubeGL(spareTube);
+        const entries = Array.from(tubeCache.values());
+        const sp = spareTube;
         spareTube = null;
         tubeCacheClear();
+        for (const entry of entries) freeTubeGL(entry);
+        if (sp) freeTubeGL(sp);
         return;
     }
     if (tubeCache.size <= meshCacheMaxEntries && tubeCacheBytesTotal <= meshCacheMaxBytes) return;
@@ -11866,6 +12020,10 @@ function activateTube(m) {
         }
         gl.bindBuffer(gl.ARRAY_BUFFER, bufTube);
         gl.bufferData(gl.ARRAY_BUFFER, m.data, gl.STATIC_DRAW);
+        if (m._inTubeCache) {
+            decRef(cachedTubeRefs.glTubeBuf, m.glTubeBuf);
+            incRef(cachedTubeRefs.glTubeBuf, bufTube);
+        }
         m.glTubeBuf = bufTube;
     } else {
         return false;
@@ -12639,10 +12797,12 @@ const voViewers = new Set();
 const voSlots = new Map();
 const voDrew = new Set();
 let voDirty = true;
+let voGeomDirty = true;
+let voHasClipOrPinned = false;
 let voNeedsClear = true;
 let voTickMeasured = false;
 let voW = 0, voH = 0, voCssW = 0, voCssH = 0, voDprX = 1, voDprY = 1;
-let voLastSX = 0, voLastSY = 0, voLastIW = 0, voLastIH = 0;
+let voLastSX = 0, voLastSY = 0, voLastIW = 0, voLastIH = 0, voLastDPR = 1;
 let voLastAppCss = '';
 let voListenersAttached = false;
 let voHooksAttached = false;
@@ -12914,13 +13074,17 @@ function syncDirectGroupCss() {
 function clipAncestorsOf(cv) {
     if (cv.__voClipAncestors) return cv.__voClipAncestors;
     const out = [];
+    let pinned = false;
     let el = cv.parentElement;
     while (el && el !== document.body && el !== document.documentElement) {
         const st = getComputedStyle(el);
         const ox = st.overflowX, oy = st.overflowY;
+        const pos = st.position;
         if ((ox && ox !== 'visible') || (oy && oy !== 'visible')) out.push(el);
+        if (pos === 'fixed' || pos === 'sticky') pinned = true;
         el = el.parentElement;
     }
+    cv.__voHasPinned = pinned;
     cv.__voClipAncestors = out;
     return out;
 }
@@ -12935,9 +13099,10 @@ function wakeViewportOverlayViewers(exceptRenderer) {
     }
 }
 
-function onViewportOverlayInvalidate() {
+function onViewportOverlayInvalidate(isGeom) {
     if (!viewportOverlayOn) return;
     voDirty = true;
+    if (isGeom) voGeomDirty = true;
     voNeedsClear = true;
     if (typeof window !== 'undefined' && window.py2dmolScheduler) {
         const sched = window.py2dmolScheduler;
@@ -12960,10 +13125,14 @@ function beginViewportOverlayFrame() {
         const sy = window.scrollY || window.pageYOffset || 0;
         const iw = window.innerWidth || 0;
         const ih = window.innerHeight || 0;
-        if (sx !== voLastSX || sy !== voLastSY || iw !== voLastIW || ih !== voLastIH) {
+        const dprNow = window.devicePixelRatio || 1;
+        if (iw !== voLastIW || ih !== voLastIH || dprNow !== voLastDPR) {
+            voDirty = true;
+            voGeomDirty = true;
+            voNeedsClear = true;
+        } else if (sx !== voLastSX || sy !== voLastSY) {
             voDirty = true;
             voNeedsClear = true;
-            voLastSX = sx; voLastSY = sy; voLastIW = iw; voLastIH = ih;
         }
     }
     voDrew.clear();
@@ -12980,12 +13149,17 @@ function attachViewportOverlayListeners() {
     }
     if (voListenersAttached) return;
     voListenersAttached = true;
-    voScrollCb = () => onViewportOverlayInvalidate();
-    voResizeCb = () => onViewportOverlayInvalidate();
+    voScrollCb = (ev) => {
+        const t = ev && ev.target;
+        const isDocScroll = !t || t === document || t === window
+            || t === document.documentElement || t === document.body;
+        onViewportOverlayInvalidate(!isDocScroll);
+    };
+    voResizeCb = () => onViewportOverlayInvalidate(true);
     window.addEventListener('scroll', voScrollCb, { passive: true, capture: true });
     window.addEventListener('resize', voResizeCb, { passive: true });
     if (typeof ResizeObserver === 'function' && !voRO) {
-        voRO = new ResizeObserver(() => onViewportOverlayInvalidate());
+        voRO = new ResizeObserver(() => onViewportOverlayInvalidate(true));
         if (document.documentElement) voRO.observe(document.documentElement);
     }
     if (typeof MutationObserver === 'function' && !voMO && document.body) {
@@ -12996,10 +13170,15 @@ function attachViewportOverlayListeners() {
                 if (t === appCv || (t && t.__py2dmolVoCanvas)) continue;
                 if (t && t.nodeType === 1) {
                     for (const v of voViewers) {
-                        if (v && v.canvas) v.canvas.__voClipAncestors = null;
+                        if (v && v.canvas) {
+                            v.canvas.__voClipAncestors = null;
+                            v.canvas.__voHasPinned = false;
+                            v.__voPosChecked = false;
+                        }
                     }
                 }
                 voDirty = true;
+                voGeomDirty = true;
                 voNeedsClear = true;
                 break;
             }
@@ -13038,9 +13217,12 @@ function restoreVoViewerCss(v) {
     delete v.__voPos;
     delete v.__voZ;
     delete v.__voStaticPos;
+    delete v.__voPinned;
+    delete v.__voPosChecked;
     delete v.__voClearedOnce;
     delete cv.__py2dmolVoCanvas;
     delete cv.__voClipAncestors;
+    delete cv.__voHasPinned;
 }
 
 function leaveViewportOverlay(renderer) {
@@ -13048,6 +13230,7 @@ function leaveViewportOverlay(renderer) {
     voViewers.delete(renderer);
     voSlots.delete(renderer);
     voDrew.delete(renderer);
+    voGeomDirty = true;
     restoreVoViewerCss(renderer);
     if (viewportOverlayShown) voNeedsClear = true;
 }
@@ -13068,6 +13251,8 @@ function releaseViewportOverlay() {
     viewportOverlayUntil = 0;
     viewportOverlayShown = false;
     voDirty = true;
+    voGeomDirty = true;
+    voHasClipOrPinned = false;
     voNeedsClear = true;
     voTickMeasured = false;
     voLastAppCss = '';
@@ -13087,6 +13272,7 @@ function activateViewportOverlay(now, triggerRenderer) {
     viewportOverlayOn = true;
     viewportOverlayUntil = now + DIRECT_SUPPRESS_MS;
     voDirty = true;
+    voGeomDirty = true;
     voNeedsClear = true;
     releaseDirect();
     for (const m of voKnownViewers) {
@@ -13113,16 +13299,81 @@ function canUseViewportOverlay(renderer, ctx, compose) {
 function measureViewportOverlay(ensureRenderer) {
     if (typeof document === 'undefined' || typeof window === 'undefined' || !appCv) return false;
     if (ensureRenderer) voViewers.add(ensureRenderer);
-    const vwCss = Math.max(1, (document.documentElement && document.documentElement.clientWidth) || window.innerWidth || 1);
-    const vhCss = Math.max(1, (document.documentElement && document.documentElement.clientHeight) || window.innerHeight || 1);
+    const iwNow = window.innerWidth || 0;
+    const ihNow = window.innerHeight || 0;
     const dpr = window.devicePixelRatio || 1;
+    if (!voGeomDirty && !voHasClipOrPinned && viewportOverlayShown && voSlots.size > 0
+        && voW > 0 && voH > 0 && iwNow === voLastIW && ihNow === voLastIH
+        && dpr === voLastDPR && (!ensureRenderer || voSlots.has(ensureRenderer))) {
+        let allValid = (voViewers.size === voSlots.size);
+        if (allValid) {
+            for (const [v, s] of voSlots) {
+                const cv = v && v.canvas;
+                if (!v || v._disposed || !cv || !cv.isConnected || !v.__voStyled
+                    || cv.width !== s.canvasW || cv.height !== s.canvasH) {
+                    allValid = false;
+                    break;
+                }
+            }
+        }
+        if (allValid) {
+            const sx = window.scrollX || window.pageXOffset || 0;
+            const sy = window.scrollY || window.pageYOffset || 0;
+            voLastSX = sx;
+            voLastSY = sy;
+            let moved = false;
+            const newlyVisible = [];
+            for (const [v, s] of voSlots) {
+                const left = s.docLeft - sx;
+                const top = s.docTop - sy;
+                const cL = Math.max(0, s.clipDocL - sx);
+                const cT = Math.max(0, s.clipDocT - sy);
+                const cR = Math.min(voCssW, s.clipDocR - sx);
+                const cB = Math.min(voCssH, s.clipDocB - sy);
+                const vx = Math.round(left * voDprX);
+                const topPx = Math.round(top * voDprY);
+                const vy = voH - (topPx + s.vh);
+                const scX = Math.max(0, Math.round(cL * voDprX));
+                const scX1 = Math.min(voW, Math.round(cR * voDprX));
+                const scY = Math.max(0, voH - Math.round(cB * voDprY));
+                const scY1 = Math.min(voH, voH - Math.round(cT * voDprY));
+                const scW = Math.max(0, scX1 - scX);
+                const scH = Math.max(0, scY1 - scY);
+                const visible = (scW > 0 && scH > 0 && s.vw <= voW && s.vh <= voH && s.cssW > 0 && s.cssH > 0);
+                if (s.vx !== vx || s.vy !== vy || s.scX !== scX || s.scY !== scY
+                    || s.scW !== scW || s.scH !== scH || s.visible !== visible) {
+                    if (visible || s.visible) moved = true;
+                    if (!s.visible && visible) newlyVisible.push(v);
+                    s.vx = vx; s.vy = vy;
+                    s.scX = scX; s.scY = scY; s.scW = scW; s.scH = scH;
+                    s.visible = visible;
+                }
+            }
+            if (moved) voNeedsClear = true;
+            voDirty = false;
+            voTickMeasured = true;
+            if (moved && typeof window !== 'undefined' && window.py2dmolScheduler) {
+                wakeViewportOverlayViewers(ensureRenderer);
+            } else if (newlyVisible.length && typeof window !== 'undefined' && window.py2dmolScheduler) {
+                for (const v of newlyVisible) {
+                    if (v !== ensureRenderer) window.py2dmolScheduler.markDirty(v, 'vo-enter');
+                }
+            }
+            return true;
+        }
+    }
+
+    const vwCss = Math.max(1, (document.documentElement && document.documentElement.clientWidth) || iwNow || 1);
+    const vhCss = Math.max(1, (document.documentElement && document.documentElement.clientHeight) || ihNow || 1);
     voLastSX = window.scrollX || window.pageXOffset || 0;
     voLastSY = window.scrollY || window.pageYOffset || 0;
-    voLastIW = window.innerWidth || vwCss;
-    voLastIH = window.innerHeight || vhCss;
+    voLastIW = iwNow || vwCss;
+    voLastIH = ihNow || vhCss;
+    voLastDPR = dpr;
 
     // 1. Batched read phase: measure all active canvases before any style writes.
     const measured = [];
+    let anyClipOrPinned = false;
     for (const v of Array.from(voViewers)) {
         const cv = v && v.canvas;
         if (!v || v._disposed || !cv || !cv.isConnected || !(cv.width > 0 && cv.height > 0)) {
@@ -13134,14 +13385,18 @@ function measureViewportOverlay(ensureRenderer) {
         const ancs = clipAncestorsOf(cv);
         const ancRects = [];
         for (let i = 0; i < ancs.length; i++) ancRects.push(ancs[i].getBoundingClientRect());
-        let needsPosRead = false;
-        if (!v.__voStyled) {
-            v.__voPaper = cv.style.background;
-            v.__voPos = cv.style.position;
-            v.__voZ = cv.style.zIndex;
-            needsPosRead = (getComputedStyle(cv).position === 'static');
-            v.__voStaticPos = needsPosRead;
+        if (!v.__voStyled || !v.__voPosChecked) {
+            if (!v.__voStyled) {
+                v.__voPaper = cv.style.background;
+                v.__voPos = cv.style.position;
+                v.__voZ = cv.style.zIndex;
+            }
+            const cpos = getComputedStyle(cv).position;
+            if (!v.__voStyled) v.__voStaticPos = (cpos === 'static');
+            v.__voPinned = (cpos === 'fixed' || cpos === 'sticky');
+            v.__voPosChecked = true;
         }
+        if (v.__voPinned || cv.__voHasPinned) anyClipOrPinned = true;
         measured.push({ v, cv, cr, ancRects });
     }
 
@@ -13168,17 +13423,18 @@ function measureViewportOverlay(ensureRenderer) {
         const w = Math.max(1, Math.round(cw * scaleMul));
         const h = Math.max(1, Math.round(ch * scaleMul));
         const left = cr.left, top = cr.top;
-        let cL = Math.max(0, cr.left);
-        let cT = Math.max(0, cr.top);
-        let cR = Math.min(vwCss, cr.right);
-        let cB = Math.min(vhCss, cr.bottom);
+        let ancL = cr.left, ancT = cr.top, ancR = cr.right, ancB = cr.bottom;
         for (let k = 0; k < ancRects.length; k++) {
             const ar = ancRects[k];
-            if (ar.left > cL) cL = ar.left;
-            if (ar.top > cT) cT = ar.top;
-            if (ar.right < cR) cR = ar.right;
-            if (ar.bottom < cB) cB = ar.bottom;
+            if (ar.left > ancL) ancL = ar.left;
+            if (ar.top > ancT) ancT = ar.top;
+            if (ar.right < ancR) ancR = ar.right;
+            if (ar.bottom < ancB) ancB = ar.bottom;
         }
+        const cL = Math.max(0, ancL);
+        const cT = Math.max(0, ancT);
+        const cR = Math.min(vwCss, ancR);
+        const cB = Math.min(vhCss, ancB);
         const vx = Math.round(left * effDprX);
         const topPx = Math.round(top * effDprY);
         const vy = nextH - (topPx + h);
@@ -13198,10 +13454,18 @@ function measureViewportOverlay(ensureRenderer) {
         } else if (!prev && visible) {
             newlyVisible.push(v);
         }
-        voSlots.set(v, { vx, vy, vw: w, vh: h, canvasW: cw, canvasH: ch, scX: scX0, scY: scY0, scW, scH, visible });
+        voSlots.set(v, {
+            vx, vy, vw: w, vh: h, canvasW: cw, canvasH: ch,
+            scX: scX0, scY: scY0, scW, scH, visible,
+            docLeft: left + voLastSX, docTop: top + voLastSY,
+            clipDocL: ancL + voLastSX, clipDocT: ancT + voLastSY,
+            clipDocR: ancR + voLastSX, clipDocB: ancB + voLastSY,
+            cssW: cr.width, cssH: cr.height,
+        });
     }
 
     voW = nextW; voH = nextH; voCssW = vwCss; voCssH = vhCss; voDprX = effDprX; voDprY = effDprY;
+    voHasClipOrPinned = anyClipOrPinned;
 
     // 2. Batched write phase: apply canvas backing resize and CSS cleanly.
     if (appCv.width !== voW || appCv.height !== voH) {
@@ -13240,6 +13504,7 @@ function measureViewportOverlay(ensureRenderer) {
 
     if (moved) voNeedsClear = true;
     voDirty = false;
+    voGeomDirty = (measured.length === 0);
     voTickMeasured = true;
     if (moved && typeof window !== 'undefined' && window.py2dmolScheduler) {
         wakeViewportOverlayViewers(ensureRenderer);
@@ -13438,7 +13703,7 @@ function finishRenderTarget(renderer, ctx, compose, info) {
     } else if (!compose || compose.blit !== false) {
         blitApp(ctx, activeVX, activeVY, activeW, activeH);
         if (renderer && renderer.ctx === ctx) renderer._overlay2dDirty = true;
-        if (viewportOverlayShown) { voNeedsClear = true; voDirty = true; }
+        if (viewportOverlayShown) { voNeedsClear = true; voDirty = true; voGeomDirty = true; }
         if (m === 'scratch') scratchBlits++;
         else plainBlits++;
     }
@@ -13601,6 +13866,7 @@ function holdDirect() {
             }
             if (directHolds === 0 && viewportOverlayOn) {
                 voDirty = true;
+                voGeomDirty = true;
                 voNeedsClear = true;
                 wakeViewportOverlayViewers(null);
             }
@@ -13645,15 +13911,17 @@ function screenFrame(renderer, phase) {
     }
     if (viewportOverlayOn && voViewers.has(renderer) && !voDrew.has(renderer)) {
         const slot = voSlots.get(renderer);
-        if (slot && slot.visible && gl && appCv) {
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-            gl.enable(gl.SCISSOR_TEST);
-            gl.scissor(slot.scX, slot.scY, slot.scW, slot.scH);
-            gl.clearColor(0, 0, 0, 0);
-            gl.clear(gl.COLOR_BUFFER_BIT);
-            gl.disable(gl.SCISSOR_TEST);
+        if (slot && slot.visible) {
+            if (gl && appCv) {
+                gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                gl.enable(gl.SCISSOR_TEST);
+                gl.scissor(slot.scX, slot.scY, slot.scW, slot.scH);
+                gl.clearColor(0, 0, 0, 0);
+                gl.clear(gl.COLOR_BUFFER_BIT);
+                gl.disable(gl.SCISSOR_TEST);
+            }
+            restoreVoViewerCss(renderer);
         }
-        restoreVoViewerCss(renderer);
     }
 }
 function directPresent() {
