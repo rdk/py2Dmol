@@ -269,8 +269,6 @@ function facesOf(prims, prm, consume) {
             const pLp = p.Lp; const pRp = p.Rp;
             const pLm = p.Lm; const pRm = p.Rm;
             for (let k = 0; k + 1 < ns; k++) {
-                const shA = thinAt[k];
-                const shB = thinAt[k + 1];
                 const stK = stBase + k;
                 const gAVal = (hasSeam && (stK === seamAbs || stK === seamAbs + 1)) ? 1 : 0;
                 const gBVal = (hasSeam && (stK + 1 === seamAbs || stK + 1 === seamAbs + 1)) ? 1 : 0;
@@ -290,8 +288,8 @@ function facesOf(prims, prm, consume) {
                             : ((twoTone && !twoCand) ? baseIn : base),
                         cIn,
                         cOut: base,
-                        sheetA: (!isSide && shA) ? 1 : 0,
-                        sheetB: (!isSide && shB) ? 1 : 0,
+                        sheetA: (!isSide && thinAt[k]) ? 1 : 0,
+                        sheetB: (!isSide && thinAt[k + 1]) ? 1 : 0,
                         canTint: canTintInt,
                         iMul: (twoTone && !twoCand) ? 0.3 : 1,
                         side: isSide ? 1 : 0,
@@ -4739,15 +4737,14 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
                 const fwB = wSigned(frB, sideSign);
                 if (fwB) { nBx = fwB[0]; nBy = fwB[1]; nBz = fwB[2]; }
             }
-            let nfx = nAx, nfy = nAy, nfz = nAz;
-            if (isRibFace) {
-                if (pf && pf.nMean) { nfx = pf.nMean[0]; nfy = pf.nMean[1]; nfz = pf.nMean[2]; }
-            } else if (isRibSide) {
-                if (pf && pf.wMean) {
-                    nfx = sideSign * pf.wMean[0];
-                    nfy = sideSign * pf.wMean[1];
-                    nfz = sideSign * pf.wMean[2];
-                }
+            const nFlat = isRibFace ? ((pf && pf.nMean) || null) : null;
+            let nfx = nFlat ? nFlat[0] : nAx;
+            let nfy = nFlat ? nFlat[1] : nAy;
+            let nfz = nFlat ? nFlat[2] : nAz;
+            if (!isRibFace && isRibSide && pf && pf.wMean) {
+                nfx = sideSign * pf.wMean[0];
+                nfy = sideSign * pf.wMean[1];
+                nfz = sideSign * pf.wMean[2];
             }
             let tAx, tAy, tAz;
             if (frA && (isRibFace || isRibSide)) {
