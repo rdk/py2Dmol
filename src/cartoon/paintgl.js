@@ -4828,6 +4828,14 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
     mark('unprojectFrames');
     const pieceFrame = new Map();
     const pieceRails = new Map();
+    const unNorm = (v, sgn) => {
+        const vx = v[0], vy = v[1], vz = v[2];
+        const x = i00 * vx + i01 * vy + i02 * vz;
+        const y = i10 * vx + i11 * vy + i12 * vz;
+        const z = i20 * vx + i21 * vy + i22 * vz;
+        const k = sgn / (Math.sqrt(x * x + y * y + z * z) || 1);
+        return [x * k, y * k, z * k];
+    };
     for (let fi = 0; !SM && fi < faces.length; fi++) {
         const f = faces[fi];
         if (f.pieceId === undefined || f.surf !== 0) continue;
@@ -4838,37 +4846,35 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
         cornersInto(fi, f.q);
         if (SM) continue;               // the frames come from the table
         let e = pieceRails.get(f.pieceId);
-        if (!e) { e = { L: [], R: [], oB: f.oB, kAvg: f.kAvg }; pieceRails.set(f.pieceId, e); }
-        const s0 = f.st; const s1 = s0 + 1;
-        const c0 = CS[0]; const c1 = CS[1]; const c2 = CS[2]; const c3 = CS[3];
-        const l0 = e.L[s0];
-        if (l0) { l0[0] = c0[0]; l0[1] = c0[1]; l0[2] = c0[2]; }
-        else e.L[s0] = [c0[0], c0[1], c0[2]];
-        const r0 = e.R[s0];
-        if (r0) { r0[0] = c1[0]; r0[1] = c1[1]; r0[2] = c1[2]; }
-        else e.R[s0] = [c1[0], c1[1], c1[2]];
-        const l1 = e.L[s1];
-        if (l1) { l1[0] = c3[0]; l1[1] = c3[1]; l1[2] = c3[2]; }
-        else e.L[s1] = [c3[0], c3[1], c3[2]];
-        const r1 = e.R[s1];
-        if (r1) { r1[0] = c2[0]; r1[1] = c2[1]; r1[2] = c2[2]; }
-        else e.R[s1] = [c2[0], c2[1], c2[2]];
+        if (!e) { e = { L: null, R: null, oB: f.oB, kAvg: f.kAvg, frames: null }; pieceRails.set(f.pieceId, e); }
+        const st = f.st;
         if (f.ubA && f.waA && f.tvA) {
             if (!e.frames) e.frames = [];
-            // BACK OUT OF THE VIEW ROTATION, exactly as the corner positions
-            // are. mkRenderer hands the renderer coordinates that are ALREADY
-            // turned, so everything it computes - including this frame - comes
-            // back in the rotated frame, while the resident mesh is built in
-            // the unrotated one. Using them as-is rotates the lighting away
-            // from the geometry by the whole view matrix.
-            const un = (v) => normv(apply(inv, v));
-            // the width normal points centre->L (L is the +n corner), and `w`
-            // here is R - L, so it is stored negated
-            const neg = (v) => [-v[0], -v[1], -v[2]];
-            e.frames[f.st] = { n: un(f.ubA), t: un(f.tvA), w: neg(un(f.waA)) };
-            if (f.ubB) {
-                e.frames[f.st + 1] = { n: un(f.ubB), t: un(f.tvB), w: neg(un(f.waB)) };
+            const frArr = e.frames;
+            // Back out of the capture view rotation directly via scalar matrix elements.
+            // Note: previous station's ubB already populated st when consecutive.
+            if (!frArr[st]) {
+                frArr[st] = { n: unNorm(f.ubA, 1), t: unNorm(f.tvA, 1), w: unNorm(f.waA, -1) };
             }
+            if (f.ubB && !frArr[st + 1]) {
+                frArr[st + 1] = { n: unNorm(f.ubB, 1), t: unNorm(f.tvB, 1), w: unNorm(f.waB, -1) };
+            }
+        } else {
+            if (!e.L) { e.L = []; e.R = []; }
+            const s1 = st + 1;
+            const c0 = CS[0]; const c1 = CS[1]; const c2 = CS[2]; const c3 = CS[3];
+            const l0 = e.L[st];
+            if (l0) { l0[0] = c0[0]; l0[1] = c0[1]; l0[2] = c0[2]; }
+            else e.L[st] = [c0[0], c0[1], c0[2]];
+            const r0 = e.R[st];
+            if (r0) { r0[0] = c1[0]; r0[1] = c1[1]; r0[2] = c1[2]; }
+            else e.R[st] = [c1[0], c1[1], c1[2]];
+            const l1 = e.L[s1];
+            if (l1) { l1[0] = c3[0]; l1[1] = c3[1]; l1[2] = c3[2]; }
+            else e.L[s1] = [c3[0], c3[1], c3[2]];
+            const r1 = e.R[s1];
+            if (r1) { r1[0] = c2[0]; r1[1] = c2[1]; r1[2] = c2[2]; }
+            else e.R[s1] = [c2[0], c2[1], c2[2]];
         }
     }
     const cross = (a2, b2) => [a2[1] * b2[2] - a2[2] * b2[1],
@@ -4877,67 +4883,53 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
     const mid = (a2, b2) => [(a2[0] + b2[0]) / 2, (a2[1] + b2[1]) / 2, (a2[2] + b2[2]) / 2];
     mark('rails');
     for (const [id, e] of (SM ? [] : pieceRails)) {
-        const ns2 = e.L.length;
-        const cen = [];
-        for (let k = 0; k < ns2; k++) if (e.L[k] && e.R[k]) cen[k] = mid(e.L[k], e.R[k]);
-        const frames = [];
-        for (let k = 0; k < ns2; k++) {
-            if (!e.L[k] || !e.R[k]) continue;
-            const prev = cen[k - 1] || cen[k];
-            const next = cen[k + 1] || cen[k];
-            let t = sub(next, prev);
-            if (len3(t[0], t[1], t[2]) < 1e-9) t = [1, 0, 0];
-            const w = sub(e.R[k], e.L[k]);
-            // `n` is the BROAD face normal (+-b) and `w` the width direction,
-            // R MINUS L. Mind the sign: the renderer puts the L rail at +wa
-            // (`lp = P(1, 1)`, `rp = P(-1, 1)`) and defines oN as wa . view, so
-            // R - L runs along -wa and the L side's OUTWARD direction is minus
-            // this vector. Getting that backwards lights each band with its
-            // neighbour's value, which is worse than not interpolating at all
-            // and is what the first cut of this measured.
-            // THE RENDERER'S FRAME IF IT GAVE US ONE. Rebuilding it from the
-            // projected rails recovers a direction but not a SIGN - nothing in
-            // a drawing says which side of a ribbon was the outside - and each
-            // attempt to pin that sign afterwards got a different set of faces
-            // wrong. `_frameProbe` asks the renderer for the vector instead.
-            const src = e.frames && e.frames[k];
-            frames[k] = src
-                ? { n: src.n, t: src.t, w: src.w }
-                : { n: normv(cross(t, w)), t: normv(t), w: normv(w) };
-        }
-        // NOTHING TO DECIDE when the frame came from the renderer: its sign is
-        // the one every captured dot product was taken against, so it is right
-        // by construction. Only a rebuilt frame needs making self-consistent -
-        // and a rebuilt frame's overall sign is simply not recoverable from a
-        // projected drawing, which is what three failed attempts established.
-        if (!e.frames) {
-            let ref = null;
-            for (let k = 0; k < ns2; k++) if (frames[k]) { ref = frames[k].n; break; }
-            if (ref) {
-                for (const fr of frames) {
-                    if (!fr) continue;
-                    if (dotv(fr.n, ref) < 0) fr.n = [-fr.n[0], -fr.n[1], -fr.n[2]];
+        let frames = e.frames;
+        if (!frames || e.L) {
+            const eL = e.L || [];
+            const eR = e.R || [];
+            const ns2 = Math.max(eL.length, frames ? frames.length : 0);
+            const cen = new Array(ns2);
+            for (let k = 0; k < eL.length; k++) if (eL[k] && eR[k]) cen[k] = mid(eL[k], eR[k]);
+            const built = new Array(ns2);
+            for (let k = 0; k < ns2; k++) {
+                const src = frames && frames[k];
+                if (src) { built[k] = src; continue; }
+                if (!eL[k] || !eR[k]) continue;
+                const prev = cen[k - 1] || cen[k];
+                const next = cen[k + 1] || cen[k];
+                let t = sub(next, prev);
+                if (len3(t[0], t[1], t[2]) < 1e-9) t = [1, 0, 0];
+                const w = sub(eR[k], eL[k]);
+                built[k] = { n: normv(cross(t, w)), t: normv(t), w: normv(w) };
+            }
+            frames = built;
+            if (!e.frames) {
+                let ref = null;
+                for (let k = 0; k < ns2; k++) if (frames[k]) { ref = frames[k].n; break; }
+                if (ref) {
+                    for (let k = 0; k < ns2; k++) {
+                        const fr = frames[k];
+                        if (fr && dotv(fr.n, ref) < 0) fr.n = [-fr.n[0], -fr.n[1], -fr.n[2]];
+                    }
                 }
             }
         }
-        // THE PIECE MEAN OUTWARD DIRECTION, for the flat path. The reference
-        // quantises ONE value per piece per side; the shader quantises what
-        // reaches the fragment. Feed it a per-quad value and the two snap to
-        // different bands wherever the quad disagrees with the piece - a
-        // difference that simply averaged out before quantisation existed.
-        let wm = [0, 0, 0];
-        let nm = [0, 0, 0];
-        for (const fr of frames) if (fr) { wm[0] += fr.w[0]; wm[1] += fr.w[1]; wm[2] += fr.w[2]; }
-        // ...AND THE SAME FOR THE BROAD FACES, which is what this comment was
-        // about all along and only the sides ever got. A flat broad face took
-        // its own station's normal, so consecutive quads of one piece quantised
-        // into different bands and every station boundary came out as a step -
-        // the ribbon visibly darker between positions with Smooth off, which is
-        // the default in plain cartoon.
-        for (const fr of frames) if (fr) { nm[0] += fr.n[0]; nm[1] += fr.n[1]; nm[2] += fr.n[2]; }
-        pieceFrame.set(id, { frames, oB: e.oB, wMean: normv(wm), nMean: normv(nm) });
-        // the rails for this piece have now become its frames, and the two
-        // arrays of corner points behind them are nobody's business after that
+        let wm0 = 0, wm1 = 0, wm2 = 0;
+        let nm0 = 0, nm1 = 0, nm2 = 0;
+        for (let k = 0; k < frames.length; k++) {
+            const fr = frames[k];
+            if (!fr) continue;
+            const wv = fr.w; const nv = fr.n;
+            wm0 += wv[0]; wm1 += wv[1]; wm2 += wv[2];
+            nm0 += nv[0]; nm1 += nv[1]; nm2 += nv[2];
+        }
+        const wl = Math.sqrt(wm0 * wm0 + wm1 * wm1 + wm2 * wm2) || 1;
+        const nl2 = Math.sqrt(nm0 * nm0 + nm1 * nm1 + nm2 * nm2) || 1;
+        pieceFrame.set(id, {
+            frames, oB: e.oB,
+            wMean: [wm0 / wl, wm1 / wl, wm2 / wl],
+            nMean: [nm0 / nl2, nm1 / nl2, nm2 / nl2],
+        });
         e.L = null; e.R = null; e.frames = null;
     }
 
@@ -5278,10 +5270,10 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
         // `aBaseIn` went with it - it was bound and uploaded and never read.
         const fo = f._outN || nA;              // outward normal, for culling
         const nf = f._nFlat || nA;             // flat shading normal
-        for (let i = 0; i < 4; i++) {          // the quad's corners
-            const q = mb + i * 3;
-            data[o++] = M[q]; data[o++] = M[q + 1]; data[o++] = M[q + 2];
-        }
+        data[o++] = M[mb]; data[o++] = M[mb + 1]; data[o++] = M[mb + 2];
+        data[o++] = M[mb + 3]; data[o++] = M[mb + 4]; data[o++] = M[mb + 5];
+        data[o++] = M[mb + 6]; data[o++] = M[mb + 7]; data[o++] = M[mb + 8];
+        data[o++] = M[mb + 9]; data[o++] = M[mb + 10]; data[o++] = M[mb + 11];
         data[o++] = nA[0]; data[o++] = nA[1]; data[o++] = nA[2];
         data[o++] = nB[0]; data[o++] = nB[1]; data[o++] = nB[2];
         data[o++] = tA[0]; data[o++] = tA[1]; data[o++] = tA[2];
@@ -5303,10 +5295,19 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
         data[o++] = (f.two ? 1 : 0) + (f.unlit ? 2 : 0) + (f.plate ? 4 : 0)
             + (f.disc ? 8 : 0);
         data[o++] = f.sheetB ? 1 : 0;
-        for (let qi = 0; qi < f.q.length; qi++) {
-            const z = f.q[qi][2];
-            if (z < zMin) zMin = z;
-            if (z > zMax) zMax = z;
+        const fq = f.q;
+        if (fq.length === 4) {
+            const z0 = fq[0][2], z1 = fq[1][2], z2 = fq[2][2], z3 = fq[3][2];
+            if (z0 < zMin) zMin = z0; if (z0 > zMax) zMax = z0;
+            if (z1 < zMin) zMin = z1; if (z1 > zMax) zMax = z1;
+            if (z2 < zMin) zMin = z2; if (z2 > zMax) zMax = z2;
+            if (z3 < zMin) zMin = z3; if (z3 > zMax) zMax = z3;
+        } else {
+            for (let qi = 0; qi < fq.length; qi++) {
+                const z = fq[qi][2];
+                if (z < zMin) zMin = z;
+                if (z > zMax) zMax = z;
+            }
         }
         // THE LAST READ OF THE VIEW-SPACE CORNERS, so let them go. They are
         // the PRIM's own arrays - four three-element arrays a face, which the
@@ -5380,7 +5381,6 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
         // (tests/edge_phases.py), and this is the half of it that is provably
         // wasted.
         //
-        const normDonor = new Map();
         let hasStepQuad = false;
         let nCaps = 0; let nRibs = 0;
         for (let fi = 0; fi < faces.length; fi++) {
@@ -5388,14 +5388,17 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
             if (f.surf !== undefined) {
                 if (f.surf >= 4) nCaps += 1; else nRibs += 1;
             }
-            if (f.gA && f.gB) {
-                hasStepQuad = true;
-            } else if (f.pieceId !== undefined && f.surf !== undefined && f._inkN) {
-                const k2 = f.pieceId * 16 + f.surf;
-                if (!normDonor.has(k2)) normDonor.set(k2, f._inkN);
-            }
+            if (f.gA && f.gB) hasStepQuad = true;
         }
         if (hasStepQuad) {
+            const normDonor = new Map();
+            for (let fi = 0; fi < faces.length; fi++) {
+                const f = faces[fi];
+                if (!(f.gA && f.gB) && f.pieceId !== undefined && f.surf !== undefined && f._inkN) {
+                    const k2 = f.pieceId * 16 + f.surf;
+                    if (!normDonor.has(k2)) normDonor.set(k2, f._inkN);
+                }
+            }
             for (let fi = 0; fi < faces.length; fi++) {
                 const f = faces[fi];
                 if (!(f.gA && f.gB)) continue;
@@ -5421,10 +5424,10 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
                 const f = faces[fi];
                 if (!hasM[fi]) continue;
                 const base = fi * 12;
-                const c0 = hashAt(base);
-                const c1 = hashAt(base + 3);
-                const c2 = hashAt(base + 6);
-                const c3 = hashAt(base + 9);
+                const c0 = (Math.imul(Math.round(M[base] * hashQ), 73856093) ^ Math.imul(Math.round(M[base + 1] * hashQ), 19349663) ^ Math.imul(Math.round(M[base + 2] * hashQ), 83492791)) >>> 0;
+                const c1 = (Math.imul(Math.round(M[base + 3] * hashQ), 73856093) ^ Math.imul(Math.round(M[base + 4] * hashQ), 19349663) ^ Math.imul(Math.round(M[base + 5] * hashQ), 83492791)) >>> 0;
+                const c2 = (Math.imul(Math.round(M[base + 6] * hashQ), 73856093) ^ Math.imul(Math.round(M[base + 7] * hashQ), 19349663) ^ Math.imul(Math.round(M[base + 8] * hashQ), 83492791)) >>> 0;
+                const c3 = (Math.imul(Math.round(M[base + 9] * hashQ), 73856093) ^ Math.imul(Math.round(M[base + 10] * hashQ), 19349663) ^ Math.imul(Math.round(M[base + 11] * hashQ), 83492791)) >>> 0;
                 const hb = fi * 4;
                 H[hb] = c0; H[hb + 1] = c1; H[hb + 2] = c2; H[hb + 3] = c3;
                 hasH[fi] = 1;

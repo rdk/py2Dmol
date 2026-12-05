@@ -7378,24 +7378,24 @@ function drawRun(runIdx, ctx) {
             // skewed wedge instead of a rectangle. Backfill leading
             // undefined sides from the first well-defined one (trailing
             // ones already forward-fill from their predecessor).
-            const rawSides = [];
-            for (let i = lo; i <= hi; i++) {
-                rawSides.push(sideOf(i, lo, hi, cyclic));
+            sides = new Array(span);
+            let firstDef = -1;
+            for (let j = 0, i = lo; i <= hi; i++, j++) {
+                const s = sideOf(i, lo, hi, cyclic);
+                sides[j] = s;
+                if (firstDef < 0 && s) firstDef = j;
             }
-            let firstDef = rawSides.findIndex((s) => s);
-            if (firstDef < 0) firstDef = 0;
-            for (let j = 0; j < firstDef; j++) {
-                rawSides[j] = rawSides[firstDef];
+            if (firstDef > 0) {
+                const defS = sides[firstDef];
+                for (let j = 0; j < firstDef; j++) sides[j] = defS;
             }
-            // Keep the ribbon face continuous: flip a side vector that reversed.
-            sides = [];
             let prevSide = null;
-            for (let j = 0; j < rawSides.length; j++) {
-                let sv = rawSides[j] || prevSide || [0, 0, 1];
+            for (let j = 0; j < sides.length; j++) {
+                let sv = sides[j] || prevSide || [0, 0, 1];
                 if (prevSide && (sv[0] * prevSide[0] + sv[1] * prevSide[1] + sv[2] * prevSide[2]) < 0) {
                     sv = [-sv[0], -sv[1], -sv[2]];
                 }
-                sides.push(sv);
+                sides[j] = sv;
                 prevSide = sv;
             }
             // NUCLEIC FRAME. A PAIRED residue takes its frame from its
