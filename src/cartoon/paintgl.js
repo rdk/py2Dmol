@@ -4089,8 +4089,10 @@ function detachCachedVisTex(preserveContents) {
 function ensureVisTexture(n) {
     const w = Math.min(4096, Math.max(1, n));
     const h = Math.ceil(n / w) || 1;
+    const ownedActive = !!(visTex && ((activeCacheEntry && activeCacheEntry.glVisTex === visTex)
+        || (activeTubeEntry && activeTubeEntry.glVisTex === visTex)));
     const shared = isCachedHandle('glVisTex', visTex);
-    if (visTex && !shared && visW === w && visH === h) return;
+    if (visTex && (!shared || ownedActive) && visW === w && visH === h) return;
     activeCacheEntry = null; activeTubeEntry = null;
     visW = w; visH = h;
     visData = makeDefaultVisData(w * h, 255);
