@@ -8493,6 +8493,7 @@ function setStationDraw(on) { stationDraw = !!on; }
 // the writes are recorded instead. getActiveUniform and getUniformLocation are
 // answered from Chrome's client-side copy of the program and cost nothing.
 const uniformShadow = new WeakMap();
+let glContextId = 1;
 const UNIFORM_SETTERS = ['uniform1f', 'uniform2f', 'uniform3f', 'uniform4f',
     'uniform1i', 'uniform2i', 'uniform3i', 'uniform4i',
     'uniform1ui', 'uniform2ui', 'uniform3ui', 'uniform4ui',
@@ -8505,13 +8506,31 @@ const UNIFORM_SETTERS = ['uniform1f', 'uniform2f', 'uniform3f', 'uniform4f',
 function shadowUniforms(g) {
     if (g.__py2dmolShadow) return;
     g.__py2dmolShadow = true;
+    const ctxId = ++glContextId;
+    g.__py2dmolCtxId = ctxId;
+    // Track module-owned buffer/texture lifetimes locally to avoid synchronous Chromium GPU-process IPC on isBuffer/isTexture.
+    const origCreateBuf = g.createBuffer.bind(g);
+    const origDeleteBuf = g.deleteBuffer.bind(g);
+    const origIsBuf = g.isBuffer.bind(g);
+    const origCreateTex = g.createTexture.bind(g);
+    const origDeleteTex = g.deleteTexture.bind(g);
+    const origIsTex = g.isTexture.bind(g);
+    g.createBuffer = () => { const b = origCreateBuf(); if (b) b._glCtxId = g.__py2dmolCtxId; return b; };
+    g.deleteBuffer = (b) => { if (b) b._glCtxId = 0; return origDeleteBuf(b); };
+    g.isBuffer = (b) => (b && b._glCtxId !== undefined) ? (b._glCtxId === g.__py2dmolCtxId) : origIsBuf(b);
+    g.createTexture = () => { const t = origCreateTex(); if (t) t._glCtxId = g.__py2dmolCtxId; return t; };
+    g.deleteTexture = (t) => { if (t) t._glCtxId = 0; return origDeleteTex(t); };
+    g.isTexture = (t) => (t && t._glCtxId !== undefined) ? (t._glCtxId === g.__py2dmolCtxId) : origIsTex(t);
     // a location is a fresh object per lookup and does not say whose it is
     const owner = new WeakMap();
     const locCache = new WeakMap();
+    const attribCache = new WeakMap();
     const getLoc = g.getUniformLocation.bind(g);
+    const getAttr = g.getAttribLocation.bind(g);
     const origLink = g.linkProgram.bind(g);
     g.linkProgram = (p) => {
         locCache.delete(p);
+        attribCache.delete(p);
         return origLink(p);
     };
     g.getUniformLocation = (p, name) => {
@@ -8522,6 +8541,16 @@ function shadowUniforms(g) {
             loc = getLoc(p, name);
             pm.set(name, loc);
             if (loc) owner.set(loc, [p, String(name).replace(/\[0\]$/, '')]);
+        }
+        return loc;
+    };
+    g.getAttribLocation = (p, name) => {
+        let pm = attribCache.get(p);
+        if (!pm) attribCache.set(p, pm = new Map());
+        let loc = pm.get(name);
+        if (loc === undefined) {
+            loc = getAttr(p, name);
+            pm.set(name, loc);
         }
         return loc;
     };
@@ -13004,6 +13033,7 @@ function getResident() { return resident; }
 function clearResident() { resident = null; }
 function hasGL() { return !!gl; }
 function clearGL() {
+    if (gl) gl.__py2dmolCtxId = 0;
     gl = null; spareMesh = null; meshCache.clear();
     tubeLive = null; spareTube = null; tubeCache.clear(); tubeSig = null; bufTube = null;
     lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false; visStamp = ''; visStateStamp = '';
