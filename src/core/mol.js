@@ -13824,9 +13824,10 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 if (ctx.canvas) ctx.canvas._gpuOverlayClean = false;
             };
             let need2DClear = !!(ctx && ctx.canvas && ctx === this.ctx
-                && ctx.canvas._gpuOverlayClean && this.gpuDrewLastFrame
+                && (ctx.canvas._gpuOverlayClean || ctx.canvas._wgpuOverlayClean)
+                && (this.gpuDrewLastFrame || ctx.canvas._wgpuOverlayClean)
                 && overlays && !this._exportPxScale && !this.isTransparent
-                && this.useGPU === true && !this.drawMode);
+                && (this.useGPU === true || ctx.canvas._wgpuOverlayClean) && !this.drawMode);
             const ensure2DClear = () => { if (need2DClear) { need2DClear = false; clear2D(); } };
             if (!need2DClear) clear2D();
 
@@ -14565,8 +14566,9 @@ function initializePy2DmolViewer(containerElement, viewerId) {
 
         // Main animation loop (invoked by py2dmolScheduler only when dirty or active)
         animate() {
-            let needsRender = !!this._pendingSoon;
-            const renderReason = this._pendingSoon ? (this._soonReason || 'scheduled') : 'animate loop';
+            const hadPendingSoon = !!this._pendingSoon;
+            let needsRender = hadPendingSoon;
+            const renderReason = hadPendingSoon ? (this._soonReason || 'scheduled') : 'animate loop';
             this._pendingSoon = false;
             this._zoomRaf = null;
 
@@ -14691,7 +14693,12 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 } else {
                     this._renderOwed = false;
                     if (this._unseenRO) { this._unseenRO.disconnect(); this._unseenRO = null; }
-                    this.render(renderReason);
+                    this._pureSpinTick = !hadPendingSoon && (previousFrame === currentFrame) && (renderReason === 'animate loop');
+                    try {
+                        this.render(renderReason);
+                    } finally {
+                        this._pureSpinTick = false;
+                    }
                     if (previousFrame !== currentFrame) {
                         this.lastRenderedFrame = currentFrame;
                     }

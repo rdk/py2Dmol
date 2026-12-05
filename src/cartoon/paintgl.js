@@ -9485,7 +9485,22 @@ function coordsProbe(co) {
 // moves.
 function signatureOf(r, w, h, colors, topological) {
     const o = r.objectsData && r.objectsData[r.currentObjectName];
-    return sharedGeometryKey(r, topological).concat([
+    const vs = r.viewerState;
+    const hLen = (colors && colors.halves) ? colors.halves.length : -1;
+    const cLen = r.coords ? r.coords.length : 0;
+    const sc = r._spinSigCache;
+    if (r._pureSpinTick && !topological && sc
+        && sc.w === w && sc.h === h && sc.colors === colors && sc.o === o
+        && sc.objName === r.currentObjectName && sc.cLen === cLen && sc.hLen === hLen
+        && sc.ext === (vs && vs.extent) && sc.zoom === (vs && vs.zoom)
+        && sc.thick === r.cartoonThickness && sc.flat === r.cartoonSheetFlat
+        && sc.det === r.cartoonDetail && sc.arr === r.cartoonArrows
+        && sc.rich === r.cartoonRichardson && sc.cStyle === r.cartoonStyle
+        && sc.outM === r.outlineMode && sc.outW === r.relativeOutlineWidth
+        && sc.na === r.naSmooth && sc.bp === r.cartoonBasePlates) {
+        return sc.sig;
+    }
+    const sig = sharedGeometryKey(r, topological).concat([
         // the extent of what is DRAWN - the merge has its own, and the camera
         // scale is built from it.
         //
@@ -9666,6 +9681,18 @@ function signatureOf(r, w, h, colors, topological) {
         ...(topological ? [] : [r.naSmooth === false ? 'naraw' : 'nasmooth']),
         r.cartoonBasePlates === false ? 'noplates' : 'plates',
     ]).join('|');
+    if (!topological) {
+        r._spinSigCache = {
+            w, h, colors, o, objName: r.currentObjectName, cLen, hLen,
+            ext: vs && vs.extent, zoom: vs && vs.zoom,
+            thick: r.cartoonThickness, flat: r.cartoonSheetFlat,
+            det: r.cartoonDetail, arr: r.cartoonArrows,
+            rich: r.cartoonRichardson, cStyle: r.cartoonStyle,
+            outM: r.outlineMode, outW: r.relativeOutlineWidth,
+            na: r.naSmooth, bp: r.cartoonBasePlates, sig,
+        };
+    }
+    return sig;
 }
 
 // ONE 2D RENDER WITH THE PAINTER SWITCHED OFF. The three hooks are set and
@@ -10632,6 +10659,37 @@ function buildWgpuFrameHelpers(WGPU, renderer, we) {
     };
 }
 
+function wgpuSpinFastMatch(we, renderer, w, h, displayWidth, displayHeight, colors) {
+    if (!renderer._pureSpinTick || !we || !we.fastOk || we.kind !== 'fill' || !we.frameBuf) return false;
+    const vs = renderer.viewerState;
+    const vc = vs && vs.center;
+    const f = we.fastMeta;
+    if (!f || f.w !== w || f.h !== h || f.dw !== displayWidth || f.dh !== displayHeight
+        || f.colors !== colors || f.coords !== renderer.coords
+        || f.cLen !== (renderer.coords ? renderer.coords.length : 0)
+        || f.objName !== renderer.currentObjectName
+        || f.zoom !== (vs && vs.zoom) || f.ext !== (vs && vs.extent)
+        || f.ortho !== (vs && vs.ortho) || f.fl !== (vs && vs.focalLength)
+        || f.vcOn !== !!vc || (vc && (f.vcX !== vc.x || f.vcY !== vc.y || f.vcZ !== vc.z))
+        || f.bg !== renderer.backgroundColor || f.trans !== renderer.isTransparent
+        || f.shad !== renderer.shadowEnabled || f.outM !== renderer.outlineMode
+        || f.outW !== renderer.relativeOutlineWidth || f.stP !== renderer.stylePreset
+        || f.cStyle !== renderer.cartoonStyle || f.cRich !== renderer.cartoonRichardson
+        || f.cSmooth !== renderer.cartoonSmooth || f.cThick !== renderer.cartoonThickness
+        || f.cFlat !== renderer.cartoonSheetFlat || f.cDet !== renderer.cartoonDetail
+        || f.cArr !== renderer.cartoonArrows || f.cPen !== renderer.cartoonPencil
+        || f.cSh !== renderer.cartoonShadeAmount || f.cHi !== renderer.cartoonHiGain
+        || f.cKn !== renderer.cartoonKnee || f.cIn !== renderer.cartoonInnerShade
+        || f.cDf !== renderer.cartoonDepthFloor
+        || f.visV !== (renderer._opacityVersion || 0)
+        || f.hlV !== (renderer._highlightStateVersion || 0)
+        || f.cNear !== renderer.clipNear || f.cFar !== renderer.clipFar
+        || f.showR !== showRibbon || f.showS !== showSticks) {
+        return false;
+    }
+    return true;
+}
+
 function renderAppWgpu(WGPU, renderer, ctx, displayWidth, displayHeight, colors) {
     if (!ctx || !ctx.canvas || ctx.getSerializedSvg) return false;
     const w = ctx.canvas.width;
@@ -10640,6 +10698,41 @@ function renderAppWgpu(WGPU, renderer, ctx, displayWidth, displayHeight, colors)
     if (WGPU.mode() === 'off') WGPU.init();
 
     const rot = (renderer.viewerState && renderer.viewerState.rotation) || [[1,0,0],[0,1,0],[0,0,1]];
+    const we = WGPU.getEntry(renderer);
+    if (wgpuSpinFastMatch(we, renderer, w, h, displayWidth, displayHeight, colors)) {
+        const fb = we.frameBuf;
+        const sh = fb.shift;
+        const dz = rot[2][0] * sh[0] + rot[2][1] * sh[1] + rot[2][2] * sh[2];
+        const zBaseMin = we.zMin !== undefined ? we.zMin : -we.rad;
+        const zBaseMax = we.zMax !== undefined ? we.zMax : we.rad;
+        const zMin = zBaseMin + dz;
+        const zMax = zBaseMax + dz;
+        let shadeMin = zMin, shadeMax = zMax;
+        if (fb.prm.depthFloor < 0.999 || fb.inkFloor < 0.999) {
+            let sLo = Infinity, sHi = -Infinity;
+            const hc = we.hull || we.cen;
+            if (hc) {
+                const a = rot[2][0], b = rot[2][1], d = rot[2][2];
+                for (let i = 0; i < hc.length; i += 3) {
+                    const z = a * hc[i] + b * hc[i + 1] + d * hc[i + 2];
+                    if (z < sLo) sLo = z;
+                    if (z > sHi) sHi = z;
+                }
+            }
+            if (!(sHi > sLo)) { sLo = we.zMin; sHi = we.zMax; }
+            shadeMin = sLo + dz; shadeMax = sHi + dz;
+        }
+        fb.isSpin = true;
+        fb.rot = rot;
+        fb.zMin = zMin;
+        fb.zMax = zMax;
+        fb.shadeMin = shadeMin;
+        fb.shadeMax = shadeMax;
+        renderer._viewScale = we.fastMeta.viewScale;
+        WGPU.queueDraw(renderer, fb);
+        return true;
+    }
+
     setRot(rot);
     setOrtho(renderer.viewerState && renderer.viewerState.ortho);
     setZoomExact((renderer.viewerState && renderer.viewerState.zoom) || 1);
@@ -10654,7 +10747,6 @@ function renderAppWgpu(WGPU, renderer, ctx, displayWidth, displayHeight, colors)
     const prm = paramsFromRenderer(renderer);
 
     const sigBody = signatureOf(renderer, 0, 0, colors);
-    const we = WGPU.getEntry(renderer);
     const fh = buildWgpuFrameHelpers(WGPU, renderer, we);
     setPaper(fh.paper, fh.inkBase);
 
@@ -10749,37 +10841,57 @@ function renderAppWgpu(WGPU, renderer, ctx, displayWidth, displayHeight, colors)
     const dz = rot[2][0] * sh[0] + rot[2][1] * sh[1] + rot[2][2] * sh[2];
     const zMin = (we.zMin !== undefined ? we.zMin : -we.rad) + dz;
     const zMax = (we.zMax !== undefined ? we.zMax : we.rad) + dz;
+    const inkFloor = 1 - (1 - (prm.depthFloor === undefined ? 1 : prm.depthFloor)) * 0.35;
     let sLo = Infinity, sHi = -Infinity;
-    const hc = we.hull || we.cen;
-    if (hc) {
-        const a = rot[2][0], b = rot[2][1], d = rot[2][2];
-        for (let i = 0; i < hc.length; i += 3) {
-            const z = a * hc[i] + b * hc[i + 1] + d * hc[i + 2];
-            if (z < sLo) sLo = z;
-            if (z > sHi) sHi = z;
+    if (prm.depthFloor < 0.999 || inkFloor < 0.999) {
+        const hc = we.hull || we.cen;
+        if (hc) {
+            const a = rot[2][0], b = rot[2][1], d = rot[2][2];
+            for (let i = 0; i < hc.length; i += 3) {
+                const z = a * hc[i] + b * hc[i + 1] + d * hc[i + 2];
+                if (z < sLo) sLo = z;
+                if (z > sHi) sHi = z;
+            }
         }
     }
     if (!(sHi > sLo)) { sLo = we.zMin; sHi = we.zMax; }
     const shadeMin = sLo + dz, shadeMax = sHi + dz;
-    renderer._viewScale = (we.scale || 1) * vScale;
-    WGPU.queueDraw(renderer, {
-        isSpin: fh.isSpin,
-        w, h, dpr: pxRatio,
-        rot, shift: sh, scaleDev,
-        fl: we.fl || focalLength(),
-        zMin, zMax, shadeMin, shadeMax,
-        persp: isPersp(),
-        prm,
-        paper: fh.paper, bgRgb: fh.bgRgb, inkBase: fh.inkBase,
-        inkFloor: 1 - (1 - (prm.depthFloor === undefined ? 1 : prm.depthFloor)) * 0.35,
-        showRibbon, showSticks,
-        clearAlpha: renderer.isTransparent ? 0 : 1,
-        clipNear: cNear, clipFar: cFar, clipFade: cFade, clipActive: cOn,
-        stateOn: fh.stateOn,
-        hoverTint: fh.hoverTint,
-        selectTint: fh.selectTint,
-        dimTint: fh.dimTint,
-    });
+    const viewScale = (we.scale || 1) * vScale;
+    renderer._viewScale = viewScale;
+    const fb = we.frameBuf || (we.frameBuf = {});
+    fb.isSpin = fh.isSpin;
+    fb.w = w; fb.h = h; fb.dpr = pxRatio;
+    fb.rot = rot; fb.shift = sh; fb.scaleDev = scaleDev;
+    fb.fl = we.fl || focalLength();
+    fb.zMin = zMin; fb.zMax = zMax; fb.shadeMin = shadeMin; fb.shadeMax = shadeMax;
+    fb.persp = isPersp(); fb.prm = prm;
+    fb.paper = fh.paper; fb.bgRgb = fh.bgRgb; fb.inkBase = fh.inkBase;
+    fb.inkFloor = inkFloor;
+    fb.showRibbon = showRibbon; fb.showSticks = showSticks;
+    fb.clearAlpha = renderer.isTransparent ? 0 : 1;
+    fb.clipNear = cNear; fb.clipFar = cFar; fb.clipFade = cFade; fb.clipActive = cOn;
+    fb.stateOn = fh.stateOn;
+    fb.hoverTint = fh.hoverTint; fb.selectTint = fh.selectTint; fb.dimTint = fh.dimTint;
+    const vs = renderer.viewerState;
+    const vc = vs && vs.center;
+    we.fastMeta = {
+        w, h, dw: displayWidth, dh: displayHeight, colors,
+        coords: renderer.coords, cLen: renderer.coords ? renderer.coords.length : 0,
+        objName: renderer.currentObjectName, viewScale,
+        zoom: vs && vs.zoom, ext: vs && vs.extent, ortho: vs && vs.ortho, fl: vs && vs.focalLength,
+        vcOn: !!vc, vcX: vc ? vc.x : 0, vcY: vc ? vc.y : 0, vcZ: vc ? vc.z : 0,
+        bg: renderer.backgroundColor, trans: renderer.isTransparent,
+        shad: renderer.shadowEnabled, outM: renderer.outlineMode, outW: renderer.relativeOutlineWidth,
+        stP: renderer.stylePreset, cStyle: renderer.cartoonStyle, cRich: renderer.cartoonRichardson,
+        cSmooth: renderer.cartoonSmooth, cThick: renderer.cartoonThickness, cFlat: renderer.cartoonSheetFlat,
+        cDet: renderer.cartoonDetail, cArr: renderer.cartoonArrows, cPen: renderer.cartoonPencil,
+        cSh: renderer.cartoonShadeAmount, cHi: renderer.cartoonHiGain, cKn: renderer.cartoonKnee,
+        cIn: renderer.cartoonInnerShade, cDf: renderer.cartoonDepthFloor,
+        visV: renderer._opacityVersion || 0, hlV: renderer._highlightStateVersion || 0,
+        cNear: renderer.clipNear, cFar: renderer.clipFar, showR: showRibbon, showS: showSticks,
+    };
+    we.fastOk = (we.kind === 'fill');
+    WGPU.queueDraw(renderer, fb);
     return true;
 }
 
