@@ -4776,6 +4776,8 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
     const scNormalCheckOn = typeof window !== 'undefined' && window.__stationNormalCheck === true;
     const scStatNormTrack = typeof window !== 'undefined';
     mark('pieceFrames');
+    let prevPieceId = undefined;
+    let prevPieceFrame = null;
     for (let fi = 0; fi < faces.length; fi++) {
         const f = faces[fi];
         const mb = fi * 12;
@@ -4791,28 +4793,43 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
                 storeM(fi, m);
             }
         }
-        if (isQuad) {
-            const x0 = M[mb], y0 = M[mb + 1], z0 = M[mb + 2];
-            const x1 = M[mb + 3], y1 = M[mb + 4], z1 = M[mb + 5];
-            const x2 = M[mb + 6], y2 = M[mb + 7], z2 = M[mb + 8];
-            const x3 = M[mb + 9], y3 = M[mb + 10], z3 = M[mb + 11];
-            nx = (y0 - y1) * (z0 + z1) + (y1 - y2) * (z1 + z2)
-               + (y2 - y3) * (z2 + z3) + (y3 - y0) * (z3 + z0);
-            ny = (z0 - z1) * (x0 + x1) + (z1 - z2) * (x1 + x2)
-               + (z2 - z3) * (x2 + x3) + (z3 - z0) * (x3 + x0);
-            nz = (x0 - x1) * (y0 + y1) + (x1 - x2) * (y1 + y2)
-               + (x2 - x3) * (y2 + y3) + (x3 - x0) * (y3 + y0);
-        } else {
-            for (let i2 = 0; i2 < m.length; i2++) {
-                const a2 = m[i2];
-                const b2 = m[(i2 + 1) % m.length];
-                nx += (a2[1] - b2[1]) * (a2[2] + b2[2]);
-                ny += (a2[2] - b2[2]) * (a2[0] + b2[0]);
-                nz += (a2[0] - b2[0]) * (a2[1] + b2[1]);
+        const pidF = f.pieceId;
+        let pf = null;
+        if (pidF !== undefined) {
+            if (pidF !== prevPieceId) {
+                prevPieceId = pidF;
+                prevPieceFrame = pieceFrame.get(pidF) || null;
             }
+            pf = prevPieceFrame;
         }
-        const nLen = len3(nx, ny, nz);
-        nLenOf[fi] = nLen;
+        const frA = pf && pf.frames ? pf.frames[f.st] : null;
+        const frB = pf && pf.frames ? pf.frames[f.st + 1] : null;
+        const isRibFace = (f.surf === 0 || f.surf === 1);
+        let nLen = 0;
+        if (SM || !isQuad || !frA || !isRibFace) {
+            if (isQuad) {
+                const x0 = M[mb], y0 = M[mb + 1], z0 = M[mb + 2];
+                const x1 = M[mb + 3], y1 = M[mb + 4], z1 = M[mb + 5];
+                const x2 = M[mb + 6], y2 = M[mb + 7], z2 = M[mb + 8];
+                const x3 = M[mb + 9], y3 = M[mb + 10], z3 = M[mb + 11];
+                nx = (y0 - y1) * (z0 + z1) + (y1 - y2) * (z1 + z2)
+                   + (y2 - y3) * (z2 + z3) + (y3 - y0) * (z3 + z0);
+                ny = (z0 - z1) * (x0 + x1) + (z1 - z2) * (x1 + x2)
+                   + (z2 - z3) * (x2 + x3) + (z3 - z0) * (x3 + x0);
+                nz = (x0 - x1) * (y0 + y1) + (x1 - x2) * (y1 + y2)
+                   + (x2 - x3) * (y2 + y3) + (x3 - x0) * (y3 + y0);
+            } else {
+                for (let i2 = 0; i2 < m.length; i2++) {
+                    const a2 = m[i2];
+                    const b2 = m[(i2 + 1) % m.length];
+                    nx += (a2[1] - b2[1]) * (a2[2] + b2[2]);
+                    ny += (a2[2] - b2[2]) * (a2[0] + b2[0]);
+                    nz += (a2[0] - b2[0]) * (a2[1] + b2[1]);
+                }
+            }
+            nLen = len3(nx, ny, nz);
+            nLenOf[fi] = nLen;
+        }
         if (SM && f.surf !== undefined && f.surf <= 10) {
             const k4 = SM.faceStation[fi + smOff] * 16;
             const st4 = SM.stations;
@@ -4848,11 +4865,7 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
             }
             continue;
         }
-        const pf = f.pieceId !== undefined ? pieceFrame.get(f.pieceId) : null;
-        const frA = pf && pf.frames ? pf.frames[f.st] : null;
-        const frB = pf && pf.frames ? pf.frames[f.st + 1] : null;
         const sideSign = f.surf === 2 ? -1 : 1;
-        const isRibFace = (f.surf === 0 || f.surf === 1);
         const isRibSide = !f.stick && (f.surf === 2 || f.surf === 3);
         const broadFace = !f.stick && isRibFace;
         const wFlat = (!rowsUnused && isRibSide && pf && pf.wMean)
@@ -6253,8 +6266,20 @@ function makeResident(faces, scale, prm, lines) {
     // quad is emitted in projected space and unprojected, so it has to be.
     // Group 1 is refreshed by refreshSticksFrom, which is where it wanted to be
     // all along.
-    const groups = [[], [], []];
-    for (const f of faces) groups[faceGroup(f)].push(f);
+    let g0 = null, g1 = null, g2 = null;
+    const nF = faces.length;
+    for (let fi = 0; fi < nF; fi++) {
+        const f = faces[fi];
+        const g = f.disc ? 1 : (f.stick ? (f.sc ? 2 : 1) : 0);
+        if (g === 0) {
+            if (g0 !== null) g0.push(f);
+        } else {
+            if (g0 === null) g0 = faces.slice(0, fi);
+            if (g === 1) (g1 || (g1 = [])).push(f);
+            else (g2 || (g2 = [])).push(f);
+        }
+    }
+    const groups = [g0 || faces, g1 || [], g2 || []];
     // 🔴 WHETHER THE SIDE CHAINS ARE STATIONED IS NEEDED BEFORE THE LOOP, NOT
     // AFTER IT. It used to be read where the parts are concatenated, which is
     // past the point where each part is BUILT - and the build has to know,
