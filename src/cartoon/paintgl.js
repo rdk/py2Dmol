@@ -789,9 +789,12 @@ void main() {
   // the whole prim rather than per corner. So the shading takes its own range,
   // recomputed per frame from the face centroids, and evaluates at the face's
   // own centroid - which is what that near means.
-  vec3 ctr = (aC0 + aC1 + aC2 + aC3) * 0.25;
-  float cz = (uRot * (ctr + uShift)).z;
-  float tShade = (cz - uShadeRange.x) / max(1e-6, uShadeRange.y - uShadeRange.x);
+  float tShade = 1.0;
+  if (uDepthFloor < 1.0 && (aUnlit < 0.5 || aDisc > 0.5)) {
+    vec3 ctr = (aC0 + aC1 + aC2 + aC3) * 0.25;
+    float cz = (uRot * (ctr + uShift)).z;
+    tShade = (cz - uShadeRange.x) / max(1e-6, uShadeRange.y - uShadeRange.x);
+  }
 
   // SMOOTH OR FLAT, decided here rather than when the mesh was built. uCel is
   // already "not smooth", so the switch needs no new uniform: a smooth face
@@ -1545,21 +1548,15 @@ void main() {
     int pw = int(uPalW);
     elem = texelFetch(uPal, ivec2(pi % pw, pi / pw), 0).rgb * 255.0;
   }
-  // ...and the ink fades on the SHADING range too, at the edge's own midpoint:
-  // its depth key in the 2D pass is the prim's, not the corner's
-  float tShade = (((v0.z + v1.z) * 0.5) - uShadeRange.x)
-      / max(1e-6, uShadeRange.y - uShadeRange.x);
-  // a contact's bright core takes its own colour at full strength; its border,
-  // and every ordinary outline, fades toward the paper with depth
-  float f = core ? 1.0 : (uInkFloor + (1.0 - uInkFloor) * tShade);
-  // A CONTACT IS NOT AN OUTLINE, so the Ink control does not reach it: it is a
-  // bright annotation stroke in its own colour, and tinting it toward black -
-  // which is what Ink 0 means for an outline - would have deleted it in the
-  // one style that draws contacts most. aAlways 3 is the flag; nothing else
-  // reaches this pass with it set.
+  float f = 1.0;
+  if (!core && uInkFloor < 1.0) {
+    float tShade = (((v0.z + v1.z) * 0.5) - uShadeRange.x)
+        / max(1e-6, uShadeRange.y - uShadeRange.x);
+    f = uInkFloor + (1.0 - uInkFloor) * tShade;
+  }
   vec3 ink = core ? aEdgeCol
       : (uInkTint <= 0.0 ? vec3(uInkBase) : elem * 0.7 * uInkTint);
-  vInk = (ink * f + uPaperInk * (1.0 - f)) / 255.0;
+  vInk = (f < 1.0 ? (ink * f + uPaperInk * (1.0 - f)) : ink) / 255.0;
 }`;
 
 /* ======================================================= THE TUBE STYLE
@@ -8903,10 +8900,12 @@ function drawResident(cv, prm, prmAO) {
     gl.uniform2f(ul.uZRange, zr3[0], zr3[1]);
     gl.uniform3f(ul.uShift,
         viewShift[0], viewShift[1], viewShift[2]);
-    const sr = shadeRange();
-    // the shade range is measured off the unshifted centroids, and the
-    // shader now evaluates a shifted one - so it travels with them
-    gl.uniform2f(ul.uShadeRange, sr[0] + dzprog3, sr[1] + dzprog3);
+    if (P0.depthFloor < 1) {
+        const sr = shadeRange();
+        gl.uniform2f(ul.uShadeRange, sr[0] + dzprog3, sr[1] + dzprog3);
+    } else {
+        gl.uniform2f(ul.uShadeRange, 0, 1);
+    }
     gl.uniform1f(ul.uScale, drawScale());
     uploadClip(P);
     gl.uniform1f(ul.uPersp, isPersp() ? 1 : 0);
@@ -9057,8 +9056,13 @@ function drawInk(cv, prm) {
     gl.uniform2f(ulI.uZRange, zrInk[0], zrInk[1]);
     gl.uniform3f(ulI.uShift,
         viewShift[0], viewShift[1], viewShift[2]);
-    const srI = shadeRange();
-    gl.uniform2f(ulI.uShadeRange, srI[0] + dzprogInk, srI[1] + dzprogInk);
+    const inkFloorVal = 1 - (1 - (spI.depthFloor === undefined ? 1 : spI.depthFloor)) * 0.35;
+    if (inkFloorVal < 1) {
+        const srI = shadeRange();
+        gl.uniform2f(ulI.uShadeRange, srI[0] + dzprogInk, srI[1] + dzprogInk);
+    } else {
+        gl.uniform2f(ulI.uShadeRange, 0, 1);
+    }
     gl.uniform1f(ulI.uScale, drawScale());
     uploadClip(progInk);
     gl.activeTexture(gl.TEXTURE0);
