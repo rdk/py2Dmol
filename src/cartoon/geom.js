@@ -1122,6 +1122,7 @@ function smoothNucleicTrace(rotated, n, types, runs, scMap) {
 
 function predictBaseFrames(at, n, want, isPur, isDna, out) {
     const bf = out || new Float64Array(n * 6);
+    const atFn = (typeof at === 'function') ? at : null;
     // The window needs i-1 .. i+2, so the two residues at each end of a
     // chain have none - and on a 12-mer duplex that is a quarter of the
     // structure, with bare ribbon where its terminal base pairs should be.
@@ -1136,17 +1137,17 @@ function predictBaseFrames(at, n, want, isPur, isDna, out) {
     // is missing.
     const realStep = (a, b) => {
         if (a < 0 || b < 0 || a >= n || b >= n) return false;
-        const p = at(a), q = at(b);
+        const p = atFn ? atFn(a) : at[a], q = atFn ? atFn(b) : at[b];
         const dx = q.x - p.x, dy = q.y - p.y, dz = q.z - p.z;
         const l = Math.sqrt(dx * dx + dy * dy + dz * dz);
         return l >= NA_STEP_MIN && l <= NA_STEP_MAX;
     };
     const win = [null, null, null, null];   // i-1, i, i+1, i+2
     const fillWindow = (i) => {
-        win[1] = at(i);
-        win[0] = realStep(i - 1, i) ? at(i - 1) : null;
-        win[2] = realStep(i, i + 1) ? at(i + 1) : null;
-        win[3] = (win[2] && realStep(i + 1, i + 2)) ? at(i + 2) : null;
+        win[1] = atFn ? atFn(i) : at[i];
+        win[0] = realStep(i - 1, i) ? (atFn ? atFn(i - 1) : at[i - 1]) : null;
+        win[2] = realStep(i, i + 1) ? (atFn ? atFn(i + 1) : at[i + 1]) : null;
+        win[3] = (win[2] && realStep(i + 1, i + 2)) ? (atFn ? atFn(i + 2) : at[i + 2]) : null;
         // Every gap is filled by continuing the screw through three REAL
         // points. Chaining extrapolations instead - inventing a point and
         // then extrapolating from it - degenerates: two of the three inputs
@@ -1161,7 +1162,7 @@ function predictBaseFrames(at, n, want, isPur, isDna, out) {
         }
         if (!win[2]) {
             if (!realStep(i - 2, i - 1)) return false;
-            win[2] = ext(at(i - 2), win[0], win[1]);
+            win[2] = ext(atFn ? atFn(i - 2) : at[i - 2], win[0], win[1]);
         }
         if (!win[3]) win[3] = ext(win[0], win[1], win[2]);
         return true;
@@ -5271,7 +5272,7 @@ function _rdPredictPairs(coords, n, positionTypes, naNames, runs, hasNA, forcedP
         return;
     }
     if (!hasNA) return;
-    const bf = predictBaseFrames((i) => coords[i], n, isNucleotide, isPurine, isDna);
+    const bf = predictBaseFrames(coords, n, isNucleotide, isPurine, isDna);
     const runOf = new Int32Array(n).fill(-1);
     const idx = [];
     for (let r = 0; r < runs.length; r++) {
@@ -5303,14 +5304,20 @@ function _rdPredictPairs(coords, n, positionTypes, naNames, runs, hasNA, forcedP
     const nCell = nx * ny * nz;
     const useFlat = nCell <= 262144;
     let counts = null, items = null, bins = null;
+    let bxArr = null, byArr = null, bzArr = null;
     const bxOff = Math.floor(mnx * invC), byOff = Math.floor(mny * invC), bzOff = Math.floor(mnz * invC);
     if (useFlat) {
         counts = new Int32Array(nCell + 1);
+        bxArr = new Int32Array(idxLen);
+        byArr = new Int32Array(idxLen);
+        bzArr = new Int32Array(idxLen);
+        const nx1 = nx - 1, ny1 = ny - 1, nz1 = nz - 1;
         for (let k = 0; k < idxLen; k++) {
             const c = coords[idx[k]];
-            const ix = Math.min(nx - 1, Math.max(0, Math.floor(c.x * invC) - bxOff));
-            const iy = Math.min(ny - 1, Math.max(0, Math.floor(c.y * invC) - byOff));
-            const iz = Math.min(nz - 1, Math.max(0, Math.floor(c.z * invC) - bzOff));
+            let ix = Math.floor(c.x * invC) - bxOff; if (ix < 0) ix = 0; else if (ix > nx1) ix = nx1;
+            let iy = Math.floor(c.y * invC) - byOff; if (iy < 0) iy = 0; else if (iy > ny1) iy = ny1;
+            let iz = Math.floor(c.z * invC) - bzOff; if (iz < 0) iz = 0; else if (iz > nz1) iz = nz1;
+            bxArr[k] = ix; byArr[k] = iy; bzArr[k] = iz;
             counts[ix + nx * (iy + ny * iz) + 1]++;
         }
         for (let c = 0; c < nCell; c++) counts[c + 1] += counts[c];
@@ -5318,11 +5325,7 @@ function _rdPredictPairs(coords, n, positionTypes, naNames, runs, hasNA, forcedP
         items = new Int32Array(idxLen);
         for (let k = 0; k < idxLen; k++) {
             const i = idx[k];
-            const c = coords[i];
-            const ix = Math.min(nx - 1, Math.max(0, Math.floor(c.x * invC) - bxOff));
-            const iy = Math.min(ny - 1, Math.max(0, Math.floor(c.y * invC) - byOff));
-            const iz = Math.min(nz - 1, Math.max(0, Math.floor(c.z * invC) - bzOff));
-            const cid = ix + nx * (iy + ny * iz);
+            const cid = bxArr[k] + nx * (byArr[k] + ny * bzArr[k]);
             items[fill[cid]++] = i;
         }
     } else {
@@ -5337,6 +5340,9 @@ function _rdPredictPairs(coords, n, positionTypes, naNames, runs, hasNA, forcedP
         }
     }
 
+    const minD2 = NA_PAIR_MIN * NA_PAIR_MIN;
+    const maxD2 = NA_PAIR_MAX * NA_PAIR_MAX;
+    const maxSep2 = NA_BASE_SEP_MAX * NA_BASE_SEP_MAX;
     const cand = new Map();
     const wob = new Set();
     for (let k = 0; k < idxLen; k++) {
@@ -5344,11 +5350,13 @@ function _rdPredictPairs(coords, n, positionTypes, naNames, runs, hasNA, forcedP
         const bi = baseArr[i];
         if (!bi) continue;
         const ci = coords[i];
-        const bx = useFlat ? Math.min(nx - 1, Math.max(0, Math.floor(ci.x * invC) - bxOff)) : Math.floor(ci.x * invC);
-        const by = useFlat ? Math.min(ny - 1, Math.max(0, Math.floor(ci.y * invC) - byOff)) : Math.floor(ci.y * invC);
-        const bz = useFlat ? Math.min(nz - 1, Math.max(0, Math.floor(ci.z * invC) - bzOff)) : Math.floor(ci.z * invC);
+        const cix = ci.x, ciy = ci.y, ciz = ci.z;
+        const bx = useFlat ? bxArr[k] : Math.floor(cix * invC);
+        const by = useFlat ? byArr[k] : Math.floor(ciy * invC);
+        const bz = useFlat ? bzArr[k] : Math.floor(ciz * invC);
         const oi = i * 6;
         const haveI = bf && (bf[oi] || bf[oi + 1] || bf[oi + 2]);
+        const bfxI = cix + (bf ? bf[oi] : 0), bfyI = ciy + (bf ? bf[oi + 1] : 0), bfzI = ciz + (bf ? bf[oi + 2] : 0);
         for (let dx = -1; dx <= 1; dx++) {
             const cx = bx + dx;
             if (useFlat && (cx < 0 || cx >= nx)) continue;
@@ -5380,20 +5388,22 @@ function _rdPredictPairs(coords, n, positionTypes, naNames, runs, hasNA, forcedP
                         const isWob = !isComp && ((bi === 3 && bj === 2) || (bi === 2 && bj === 3));
                         if (!isComp && !isWob) continue;
                         const cj = coords[j];
-                        const d = len3(cj.x - ci.x, cj.y - ci.y, cj.z - ci.z);
-                        if (d < NA_PAIR_MIN || d > NA_PAIR_MAX) continue;
+                        const cjx = cj.x, cjy = cj.y, cjz = cj.z;
+                        const ddx = cjx - cix, ddy = cjy - ciy, ddz = cjz - ciz;
+                        const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+                        if (d2 < minD2 || d2 > maxD2) continue;
+                        const d = Math.sqrt(d2);
                         const score = Math.abs(d - NA_PAIR_IDEAL);
                         const oj = j * 6;
                         const haveJ = bf && (bf[oj] || bf[oj + 1] || bf[oj + 2]);
                         if (haveI && haveJ) {
-                            const sep = len3(
-                                (ci.x + bf[oi]) - (cj.x + bf[oj]),
-                                (ci.y + bf[oi + 1]) - (cj.y + bf[oj + 1]),
-                                (ci.z + bf[oi + 2]) - (cj.z + bf[oj + 2])
-                            );
-                            if (sep > 1e-6) {
+                            const sx = bfxI - (cjx + bf[oj]);
+                            const sy = bfyI - (cjy + bf[oj + 1]);
+                            const sz = bfzI - (cjz + bf[oj + 2]);
+                            const sep2 = sx * sx + sy * sy + sz * sz;
+                            if (sep2 > 1e-12) {
                                 const cop = Math.abs(bf[oi + 3] * bf[oj + 3] + bf[oi + 4] * bf[oj + 4] + bf[oi + 5] * bf[oj + 5]);
-                                if (sep > NA_BASE_SEP_MAX || cop < NA_COPLANAR_MIN) continue;
+                                if (sep2 > maxSep2 || cop < NA_COPLANAR_MIN) continue;
                             }
                         }
                         const key = i * n + j;

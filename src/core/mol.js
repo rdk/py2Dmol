@@ -9193,27 +9193,45 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                     return d * d;
                 };
 
+                const segChs = this.chains;
+                const segCoords = this.coords;
+                const segPci = this.perChainIndices;
+                const segList = this.segmentIndices;
+                const segCKeys = this._chainColorKeys;
+                const fixedBreak = !prevJoined || !(hPad > 0);
+                let lastPolyChain = null;
+                let lastPolyBound = null;
+                let lastLigChain = null;
+                let lastLigList = null;
+
                 for (let i = 0; i < n; i++) {
                     if (isPolymerArr[i]) {
-                        const type = this.positionTypes[i];
+                        const type = segPosTypes[i];
                         // PER (OBJECT, CHAIN). The first and last polymer of
                         // "chain A" decide whether it closes head to tail; by
                         // bare id that ran from one object's first residue to
                         // another object's last, and the ring it tested for
                         // spanned two structures.
-                        const chainId = this.chainKeyAt(i);
+                        const chainId = segCKeys ? segCKeys[i] : (segChs[i] || 'A');
 
                         // Track first and last polymer index per chain
-                        if (!chainPolymerBounds.has(chainId)) {
-                            chainPolymerBounds.set(chainId, { first: i, last: i });
+                        if (chainId === lastPolyChain) {
+                            lastPolyBound.last = i;
                         } else {
-                            chainPolymerBounds.get(chainId).last = i;
+                            lastPolyChain = chainId;
+                            lastPolyBound = chainPolymerBounds.get(chainId);
+                            if (!lastPolyBound) {
+                                lastPolyBound = { first: i, last: i };
+                                chainPolymerBounds.set(chainId, lastPolyBound);
+                            } else {
+                                lastPolyBound.last = i;
+                            }
                         }
 
                         if (i < n - 1) {
                             if (isPolymerArr[i + 1]) {
                                 const type1 = type;
-                                const type2 = this.positionTypes[i + 1];
+                                const type2 = segPosTypes[i + 1];
                                 const samePolymerType = (type1 === type2) ||
                                     ((type1 === 'D' || type1 === 'R') && (type2 === 'D' || type2 === 'R'));
 
@@ -9223,24 +9241,28 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                                 const sameSource = !srcGroups
                                     || srcGroups[i] === srcGroups[i + 1];
 
-                                if (samePolymerType && this.chains[i] === this.chains[i + 1] && sameSource) {
-                                    const start = this.coords[i];
-                                    const end = this.coords[i + 1];
-                                    const distSq = start.distanceToSq(end);
-                                    const wasJoined = prevJoined ? prevJoined[i] === 1 : null;
-                                    const chainbreakDistSq = getChainbreakDistSq(type1, type2, wasJoined);
+                                const ch1 = segChs[i];
+                                if (samePolymerType && ch1 === segChs[i + 1] && sameSource) {
+                                    const start = segCoords[i];
+                                    const end = segCoords[i + 1];
+                                    const dx = start.x - end.x, dy = start.y - end.y, dz = start.z - end.z;
+                                    const distSq = dx * dx + dy * dy + dz * dz;
+                                    const chainbreakDistSq = fixedBreak
+                                        ? (((type1 === 'D' || type1 === 'R') && (type2 === 'D' || type2 === 'R'))
+                                            ? nucleicChainbreakSq : proteinChainbreakSq)
+                                        : getChainbreakDistSq(type1, type2, prevJoined[i] === 1);
                                     const bySeq = bySequence ? consecutive(i, i + 1) : null;
                                     const joined = bySeq === null
                                         ? distSq < chainbreakDistSq : bySeq;
 
                                     if (joined) {
                                         nextJoined[i] = 1;
-                                        this.segmentIndices.push({
+                                        segList.push({
                                             idx1: i,
                                             idx2: i + 1,
-                                            colorIndex: this.perChainIndices[i],
+                                            colorIndex: segPci[i],
                                             origIndex: i,
-                                            chainId: this.chains[i] || 'A',
+                                            chainId: ch1 || 'A',
                                             type: type1,
                                             len: Math.sqrt(distSq)
                                         });
@@ -9248,35 +9270,21 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                                 }
                             }
                         }
-                    } else if (this.positionTypes[i] === 'L'
+                    } else if (segPosTypes[i] === 'L'
                         && !(this.sidechainMap && this.sidechainMap.has(i))) {
                         // Group ligand indices by chain - PER OBJECT, or the
                         // fallback below bonds one structure's ligand atoms to
                         // another's whenever both call the chain A.
-                        // 🔴 SIDE CHAINS ARE EXCLUDED, AND THEY ARE MOST OF
-                        // WHAT GETS HERE. A materialised side-chain atom is
-                        // typed 'L', so without this it joins the distance
-                        // search: 744 of the 773 entries on 3PTB with every
-                        // side chain out, 889 of 907 on 1EHZ. Their
-                        // connectivity is known explicitly - the table says
-                        // which atom bonds to which - and a distance rule is
-                        // re-derived from the coordinates on every frame, so
-                        // two atoms drifting inside the cutoff would add a
-                        // bond no frame before it had. That is a segment
-                        // appearing mid-trajectory, which moves the mesh's
-                        // topology and costs the station fast path a rebuild.
-                        // The counts do not move on either fixture today: what
-                        // this removes is the chance of it, and ~750 atoms of
-                        // per-frame search.
-                        // WHAT IT COSTS: a ligand covalently attached to a
-                        // side chain, on a path where no bonds were supplied,
-                        // gets no stick across that link. A declared bond
-                        // still travels - this is the distance FALLBACK.
-                        const chainId = this.chainKeyAt(i);
-                        if (!ligandIndicesByChain.has(chainId)) {
-                            ligandIndicesByChain.set(chainId, []);
+                        const chainId = segCKeys ? segCKeys[i] : (segChs[i] || 'A');
+                        if (chainId !== lastLigChain) {
+                            lastLigChain = chainId;
+                            lastLigList = ligandIndicesByChain.get(chainId);
+                            if (!lastLigList) {
+                                lastLigList = [];
+                                ligandIndicesByChain.set(chainId, lastLigList);
+                            }
                         }
-                        ligandIndicesByChain.get(chainId).push(i);
+                        lastLigList.push(i);
                     }
                 }
                 this._polymerJoined = nextJoined;
