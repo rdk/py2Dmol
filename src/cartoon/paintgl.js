@@ -2369,7 +2369,7 @@ let lastEdges = null;            // ...and its outline, when there is one
 // commonest page there is - one structure in a notebook cell - a full rebuild
 // on every toggle.
 let keepArrays = false;
-let meshCacheMaxEntries = 64;
+let meshCacheMaxEntries = 16;
 let meshCacheUserCap = false;
 let meshCacheMaxBytes = 512 * 1024 * 1024;
 let meshCacheBytesTotal = 0;
@@ -2922,12 +2922,20 @@ function setMeshCacheConfig(opts) {
         if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return floorInt ? Math.floor(v) : v;
         return undefined;
     };
-    if (typeof opts === 'number') {
+    if (opts === null || opts === 'auto') {
+        meshCacheMaxEntries = 16;
+        meshCacheUserCap = false;
+    } else if (typeof opts === 'number') {
         const cap = parseCap(opts, true);
         if (cap !== undefined) { meshCacheMaxEntries = cap; meshCacheUserCap = true; }
     } else if (opts && typeof opts === 'object') {
-        const cap = parseCap(opts.maxEntries, true);
-        if (cap !== undefined) { meshCacheMaxEntries = cap; meshCacheUserCap = true; }
+        if (opts.maxEntries === null || opts.maxEntries === 'auto') {
+            meshCacheMaxEntries = 16;
+            meshCacheUserCap = false;
+        } else {
+            const cap = parseCap(opts.maxEntries, true);
+            if (cap !== undefined) { meshCacheMaxEntries = cap; meshCacheUserCap = true; }
+        }
         const maxB = parseCap(opts.maxBytes, false);
         if (maxB !== undefined) meshCacheMaxBytes = maxB;
     }
