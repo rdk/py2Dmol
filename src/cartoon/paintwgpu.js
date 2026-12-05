@@ -1788,6 +1788,9 @@ fn tubeColorFrag(inp: TubeVSOut, skirt: bool) -> TubeFragOut {
 
     // 2. Spinning viewers -> single ViewportOverlay swapchain + GPURenderBundle
     if (spinItems.length > 0) {
+      if (!eng.gpuOverlayCv.isConnected && document.body) {
+        document.body.appendChild(eng.gpuOverlayCv);
+      }
       if (eng.gpuOverlayCv.style.display === 'none') {
         eng.gpuOverlayCv.style.display = 'block';
       }
