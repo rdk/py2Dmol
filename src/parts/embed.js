@@ -905,10 +905,13 @@ function framesFromText(text, opts) {
     // exactly as it is, so the cost of the default is a regex that finds
     // nothing.
     if (!opts || opts.biounit !== false) {
+        const hasBiounitLoop = isCIF && p.loops && p.loops.some(([cols]) =>
+            cols && cols[0] && (cols[0].startsWith('_pdbx_struct_assembly_gen.')
+                || cols[0].startsWith('_pdbx_struct_oper_list.')));
         const hints = isCIF
-            ? (text.indexOf('_pdbx_struct_') >= 0 && /_pdbx_struct_(assembly_gen|oper_list)\./.test(text))
+            ? (hasBiounitLoop || (text.indexOf('_pdbx_struct_') >= 0 && /_pdbx_struct_(assembly_gen|oper_list)\./.test(text)))
             : (text.indexOf('REMARK 350') >= 0);
-        const ops = hints ? extractBiounitOperations(text, isCIF) : null;
+        const ops = hints ? extractBiounitOperations(text, isCIF, isCIF ? p.loops : null) : null;
         if (ops && ops.length) {
             models = models.map((m) => applyBiounitOperationsToAtoms(m, ops));
         }

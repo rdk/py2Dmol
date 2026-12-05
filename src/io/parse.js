@@ -251,22 +251,133 @@ const CIF_LOOPS_READ = [
 // the cheapest option that still yields at all.
 const PARSE_SLICE_BYTES = 12 << 20;
 
-function* parseCIFSteps(text) {
+const _CODE_PRO = (80 << 16) | (82 << 8) | 79;
+const _CODE_HOH = (72 << 16) | (79 << 8) | 72;
+const _STD_AA_3CODE = new Set([
+    'ALA', 'ARG', 'ASN', 'ASP', 'CYS', 'GLU', 'GLN', 'GLY', 'HIS', 'ILE',
+    'LEU', 'LYS', 'MET', 'PHE', 'PRO', 'SER', 'THR', 'TRP', 'TYR', 'VAL'
+].map((s) => (s.charCodeAt(0) << 16) | (s.charCodeAt(1) << 8) | s.charCodeAt(2)));
 
-    // THE SIX LOOPS ANYONE ACTUALLY READS.
-    //
-    // Four are read below - struct_conn for explicit bonds, chem_comp for
-    // modified-residue detection, chem_comp_bond for ligand connectivity, and
-    // entity_poly_seq for how long each polymer is - and two more by
-    // extractCIFBiounitOperations, which is handed these same loops as
-    // `cachedLoops` rather than re-walking the file. Nothing else consumes
-    // parseCIF's `loops` (cachedLoops in src/app/main.js is its only reader).
-    const loops = parseMinimalCIF_light(text, CIF_LOOPS_READ);
+const _PRE_S = new Int32Array(32);
+const _PRE_E = new Int32Array(32);
 
+// Scan one _atom_site row into `out`, deferring s.slice() until col === dropAfter passes so dropped N/C/O rows allocate 0 strings.
+function _readCIFAtomFast(
+    s, from, n, wantMask, out,
+    dropAfter, idxAtomName, idxResName, idxEntity, smallEntities
+) {
+    const maxCol = wantMask.length;
+    let i = from;
+    let col = 0;
+    let deferSlices = dropAfter >= 0 && dropAfter <= 32;
+    let dropMask = 0;
+    let resCode3 = 0;
+
+    const flushDeferred = () => {
+        for (let k = 0; k < col; k++) {
+            if (wantMask[k] === 1) {
+                const a = _PRE_S[k];
+                const b = _PRE_E[k];
+                if (b < 0) {
+                    out[k] = s.slice(a, -b - 1);
+                } else {
+                    out[k] = (b - a === 1 && (s.charCodeAt(a) === 46 || s.charCodeAt(a) === 63))
+                        ? '' : s.slice(a, b);
+                }
+            }
+        }
+    };
+
+    const shouldDrop = () => {
+        if (resCode3 === _CODE_HOH) return true;
+        if (dropMask !== 0 && resCode3 !== 0 && _STD_AA_3CODE.has(resCode3)) {
+            if (!(dropMask === 1 && resCode3 === _CODE_PRO)) {
+                if (idxEntity < 0) return true;
+                const a = _PRE_S[idxEntity];
+                const eb = _PRE_E[idxEntity];
+                const b = eb < 0 ? (-eb - 1) : eb;
+                const ent = (eb >= 0 && b - a === 1 && (s.charCodeAt(a) === 46 || s.charCodeAt(a) === 63))
+                    ? '' : s.slice(a, b);
+                if (!smallEntities.has(ent)) return true;
+            }
+        }
+        return false;
+    };
+
+    while (i < n && col < maxCol) {
+        if (deferSlices && col === dropAfter) {
+            if (shouldDrop()) return -1;
+            flushDeferred();
+            deferSlices = false;
+        }
+        let c = s.charCodeAt(i);
+        while (i < n && (c === 32 || c === 9 || c === 13 || c === 10)) {
+            c = s.charCodeAt(++i);
+        }
+        if (i >= n) break;
+        if (c === 39 || c === 34) {
+            let j = ++i;
+            while (j < n && s.charCodeAt(j) !== c) j++;
+            if (deferSlices) {
+                if (col === idxAtomName) {
+                    const al = j - i;
+                    if (al === 1) {
+                        const ac = s.charCodeAt(i);
+                        if (ac === 78) dropMask = 1;
+                        else if (ac === 67 || ac === 79) dropMask = 2;
+                    } else if (al === 3 && s.charCodeAt(i) === 79 && s.charCodeAt(i + 1) === 88 && s.charCodeAt(i + 2) === 84) {
+                        dropMask = 2;
+                    }
+                } else if (col === idxResName && j - i === 3) {
+                    resCode3 = (s.charCodeAt(i) << 16) | (s.charCodeAt(i + 1) << 8) | s.charCodeAt(i + 2);
+                }
+                _PRE_S[col] = i;
+                _PRE_E[col] = -j - 1;
+            } else if (wantMask[col] === 1) {
+                out[col] = s.slice(i, j);
+            }
+            i = j < n ? j + 1 : n;
+        } else {
+            let j = i;
+            for (;;) {
+                if (j >= n) break;
+                const d = s.charCodeAt(j);
+                if (d === 32 || d === 9 || d === 13 || d === 10) break;
+                j++;
+            }
+            if (deferSlices) {
+                if (col === idxAtomName) {
+                    const al = j - i;
+                    if (al === 1) {
+                        const ac = s.charCodeAt(i);
+                        if (ac === 78) dropMask = 1;
+                        else if (ac === 67 || ac === 79) dropMask = 2;
+                    } else if (al === 3 && s.charCodeAt(i) === 79 && s.charCodeAt(i + 1) === 88 && s.charCodeAt(i + 2) === 84) {
+                        dropMask = 2;
+                    }
+                } else if (col === idxResName && j - i === 3) {
+                    resCode3 = (s.charCodeAt(i) << 16) | (s.charCodeAt(i + 1) << 8) | s.charCodeAt(i + 2);
+                }
+                _PRE_S[col] = i;
+                _PRE_E[col] = j;
+            } else if (wantMask[col] === 1) {
+                out[col] = (j - i === 1 && (s.charCodeAt(i) === 46 || s.charCodeAt(i) === 63))
+                    ? '' : s.slice(i, j);
+            }
+            i = j;
+        }
+        col++;
+    }
+    if (deferSlices) {
+        if (col === dropAfter && shouldDrop()) return -1;
+        flushDeferred();
+    }
+    return col;
+}
+
+function _extractCifLoopMetadata(loops, structConn, chemCompBondMap, chemCompMap, smallEntities) {
     const getLoop = (name) => loops.find(([cols]) => cols.includes(name));
 
-    // Parse _struct_conn for explicit bonds
-    const structConn = [];
     const structConnL = getLoop('_struct_conn.id');
     if (structConnL) {
         const scCols = structConnL[0], scRows = structConnL[1];
@@ -284,7 +395,6 @@ function* parseCIFSteps(text) {
 
         const ccol_conn_type_id = scCols.indexOf('_struct_conn.conn_type_id');
 
-        // Prefer label IDs but fallback to auth IDs
         const getCol = (row, labelIdx, authIdx) => {
             if (labelIdx >= 0 && row[labelIdx] && row[labelIdx] !== '?' && row[labelIdx] !== '.') return row[labelIdx];
             if (authIdx >= 0 && row[authIdx] && row[authIdx] !== '?' && row[authIdx] !== '.') return row[authIdx];
@@ -292,27 +402,6 @@ function* parseCIFSteps(text) {
         };
 
         for (const row of scRows) {
-            // COVALENT CONNECTIVITY ONLY - covale and disulf. Not hydrog,
-            // and NOT metalc.
-            //
-            // A metal coordination record is not a bond and drawing it as one
-            // invents rings. 7P1E declares Ca 506 coordinated by both
-            // carboxylate oxygens of the ligand K99, at 2.46 and 2.53 A; drawn
-            // as sticks, those two plus the carboxylate's own C1-O1A and
-            // C1-O1B close a four-membered ring that reads as a solid triangle
-            // hanging off the sugar. Nothing is wrong with the ligand and
-            // nothing is wrong with the distances - a chelating carboxylate
-            // simply is that shape, and it should not be drawn as covalent.
-            //
-            // It was also only ever half-drawn. Four of that file's seven
-            // metalc records name PROTEIN atoms (ASP OD1, ASN OD1, GLY O), and
-            // a protein residue contributes one position - its CA - so those
-            // ends resolve to nothing and the bond silently does not appear.
-            // Only metal-to-LIGAND coordination ever showed, which is a rule
-            // nobody chose.
-            //
-            // Bringing it back means drawing it as coordination - a dashed or
-            // thin line, on its own layer - not as another stick.
             const type = ccol_conn_type_id >= 0 ? row[ccol_conn_type_id] : 'covale';
             if (type && (type === 'covale' || type === 'disulf')) {
                 const chain1 = getCol(row, ccol_ptnr1_label_asym_id, ccol_ptnr1_auth_asym_id);
@@ -323,14 +412,6 @@ function* parseCIFSteps(text) {
                 const seq2 = getCol(row, ccol_ptnr2_label_seq_id, ccol_ptnr2_auth_seq_id);
                 const atom2 = row[ccol_ptnr2_label_atom_id];
 
-                // 🔴 THE AUTH IDS AS WELL, because atomIdToIndex is keyed by
-                // them and getCol above prefers LABEL. For a ligand the two
-                // agree by accident - its label_seq_id is '.', so getCol falls
-                // through to auth - and for a polymer residue they do not:
-                // 3PTB's first disulfide is label_seq_id 7 and auth_seq_id 22.
-                // That is why six disulf records resolved to zero bonds, and
-                // the comment in core/mol.js blaming "no SG to look up" was
-                // only half the reason.
                 if (chain1 && atom1 && chain2 && atom2) {
                     structConn.push({
                         chain1, seq1: parseInt(seq1), atom1,
@@ -342,8 +423,6 @@ function* parseCIFSteps(text) {
         }
     }
 
-    // Parse _chem_comp_bond for component-level explicit bonds
-    const chemCompBondMap = new Map(); // compId -> [{atom1, atom2, order}]
     const chemCompBondL = getLoop('_chem_comp_bond.comp_id');
     if (chemCompBondL) {
         const ccbCols = chemCompBondL[0], ccbRows = chemCompBondL[1];
@@ -358,8 +437,7 @@ function* parseCIFSteps(text) {
             const atom1 = row[ccol_atom_id_1];
             const atom2 = row[ccol_atom_id_2];
 
-            // Get order, preferring pdbx_value_order if available
-            let orderStr = (ccol_pdbx_value_order >= 0 && row[ccol_pdbx_value_order] && row[ccol_pdbx_value_order] !== '?')
+            const orderStr = (ccol_pdbx_value_order >= 0 && row[ccol_pdbx_value_order] && row[ccol_pdbx_value_order] !== '?')
                 ? row[ccol_pdbx_value_order]
                 : (ccol_value_order >= 0 ? row[ccol_value_order] : 'SING');
 
@@ -367,14 +445,11 @@ function* parseCIFSteps(text) {
                 if (!chemCompBondMap.has(compId)) {
                     chemCompBondMap.set(compId, []);
                 }
-
-                // Normalize order string to integer if possible, or keep as string for renderer to handle
-                // core/mol.js usually expects 1, 2, 3 or 'aromatic'
                 let order = 1;
                 const orderUpper = String(orderStr).toUpperCase();
                 if (orderUpper.includes('DOUB')) order = 2;
                 else if (orderUpper.includes('TRIP')) order = 3;
-                else if (orderUpper.includes('AROM')) order = 1; // Treat aromatic as single for now, or handle specifically
+                else if (orderUpper.includes('AROM')) order = 1;
 
                 chemCompBondMap.get(compId).push({
                     atom1,
@@ -385,7 +460,6 @@ function* parseCIFSteps(text) {
         }
     }
 
-    const chemCompMap = new Map();
     const chemCompL = getLoop('_chem_comp.id');
     if (chemCompL) {
         const chemCompCols = chemCompL[0], chemCompRows = chemCompL[1];
@@ -400,7 +474,6 @@ function* parseCIFSteps(text) {
                 const mon_nstd = ccol_mon_nstd >= 0 ? row[ccol_mon_nstd]?.trim() : null;
 
                 if (resName && type) {
-                    // Map residue type: 'RNA linking' -> 'R', 'DNA linking' -> 'D', 'L-peptide linking' -> 'P'
                     let mappedType = null;
                     if (type.includes('RNA linking')) {
                         mappedType = 'R';
@@ -417,64 +490,85 @@ function* parseCIFSteps(text) {
         }
     }
 
-    // ====================================================================
-    // WHICH POLYMER ENTITIES ARE SHORT ENOUGH TO KEEP WHOLE
-    //
-    // The atom scanner below throws away a standard residue's N, C and O
-    // because only its CA ever reaches `coords` - 38.6% of a capsid's rows,
-    // abandoned before they are even tokenised. That premise stops being true
-    // for a peptide short enough to be drawn as a LIGAND, where every atom is
-    // a position: 1A09's inhibitor came out with its glutamate holding CA and
-    // a side chain and no backbone at all, detached from the residue before it.
-    //
-    // 🔴 AND THIS GATE IS DELIBERATELY LOOSER THAN THE RULE IT SERVES. The
-    // classifier's rule counts PROTEIN residues in a chain; an entity carries
-    // its caps and any other hetero monomer beside them, so 1A09's two-residue
-    // peptide is a four-monomer entity. This decides only what is KEPT, never
-    // what is drawn - keeping a handful of atoms for a tiny entity costs
-    // nothing, and being too tight here is the one failure that is invisible
-    // until a molecule is missing its middle.
     const SMALL_ENTITY_MONOMERS = 8;
-    const smallEntities = new Set();
-    {
-        const epsL = getLoop('_entity_poly_seq.entity_id');
-        if (epsL) {
-            const c = epsL[0], rows = epsL[1];
-            const ei = c.indexOf('_entity_poly_seq.entity_id');
-            const per = new Map();
-            if (ei >= 0) {
-                for (const r of rows) {
-                    const id = r[ei];
-                    if (id !== undefined) per.set(id, (per.get(id) || 0) + 1);
-                }
+    const epsL = getLoop('_entity_poly_seq.entity_id');
+    if (epsL) {
+        const c = epsL[0], rows = epsL[1];
+        const ei = c.indexOf('_entity_poly_seq.entity_id');
+        const per = new Map();
+        if (ei >= 0) {
+            for (const r of rows) {
+                const id = r[ei];
+                if (id !== undefined) per.set(id, (per.get(id) || 0) + 1);
             }
-            for (const [id, n] of per) if (n <= SMALL_ENTITY_MONOMERS) smallEntities.add(id);
         }
+        for (const [id, n] of per) if (n <= SMALL_ENTITY_MONOMERS) smallEntities.add(id);
     }
+}
 
-    const modelMap = new Map();
-    const lines = text.split('\n');
-
-    let atomSiteLoop = false;
+function* parseCIFSteps(text) {
+    const textLen = text.length;
     const headers = [];
     const headerMap = {};
     let modelIDKey = null;
-    let modelID = 1;
-    let atomCount = 0;
 
-    // Find headers
-    for (const line of lines) {
-        if (line.startsWith('_atom_site.')) {
-            const header = line.trim();
-            headerMap[header] = headers.length;
-            headers.push(header);
-            if (header.includes('model_no') || header.includes('pdbx_PDB_model_num')) {
-                modelIDKey = header;
+    // Locate the first column-0 _atom_site. header block via cursor (no text.split('\n')).
+    const firstAtomMatch = text.startsWith('_atom_site.') ? 0 : text.indexOf('\n_atom_site.');
+    const atomHdrStart = firstAtomMatch >= 0 ? (firstAtomMatch === 0 ? 0 : firstAtomMatch + 1) : -1;
+    let atomDataStart = 0;
+    if (atomHdrStart >= 0) {
+        let hp = atomHdrStart;
+        while (hp < textLen) {
+            let eol = text.indexOf('\n', hp);
+            if (eol < 0) eol = textLen;
+            let end = (eol > hp && text.charCodeAt(eol - 1) === 13) ? eol - 1 : eol;
+            if (text.startsWith('_atom_site.', hp)) {
+                while (end > hp && text.charCodeAt(end - 1) <= 32) end--;
+                const header = text.slice(hp, end);
+                headerMap[header] = headers.length;
+                headers.push(header);
+                if (header.includes('model_no') || header.includes('pdbx_PDB_model_num')) {
+                    modelIDKey = header;
+                }
+                hp = eol + 1;
+            } else {
+                let p = hp;
+                while (p < end && (text.charCodeAt(p) === 32 || text.charCodeAt(p) === 9)) p++;
+                if (p === end) {
+                    hp = eol + 1;
+                    continue;
+                }
+                break;
             }
-        } else if (headers.length > 0 && (line.startsWith('loop_') || line.startsWith('#'))) {
-            break;
+        }
+        atomDataStart = hp;
+    }
+
+    // Parse metadata loops before _atom_site. for large files to avoid scanning 20+ MB of ATOM rows 6 times.
+    // Small files (<256 KB) or files lacking _atom_site. are scanned in full; large files also check any non-empty tail after _atom_site.
+    const partialLoopScan = atomHdrStart >= 0 && textLen >= 262144;
+    const loops = partialLoopScan
+        ? parseMinimalCIF_light(text, CIF_LOOPS_READ, atomHdrStart)
+        : parseMinimalCIF_light(text, CIF_LOOPS_READ);
+    if (partialLoopScan && !loops.some(([cols]) => cols.includes('_entity_poly_seq.entity_id'))) {
+        const epsPos = text.indexOf('\n_entity_poly_seq.', atomDataStart);
+        if (epsPos >= 0) {
+            const lookBack = Math.max(atomDataStart, epsPos - 64);
+            const extra = parseMinimalCIF_light(text.slice(lookBack), ['_entity_poly_seq.']);
+            for (const lp of extra) loops.push(lp);
         }
     }
+
+    const structConn = [];
+    const chemCompBondMap = new Map();
+    const chemCompMap = new Map();
+    const smallEntities = new Set();
+    _extractCifLoopMetadata(loops, structConn, chemCompBondMap, chemCompMap, smallEntities);
+
+    const modelMap = new Map();
+    let atomSiteLoop = false;
+    let modelID = 1;
+    let atomCount = 0;
 
     // Pre-compute header indices once to avoid repeated map lookups
     // Use label_asym_id consistently (required for biounit operations per mmCIF spec)
@@ -488,124 +582,76 @@ function* parseCIFSteps(text) {
     const idxResSeq = (headerMap['_atom_site.label_seq_id'] >= 0)
         ? headerMap['_atom_site.label_seq_id']
         : headerMap['_atom_site.auth_seq_id'];
+    const idxAuthSeq = headerMap['_atom_site.auth_seq_id'];
     const idxX = headerMap['_atom_site.Cartn_x'];
     const idxY = headerMap['_atom_site.Cartn_y'];
     const idxZ = headerMap['_atom_site.Cartn_z'];
     const idxB = headerMap['_atom_site.B_iso_or_equiv'];
     const idxElement = headerMap['_atom_site.type_symbol'];
     const idxModelID = modelIDKey ? headerMap[modelIDKey] : -1;
-    // ...and which entity a row belongs to, read ONLY where some entity is
-    // small enough for the answer to change anything. On every other file the
-    // index stays -1, the scanner stops at the column it always stopped at,
-    // and nothing below this costs a thing.
     const idxEntity = smallEntities.size
         ? (headerMap['_atom_site.label_entity_id'] !== undefined
             ? headerMap['_atom_site.label_entity_id'] : -1) : -1;
 
-    // Parse data - optimized for performance
-    // A row only has to reach the columns we actually read. Requiring the full
-    // declared header width dropped every short row, and integrative-model
-    // files write ragged ones: 9a9o omits pdbx_PDB_model_num and ihm_model_id
-    // on ~2000 of its 16740 atoms, all of them past the last column we need.
     const minReqLen = Math.max(idxX, idxY, idxZ, idxChain, idxResSeq, idxResName, idxAtomName) + 1;
-    // ONLY THE COLUMNS THAT ARE READ. _atom_site has 21 of them in a PDB-issued
-    // file and this loop looks at ten; tokenising the rest built 4.6 million
-    // substrings on 4UG0 and dropped them all. The mask says which column
-    // indices matter, and readCIFCols slices those and counts past the others.
     const wantIdx = [idxRecord, idxAtomName, idxResName, idxChain, idxResSeq,
-        headerMap['_atom_site.auth_seq_id'], idxX, idxY, idxZ, idxB, idxElement, idxModelID,
+        idxAuthSeq, idxX, idxY, idxZ, idxB, idxElement, idxModelID,
         idxEntity];
     let maxWanted = -1;
     for (const w of wantIdx) if (w >= 0 && w > maxWanted) maxWanted = w;
-    // A STANDARD RESIDUE'S N, C AND O ARE READ BY NOTHING, so they are never
-    // built - and the scanner is told early enough that it can stop reading the
-    // row at all (see readCIFCols). The condition is what makes it safe:
-    //
-    //   - isRealAminoAcid only falls back to looking for N/CA/C atoms for a
-    //     residue NOT in STANDARD_AMINO_ACIDS. For a standard one it returns at
-    //     the name test and never reads an atom. Dropping these unconditionally
-    //     makes any unrecognised residue VANISH - measured, five renamed
-    //     residues of 4HHB took it from 748 positions to 743.
-    //   - buildSidechainTable already drops every backbone atom but CA.
-    //   - only the CA of a standard residue reaches `coords`, so nothing
-    //     addressed by atom index could resolve to one of these anyway.
-    //
-    // The cartoon rebuilding C, N and O from the C-alpha trace is a different
-    // fact and does not license it: reconstruction says where a KNOWN residue's
-    // backbone is; the classifier asks whether an unknown residue is one.
-    const dropAfter = (idxAtomName >= 0 && idxResName >= 0)
-        ? Math.max(idxAtomName, idxResName, idxEntity) + 1 : -1;
-    //   - ...EXCEPT PROLINE'S N, which its side chain closes a ring through.
-    //     Dropped with the rest, a proline draws as a three-atom arm hanging
-    //     off the CA rather than as the pyrrolidine it is. One atom per
-    //     proline, and prolines are about a twentieth of a structure.
-    const dropTest = (out) => DROPPABLE_BACKBONE.has(out[idxAtomName])
-        && STANDARD_AMINO_ACIDS.has(out[idxResName])
-        && SIDECHAIN_KEEP_BACKBONE[out[idxResName]] !== out[idxAtomName]
-        //   - ...AND EXCEPT IN A SHORT POLYMER, every atom of which can become
-        //     a position. See smallEntities.
-        && !(idxEntity >= 0 && smallEntities.has(out[idxEntity]));
+    const canDrop = (idxAtomName >= 0 && idxResName >= 0);
+    const dropAfter = canDrop ? (Math.max(idxAtomName, idxResName, idxEntity) + 1) : -1;
     const wantMask = new Uint8Array(maxWanted + 1);
     for (const w of wantIdx) if (w >= 0) wantMask[w] = 1;
-    // reused across rows; a column is only read when it is < nCols, and every
-    // column below that count was written on this row, so nothing goes stale
     const values = [];
     let currentModelArray = null;
 
-    // OVER THE TEXT ITSELF, NOT OVER `lines`.
-    //
-    // text.split('\n') hands back SLICED strings - views carrying a pointer to
-    // the parent and an offset - and every character read through one pays that
-    // indirection. Measured on 4UG0: scanning the same 21.9 million characters
-    // costs 885 ms across the 218,776 line strings and 250 ms across the flat
-    // text. Same characters, same test, 3.5x, purely because of how the string
-    // is represented.
-    //
-    // So this walks `text` with a cursor and hands readCIFCols a RANGE. No line
-    // is ever materialised: startsWith takes a position, and the row tests read
-    // a character code straight out of the parent.
-    const textLen = text.length;
     let sliceMark = PARSE_SLICE_BYTES;
-    for (let pos = 0; pos < textLen; ) {
+    let checkedTail = !partialLoopScan;
+    for (let pos = atomHdrStart >= 0 ? atomHdrStart : 0; pos < textLen; ) {
         if (pos >= sliceMark) {
             sliceMark = pos + PARSE_SLICE_BYTES;
             yield pos / textLen;
         }
         let eol = text.indexOf('\n', pos);
         if (eol < 0) eol = textLen;
-        // a trailing \r belongs to the line ending, not to the last column
         const end = (eol > pos && text.charCodeAt(eol - 1) === 13) ? eol - 1 : eol;
         const lineLen = end - pos;
         const lineStart = pos;
         pos = eol + 1;
 
-        // Check for atom_site header
-        if (text.startsWith('_atom_site.', lineStart)) {
+        if (lineLen >= 11 && text.charCodeAt(lineStart) === 95 && text.startsWith('_atom_site.', lineStart)) {
             atomSiteLoop = true;
             continue;
         }
 
         if (!atomSiteLoop) continue;
 
-        // Fast check for comment or end marker
         if (lineLen > 0 && text.charCodeAt(lineStart) === 35 /* # */) {
             atomSiteLoop = false;
+            if (!checkedTail && textLen - pos > 16 && text.indexOf('\n_atom_site.', pos) < 0) {
+                checkedTail = true;
+                const tailLoops = parseMinimalCIF_light(text.slice(pos), CIF_LOOPS_READ);
+                if (tailLoops.length) {
+                    for (const lp of tailLoops) loops.push(lp);
+                    _extractCifLoopMetadata(tailLoops, structConn, chemCompBondMap, chemCompMap, smallEntities);
+                }
+                break;
+            }
             continue;
         }
 
-        // Skip semicolon lines
         if (lineLen > 0 && text.charCodeAt(lineStart) === 59 /* ; */) continue;
 
-        const nCols = readCIFCols(text, lineStart, end, wantMask, values,
-            dropAfter, dropTest);
-        if (nCols === -1) continue;      // a standard residue's N, C or O
+        const nCols = _readCIFAtomFast(
+            text, lineStart, end, wantMask, values,
+            dropAfter, idxAtomName, idxResName, idxEntity, smallEntities
+        );
+        if (nCols === -1) continue;
         if (nCols < minReqLen) continue;
 
-
-        // Direct array access - much faster than function calls
-        // Update modelID if needed
         if (idxModelID >= 0 && idxModelID < nCols) {
-            const newModelID = +values[idxModelID] || modelID; // Unary + is faster than parseInt
+            const newModelID = +values[idxModelID] || modelID;
             if (newModelID !== modelID) {
                 modelID = newModelID;
                 currentModelArray = modelMap.get(modelID);
@@ -616,7 +662,6 @@ function* parseCIFSteps(text) {
             }
         }
 
-        // Ensure currentModelArray is initialized (for case when idxModelID < 0 or first atom)
         if (!currentModelArray) {
             currentModelArray = modelMap.get(modelID);
             if (!currentModelArray) {
@@ -625,23 +670,16 @@ function* parseCIFSteps(text) {
             }
         }
 
-        // Create atom object with direct array access and optimized number parsing
-        // Use unary + operator for numbers (faster than parseFloat/parseInt)
         const resNameVal = (idxResName >= 0 && idxResName < nCols) ? values[idxResName] : '';
-        // Parse residue sequence number, handling missing values ("?") by falling back to auth_seq_id
-        // Use label_seq_id (PDB numbering) for SIFTS mapping compatibility
         let resSeqVal = 0;
         if (idxResSeq >= 0 && idxResSeq < nCols) {
             const labelSeqStr = values[idxResSeq];
-            // Check if label_seq_id is missing ("?" or empty), fall back to auth_seq_id
             if (labelSeqStr === '?' || labelSeqStr === '' || labelSeqStr === null || labelSeqStr === undefined) {
-                const idxAuthSeq = headerMap['_atom_site.auth_seq_id'];
                 if (idxAuthSeq >= 0 && idxAuthSeq < nCols) {
                     const authSeqStr = values[idxAuthSeq];
                     resSeqVal = (authSeqStr === '?' || authSeqStr === '' || authSeqStr === null) ? 0 : (+authSeqStr || 0);
                 }
             } else {
-                // Parse label_seq_id (can be a number string or "?")
                 resSeqVal = (+labelSeqStr || 0);
             }
         }
@@ -657,8 +695,8 @@ function* parseCIFSteps(text) {
             z: (idxZ >= 0 && idxZ < nCols) ? (+values[idxZ] || 0) : 0,
             b: (idxB >= 0 && idxB < nCols) ? (+values[idxB] || 0) : 0,
             element: (idxElement >= 0 && idxElement < nCols) ? values[idxElement] : '',
-            res_name: resNameVal, // Duplicate for compatibility
-            res_seq: resSeqVal // Duplicate for compatibility
+            res_name: resNameVal,
+            res_seq: resSeqVal
         };
 
         currentModelArray.push(atom);
@@ -1564,6 +1602,18 @@ function elementOfAtom(atom) {
 // block it is half a second in which the browser produces no frames and the
 // progress line is a still picture. Yielding a fraction between the passes -
 // and inside the long one - is what lets it keep moving.
+function _residueHasBackbone(residue) {
+    let n = false, c = false;
+    const atoms = residue.atoms;
+    for (let i = 0; i < atoms.length; i++) {
+        const nm = atoms[i].atomName;
+        if (nm === 'N') n = true;
+        else if (nm === 'C') c = true;
+        if (n && c) return true;
+    }
+    return false;
+}
+
 function* convertParsedToFrameDataSteps(atoms, modresMap = null, chemCompMap = null, includeAllResidues = false, conectMap = null, structConn = null, chemCompBondMap = null) {
     const coords = [];
     const plddts = [];
@@ -1774,17 +1824,8 @@ function* convertParsedToFrameDataSteps(atoms, modresMap = null, chemCompMap = n
         // file records a dozen of. It is also right on every path for its own
         // reason: a PDB file drops nothing, so a short peptide there is drawn
         // whole whether or not anything declared an entity.
-        const hasBackbone = () => {
-            let n = false, c = false;
-            for (const a of residue.atoms) {
-                if (a.atomName === 'N') n = true;
-                else if (a.atomName === 'C') c = true;
-                if (n && c) return true;
-            }
-            return false;
-        };
         const shortPeptide = is_protein && shortPeptideChains.has(residue.chain)
-            && hasBackbone();
+            && _residueHasBackbone(residue);
         let nucleicType = null;
         if (!is_protein) {
             nucleicType = includeAllResidues
@@ -2535,37 +2576,40 @@ function extractLigandBondsFromAtoms(atoms, frameData) {
 // BIOLOGICAL ASSEMBLY PARSING
 // ============================================================================
 
-// Lightweight CIF tokenizer
-function tokenizeCIFLine_light(s) {
+// Lightweight CIF range tokenizer (zero intermediate line slice, native s.slice)
+function _tokenizeCIFRange(s, from, n) {
     const out = [];
-    let i = 0;
-    const n = s.length;
-
+    let i = from;
     while (i < n) {
-        // Faster whitespace skipping - avoid regex test
-        while (i < n && (s[i] === ' ' || s[i] === '\t' || s[i] === '\r' || s[i] === '\n')) i++;
+        let c = s.charCodeAt(i);
+        while (i < n && (c === 32 || c === 9 || c === 13 || c === 10)) c = s.charCodeAt(++i);
         if (i >= n) break;
-
-        if (s[i] === "'") {
+        if (c === 39 || c === 34) {
             let j = ++i;
-            while (j < n && s[j] !== "'") j++;
+            while (j < n && s.charCodeAt(j) !== c) j++;
             out.push(s.slice(i, j));
-            i = Math.min(j + 1, n);
-        } else if (s[i] === '"') {
-            let j = ++i;
-            while (j < n && s[j] !== '"') j++;
-            out.push(s.slice(i, j));
-            i = Math.min(j + 1, n);
+            i = j < n ? j + 1 : n;
         } else {
             let j = i;
-            // Faster non-whitespace check - avoid regex test
-            while (j < n && s[j] !== ' ' && s[j] !== '\t' && s[j] !== '\r' && s[j] !== '\n') j++;
-            const tok = s.slice(i, j);
-            out.push(tok === '.' || tok === '?' ? '' : tok);
+            for (;;) {
+                if (j >= n) break;
+                const d = s.charCodeAt(j);
+                if (d === 32 || d === 9 || d === 13 || d === 10) break;
+                j++;
+            }
+            if (j - i === 1 && (s.charCodeAt(i) === 46 || s.charCodeAt(i) === 63)) {
+                out.push('');
+            } else {
+                out.push(s.slice(i, j));
+            }
             i = j;
         }
     }
     return out;
+}
+
+function tokenizeCIFLine_light(s) {
+    return _tokenizeCIFRange(s, 0, s.length);
 }
 
 /* Every loop_ in the file, as [columns, rows].
@@ -2664,7 +2708,7 @@ function readCIFCols(s, from, n, wantMask, out, dropAfter, dropTest) {
 }
 
 
-function parseMinimalCIF_light(text, keepPrefixes) {
+function parseMinimalCIF_light(text, keepPrefixes, maxScanPos = text.length) {
     // SOUGHT, NOT WALKED.
     //
     // This is the pre-scan that finds the small metadata loops - struct_conn,
@@ -2751,12 +2795,13 @@ function parseMinimalCIF_light(text, keepPrefixes) {
         }
         return 0;
     };
+    const searchText = maxScanPos < n ? text.slice(0, maxScanPos) : text;
     for (const pfx of keepPrefixes) {
-        let q = text.indexOf(pfx);
+        let q = searchText.indexOf(pfx);
         while (q >= 0) {
             const s = atLineStart(q);
             if (s >= 0) hits.push(s);
-            q = text.indexOf(pfx, q + 1);
+            q = searchText.indexOf(pfx, q + 1);
         }
     }
     hits.sort((a, b) => a - b);
@@ -2819,7 +2864,7 @@ function parseMinimalCIF_light(text, keepPrefixes) {
                 return [parts.join('\n').trim()];
             }
             i = next;
-            return tokenizeCIFLine_light(text.slice(ls, le));
+            return _tokenizeCIFRange(text, ls, le);
         };
         const rows = [];
         // i is already at the first row: takeLine above left ls/le on it
@@ -2829,8 +2874,10 @@ function parseMinimalCIF_light(text, keepPrefixes) {
             const r = firstCh();
             if (r < 0) break;
             const c0 = text.charCodeAt(r);
+            const lc0 = c0 | 32;
             if (c0 === CC_HASH || c0 === CC_UNDERSCORE
-                    || startsWordAt(r, 'loop_') || startsWordAt(r, 'data_')) break;
+                    || (lc0 === 108 && startsWordAt(r, 'loop_'))
+                    || (lc0 === 100 && startsWordAt(r, 'data_'))) break;
 
             let vals = lineVals();
             // a row shorter than its header continues onto the next line
@@ -2839,7 +2886,9 @@ function parseMinimalCIF_light(text, keepPrefixes) {
                 vals = vals.concat(lineVals());
             }
 
-            if (vals.length >= cols.length) {
+            if (vals.length === cols.length) {
+                rows.push(vals);
+            } else if (vals.length > cols.length) {
                 rows.push(vals.slice(0, cols.length));
             }
         }
@@ -3263,6 +3312,18 @@ function applyBiounitOperationsToAtoms(atoms, operations) {
         : atoms.filter((a) => targetChains.has(a.chain));
     if (!taking.length) return atoms;
 
+    if (operations.length === 1) {
+        const op0 = operations[0];
+        const R0 = op0.R, t0v = op0.t;
+        if (op0.id === '1'
+            && R0[0] === 1 && R0[1] === 0 && R0[2] === 0
+            && R0[3] === 0 && R0[4] === 1 && R0[5] === 0
+            && R0[6] === 0 && R0[7] === 0 && R0[8] === 1
+            && t0v[0] === 0 && t0v[1] === 0 && t0v[2] === 0) {
+            return taking;
+        }
+    }
+
     const out = new Array(taking.length * operations.length);
     let k = 0;
     for (const op of operations) {
@@ -3288,13 +3349,22 @@ function applyBiounitOperationsToAtoms(atoms, operations) {
                 named.set(c0, chain);
             }
             const x = atom.x, y = atom.y, z = atom.z;
-            out[k++] = {
-                ...atom,
+            const copy = {
+                record: atom.record,
+                atomName: atom.atomName,
+                resName: atom.resName,
+                chain,
+                resSeq: atom.resSeq,
                 x: r0 * x + r1 * y + r2 * z + t0,
                 y: r3 * x + r4 * y + r5 * z + t1,
                 z: r6 * x + r7 * y + r8 * z + t2,
-                chain,
+                b: atom.b,
+                element: atom.element,
+                res_name: atom.res_name,
+                res_seq: atom.res_seq,
             };
+            if (atom.serial !== undefined) copy.serial = atom.serial;
+            out[k++] = copy;
         }
     }
 
