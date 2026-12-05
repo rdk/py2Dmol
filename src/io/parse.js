@@ -2545,26 +2545,33 @@ function tokenizeCIFLine_light(s) {
     const n = s.length;
 
     while (i < n) {
-        // Faster whitespace skipping - avoid regex test
-        while (i < n && (s[i] === ' ' || s[i] === '\t' || s[i] === '\r' || s[i] === '\n')) i++;
+        while (i < n) {
+            const c = s.charCodeAt(i);
+            if (c !== 32 && c !== 9 && c !== 13 && c !== 10) break;
+            i++;
+        }
         if (i >= n) break;
 
-        if (s[i] === "'") {
+        const c0 = s.charCodeAt(i);
+        if (c0 === 39 || c0 === 34) {
             let j = ++i;
-            while (j < n && s[j] !== "'") j++;
+            while (j < n && s.charCodeAt(j) !== c0) j++;
             out.push(s.slice(i, j));
-            i = Math.min(j + 1, n);
-        } else if (s[i] === '"') {
-            let j = ++i;
-            while (j < n && s[j] !== '"') j++;
-            out.push(s.slice(i, j));
-            i = Math.min(j + 1, n);
+            i = j < n ? j + 1 : n;
         } else {
-            let j = i;
-            // Faster non-whitespace check - avoid regex test
-            while (j < n && s[j] !== ' ' && s[j] !== '\t' && s[j] !== '\r' && s[j] !== '\n') j++;
-            const tok = s.slice(i, j);
-            out.push(tok === '.' || tok === '?' ? '' : tok);
+            let j = i + 1;
+            while (j < n) {
+                const cj = s.charCodeAt(j);
+                if (cj === 32 || cj === 9 || cj === 13 || cj === 10) break;
+                j++;
+            }
+            const len = j - i;
+            if (len === 1) {
+                const ch = s.charCodeAt(i);
+                out.push((ch === 46 || ch === 63) ? '' : s.slice(i, j));
+            } else {
+                out.push(s.slice(i, j));
+            }
             i = j;
         }
     }

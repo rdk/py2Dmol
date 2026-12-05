@@ -3139,6 +3139,7 @@ let projectCalls = 0, projectMarkCalls = 0;
 let groupPresents = 0, scratchBlits = 0, singlePresents = 0, plainBlits = 0;
 let activeVX = 0, activeVY = 0, activeW = 0, activeH = 0;
 let maxBackingCache = 0;
+let maxTexSizeCache = 0;
 
 function isMotionCoarse(renderer, ctx, compose) {
     if (compose || !renderer) return false;
@@ -3161,6 +3162,7 @@ function maxGLBackingDim() {
     const vp = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
     const maxVp = vp ? Math.min(vp[0] || 4096, vp[1] || 4096) : 4096;
     const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096;
+    maxTexSizeCache = maxTex;
     const maxRb = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) || 4096;
     maxBackingCache = Math.max(256, Math.min(4096, maxVp, maxTex, maxRb));
     return maxBackingCache;
@@ -6492,31 +6494,28 @@ function installParts(parts, scale) {
     let nFill = 0; let nEdge = 0; let nCen = 0; let count = 0;
     let rad = 0; let hasContacts = false; let edges = 0;
     let tailRadius = 0;
+    let soloPart = null;
+    let activeParts = 0;
     for (let gi = 0; gi < parts.length; gi += 1) {
         const p = parts[gi];
+        const eLen = p.edges ? p.edges.length : 0;
+        if (p.fill.length || p.centroids.length || eLen) {
+            activeParts += 1;
+            soloPart = p;
+        }
         nFill += p.fill.length;
-        nEdge += p.edges ? p.edges.length : 0;
+        nEdge += eLen;
         nCen += p.centroids.length;
         count += p.count;
         edges += p.edgeCount;
         if (p.rad > rad) rad = p.rad;
-        // ...and the same over everything that is NOT the ribbon, because the
-        // station table describes only the ribbon and the depth range has to
-        // hold a side chain that reaches further out than the backbone. `gi`
-        // counts the parts in faceGroup order, so 0 is the ribbon.
         if (gi > 0 && p.rad > tailRadius) tailRadius = p.rad;
         if (p.hasContacts) hasContacts = true;
     }
-    const fill = new Float32Array(nFill);
-    const cen = new Float32Array(nCen);
+    const useSoloZeroCopy = activeParts === 1 && soloPart !== null;
+    const fill = useSoloZeroCopy ? soloPart.fill : new Float32Array(nFill);
+    const cen = useSoloZeroCopy ? soloPart.centroids : new Float32Array(nCen);
     let fo = 0; let co = 0;
-    // 🔴 WHERE EACH PART LANDED, so one of them can be rewritten later without
-    // rebuilding the others. The station table moves the ribbon; the sticks -
-    // side chains, ligands, contacts - have no stations and are refreshed by
-    // rebuilding just their two parts and writing them back over these spans.
-    // Recorded here because this is the only place that knows the offsets, and
-    // a span is only usable while the part's SIZE is unchanged, which
-    // refreshSticksFrom checks before it writes anything.
     residentPartSpans = [];
     let eSpan = 0; let fBase = 0;
     for (const p of parts) {
@@ -6528,8 +6527,12 @@ function installParts(parts, scale) {
         });
         eSpan += p.edges ? p.edges.length : 0;
         fBase += p.count;
-        fill.set(p.fill, fo); fo += p.fill.length;
-        cen.set(p.centroids, co); co += p.centroids.length;
+        if (!useSoloZeroCopy) {
+            fill.set(p.fill, fo);
+            cen.set(p.centroids, co);
+        }
+        fo += p.fill.length;
+        co += p.centroids.length;
     }
     // Allocate fresh GL handles whenever the previous live buffers are retained in meshCache.
     if (!buf3 || isCachedHandle('glFillBuf', buf3)) buf3 = gl.createBuffer();
@@ -6571,38 +6574,37 @@ function installParts(parts, scale) {
     let ed = null;
     let edSrc = null;
     if (nEdge) {
-        ed = new Float32Array(nEdge);
-        // 🔴 AND THE PROVENANCE WITH IT, WITH THE FACE INDICES SHIFTED. An
-        // edge's row names its two corners as fi*12 + corner*3 and its two
-        // faces as fi, both counted within the PART - and the parts are
-        // concatenated here, so a later part's face 0 is not face 0 of the
-        // mesh. Copied without the shift, every edge of the second part would
-        // rebuild itself from the first part's geometry.
-        edSrc = parts.some((q) => q && q.edgeSrc)
-            ? new Int32Array(nEdge / ED_FLOATS * ED_SRC).fill(-1) : null;
-        let eo = 0;
-        let so = 0;
-        let faceBase = 0;
-        for (const p of parts) {
-            if (p.edges) {
-                ed.set(p.edges, eo); eo += p.edges.length;
-                if (edSrc && p.edgeSrc) {
-                    for (let i = 0; i < p.edgeSrc.length; i += ED_SRC) {
-                        const oa = p.edgeSrc[i]; const ob = p.edgeSrc[i + 1];
-                        const fa = p.edgeSrc[i + 2]; const fb = p.edgeSrc[i + 3];
-                        edSrc[so++] = oa < 0 ? -1 : oa + faceBase * 12;
-                        edSrc[so++] = ob < 0 ? -1 : ob + faceBase * 12;
-                        edSrc[so++] = fa < 0 ? -1 : fa + faceBase;
-                        edSrc[so++] = fb < 0 ? -1 : fb + faceBase;
-                        edSrc[so++] = p.edgeSrc[i + 4];
-                        edSrc[so++] = p.edgeSrc[i + 5];
-                        edSrc[so++] = p.edgeSrc[i + 6];
+        const hasEdSrc = parts.some((q) => q && q.edgeSrc);
+        if (useSoloZeroCopy && !hasEdSrc && soloPart.edges) {
+            ed = soloPart.edges;
+        } else {
+            ed = new Float32Array(nEdge);
+            edSrc = hasEdSrc
+                ? new Int32Array(nEdge / ED_FLOATS * ED_SRC).fill(-1) : null;
+            let eo = 0;
+            let so = 0;
+            let faceBase = 0;
+            for (const p of parts) {
+                if (p.edges) {
+                    ed.set(p.edges, eo); eo += p.edges.length;
+                    if (edSrc && p.edgeSrc) {
+                        for (let i = 0; i < p.edgeSrc.length; i += ED_SRC) {
+                            const oa = p.edgeSrc[i]; const ob = p.edgeSrc[i + 1];
+                            const fa = p.edgeSrc[i + 2]; const fb = p.edgeSrc[i + 3];
+                            edSrc[so++] = oa < 0 ? -1 : oa + faceBase * 12;
+                            edSrc[so++] = ob < 0 ? -1 : ob + faceBase * 12;
+                            edSrc[so++] = fa < 0 ? -1 : fa + faceBase;
+                            edSrc[so++] = fb < 0 ? -1 : fb + faceBase;
+                            edSrc[so++] = p.edgeSrc[i + 4];
+                            edSrc[so++] = p.edgeSrc[i + 5];
+                            edSrc[so++] = p.edgeSrc[i + 6];
+                        }
+                    } else if (edSrc) {
+                        so += (p.edges.length / ED_FLOATS) * ED_SRC;
                     }
-                } else if (edSrc) {
-                    so += (p.edges.length / ED_FLOATS) * ED_SRC;
                 }
+                faceBase += p.count;
             }
-            faceBase += p.count;
         }
         if (!bufInk || isCachedHandle('glEdgeBuf', bufInk)) bufInk = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, bufInk);
@@ -7072,7 +7074,7 @@ function makeResidentStations(mesh, fill) {
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
 
-    const maxW = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 2048;
+    const maxW = maxTexSizeCache || (maxTexSizeCache = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 2048);
     const mkTex = (floats, texels) => {
         const w = Math.min(maxW, Math.max(1, texels));
         const h = Math.ceil(texels / w);
@@ -13363,7 +13365,7 @@ function clearGL() {
     tubeLive = null; spareTube = null; tubeCache.clear(); tubeSig = null; bufTube = null;
     lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false; visStamp = ''; visStateStamp = '';
     ownerHandoffTimes = []; directSuppressUntil = 0; lastRenderOwner = null; directRadius = '';
-    occTexW = 0; occTexH = 0; activeVX = 0; activeVY = 0; activeW = 0; activeH = 0; maxBackingCache = 0;
+    occTexW = 0; occTexH = 0; activeVX = 0; activeVY = 0; activeW = 0; activeH = 0; maxBackingCache = 0; maxTexSizeCache = 0;
     directGroupShown = false; directGroupDrew.clear();
     if (directGroup) { directGroup.geomDirty = true; directGroup.needsClear = true; }
     overlayMode = false; overlayGeom = ''; overlayScrollDirty = false; overlayDrawn.clear();
