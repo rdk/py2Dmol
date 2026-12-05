@@ -2554,6 +2554,44 @@ function _octPackInto(i16, idx, x, y, z) {
     if (q1 > 32767) q1 = 32767; else if (q1 < -32767) q1 = -32767;
     i16[idx] = q0; i16[idx + 1] = q1;
 }
+function _octPackPosNeg(x, y, z, posOut, negOut, idx) {
+    const ax = x < 0 ? -x : x, ay = y < 0 ? -y : y, az = z < 0 ? -z : z;
+    const s = ax + ay + az;
+    if (s <= 1e-12) { posOut[idx] = 0; negOut[idx] = 0; return; }
+    const inv = 1 / s;
+    const bx = x * inv, by = y * inv;
+    let ox = bx, oy = by;
+    if (z < 0) {
+        ox = (1 - (oy < 0 ? -oy : oy)) * (bx >= 0 ? 1 : -1);
+        oy = (1 - (bx < 0 ? -bx : bx)) * (by >= 0 ? 1 : -1);
+    }
+    let q0 = Math.round(ox * 32767) | 0;
+    let q1 = Math.round(oy * 32767) | 0;
+    if (q0 > 32767) q0 = 32767; else if (q0 < -32767) q0 = -32767;
+    if (q1 > 32767) q1 = 32767; else if (q1 < -32767) q1 = -32767;
+    if (_IS_LE) {
+        posOut[idx] = (q0 & 0xFFFF) | (q1 << 16);
+    } else {
+        _octTmpI16[0] = q0; _octTmpI16[1] = q1;
+        posOut[idx] = _octTmpI32[0];
+    }
+    const nx = -bx, ny = -by;
+    let nox = nx, noy = ny;
+    if (-z < 0) {
+        nox = (1 - (noy < 0 ? -noy : noy)) * (nx >= 0 ? 1 : -1);
+        noy = (1 - (nx < 0 ? -nx : nx)) * (ny >= 0 ? 1 : -1);
+    }
+    let nq0 = Math.round(nox * 32767) | 0;
+    let nq1 = Math.round(noy * 32767) | 0;
+    if (nq0 > 32767) nq0 = 32767; else if (nq0 < -32767) nq0 = -32767;
+    if (nq1 > 32767) nq1 = 32767; else if (nq1 < -32767) nq1 = -32767;
+    if (_IS_LE) {
+        negOut[idx] = (nq0 & 0xFFFF) | (nq1 << 16);
+    } else {
+        _octTmpI16[0] = nq0; _octTmpI16[1] = nq1;
+        negOut[idx] = _octTmpI32[0];
+    }
+}
 function _octDecode(i16, idx, out) {
     const x = i16[idx] * (1 / 32767), y = i16[idx + 1] * (1 / 32767);
     const nz = 1 - (x < 0 ? -x : x) - (y < 0 ? -y : y);
@@ -4919,22 +4957,24 @@ function _rcPushGhost(lo, other, p, meta) {
     _rc_ghN = n + 1;
 }
 function _rcPushEdge(lo, other, ax, ay, az, bx, by, bz, inx, iny, inz, addBits, colW) {
-    let slot = (Math.imul(lo, 2654435761) >>> 0) & _rc_emMask;
-    let g = _rc_emVal[slot];
-    while (g >= 0 && _rc_emKey[slot] !== lo) {
-        slot = (slot + 1) & _rc_emMask;
-        g = _rc_emVal[slot];
+    const emKey = _rc_emKey, emVal = _rc_emVal, mask = _rc_emMask;
+    let slot = (Math.imul(lo, 2654435761) >>> 0) & mask;
+    let g = emVal[slot];
+    while (g >= 0 && emKey[slot] !== lo) {
+        slot = (slot + 1) & mask;
+        g = emVal[slot];
     }
     if (g < 0) {
         g = _rc_gN++;
         if (_rc_gN > _rc_gCap) _rcGGrow();
         _rc_gHead[g] = -1; _rc_gTail[g] = -1;
-        _rc_emKey[slot] = lo; _rc_emVal[slot] = g;
+        emKey[slot] = lo; emVal[slot] = g;
         if (_rc_gN * 2 >= _rc_emCap) _rcEmGrow();
     }
+    const gHead = _rc_gHead, eHi = _rc_eHi, eNext = _rc_eNext;
     let e = -1;
-    for (let x = _rc_gHead[g]; x >= 0; x = _rc_eNext[x]) {
-        if (_rc_eHi[x] === other) { e = x; break; }
+    for (let x = gHead[g]; x >= 0; x = eNext[x]) {
+        if (eHi[x] === other) { e = x; break; }
     }
     if (e < 0) {
         e = _rc_eN++;
@@ -4949,7 +4989,8 @@ function _rcPushEdge(lo, other, ax, ay, az, bx, by, bz, inx, iny, inz, addBits, 
         eIn[i0 + 3] = -1; eIn[i0 + 4] = 0;
         eIn[i0 + _RC_E_RES] = _rc_pRes;
         _rc_eHi[e] = other; _rc_eNext[e] = -1;
-        if (_rc_gTail[g] < 0) _rc_gHead[g] = e; else _rc_eNext[_rc_gTail[g]] = e;
+        const tail = _rc_gTail[g];
+        if (tail < 0) _rc_gHead[g] = e; else _rc_eNext[tail] = e;
         _rc_gTail[g] = e;
     } else {
         _rc_eIn[e * _RC_E_I + _RC_E_RES] = _rc_pRes;
@@ -5024,8 +5065,7 @@ function _rcUnprojectStations(col, i00, i01, i02, i10, i11, i12, i20, i21, i22, 
         const nl0 = 1 / (Math.sqrt(nx0 * nx0 + ny0 * ny0 + nz0 * nz0) || 1);
         const snx = nx0 * nl0, sny = ny0 * nl0, snz = nz0 * nl0;
         stN[ob] = snx; stN[ob + 1] = sny; stN[ob + 2] = snz;
-        stNOct[s] = _octPack(snx, sny, snz);
-        stNNOct[s] = _octPack(-snx, -sny, -snz);
+        _octPackPosNeg(snx, sny, snz, stNOct, stNNOct, s);
 
         const tvx = stFr[fb + 6], tvy = stFr[fb + 7], tvz = stFr[fb + 8];
         const tx0 = i00 * tvx + i01 * tvy + i02 * tvz;
@@ -5043,8 +5083,7 @@ function _rcUnprojectStations(col, i00, i01, i02, i10, i11, i12, i20, i21, i22, 
         const wl0 = -1 / (Math.sqrt(wx0 * wx0 + wy0 * wy0 + wz0 * wz0) || 1);
         const swx = wx0 * wl0, swy = wy0 * wl0, swz = wz0 * wl0;
         stW[ob] = swx; stW[ob + 1] = swy; stW[ob + 2] = swz;
-        stWPOct[s] = _octPack(swx, swy, swz);
-        stWNOct[s] = _octPack(-swx, -swy, -swz);
+        _octPackPosNeg(swx, swy, swz, stWPOct, stWNOct, s);
     }
     return Math.sqrt(rad2);
 }
@@ -5580,7 +5619,7 @@ function _rcEmitEdges(col, P0, wantOutline, richMode, nFaces, nRibs) {
         return { edges: null, edgeCount: 0 };
     }
     _rcResolveGhosts(col, richMode);
-    const gHead = _rc_gHead, eNext = _rc_eNext, eF = _rc_eF, eCol = _rc_eCol, eIn = _rc_eIn;
+    const eF = _rc_eF, eCol = _rc_eCol, eIn = _rc_eIn;
 
     const edgeTotal = _rc_eN, gN = _rc_gN;
     const creaseDeg = P0.creaseDeg, creaseCos = Math.cos(creaseDeg * Math.PI / 180);
@@ -5594,7 +5633,7 @@ function _rcEmitEdges(col, P0, wantOutline, richMode, nFaces, nRibs) {
     const isLE = _IS_LE;
     let ei = 0, nBoundary = 0, nCrease = 0, nNonManifold = 0, nGhostOnly = 0;
     const edgeFlipFirst = !!(typeof window !== 'undefined' && window.__edgeFlipFirst);
-    for (let g = 0; g < gN; g++) for (let e = gHead[g]; e >= 0; e = eNext[e]) {
+    for (let e = 0; e < edgeTotal; e++) {
         const eb = e * _RC_E_I, ef = e * _RC_E_F, bits = eIn[eb + 4];
         if (!eIn[eb] || (bits & _RC_EB_NOINK) || (bits & _RC_EB_SEAM)) { nGhostOnly++; continue; }
         if (eIn[eb + 1] > 2) { nNonManifold++; continue; }

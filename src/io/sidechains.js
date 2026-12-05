@@ -233,46 +233,50 @@ const SIDECHAIN_LINK_MAX_SQ = 2.35 * 2.35;
  * @param {Array<object>} entries - {pos, residue} per emitted protein position
  * @returns {object|null} - the side-chain table, or null if there is nothing
  */
+// Direct array-coordinate local frame avoiding per-residue {x, y, z} object allocations.
+function _scLocalFrame(coords, n, i, out, stepMin, stepMax) {
+    if (i < 1 || i > n - 3) return false;
+    const p0 = coords[i - 1], p1 = coords[i], p2 = coords[i + 1];
+    let ux = p2[0] - p1[0], uy = p2[1] - p1[1], uz = p2[2] - p1[2];
+    const ul = Math.sqrt(ux * ux + uy * uy + uz * uz);
+    if (ul < stepMin || ul > stepMax) return false;
+    ux /= ul; uy /= ul; uz /= ul;
+    const bx = p0[0] - p1[0], by = p0[1] - p1[1], bz = p0[2] - p1[2];
+    let wx = uy * bz - uz * by;
+    let wy = uz * bx - ux * bz;
+    let wz = ux * by - uy * bx;
+    const wl = Math.sqrt(wx * wx + wy * wy + wz * wz);
+    if (wl < 1e-6) return false;
+    wx /= wl; wy /= wl; wz /= wl;
+    out[0] = ux; out[1] = uy; out[2] = uz;
+    out[3] = wy * uz - wz * uy; out[4] = wz * ux - wx * uz; out[5] = wx * uy - wy * ux;
+    out[6] = wx; out[7] = wy; out[8] = wz;
+    return true;
+}
+
 function buildSidechainTable(coords, entries) {
     const C = (typeof window !== 'undefined') ? window.py2dmolCartoon : null;
-    const localFrame = C ? C.localFrame : null;
-    if (!localFrame || !entries.length) return null;
-    // A nucleic trace steps 5.5-6.5 A, not the peptide's 3.8 - see localFrame.
-    const stepMin = C ? C.NUCLEIC_STEP_MIN : 4.5;
-    const stepMax = C ? C.NUCLEIC_STEP_MAX : 7.5;
+    if (!C || !C.localFrame || !entries.length) return null;
+    const stepMin = C.NUCLEIC_STEP_MIN;
+    const stepMax = C.NUCLEIC_STEP_MAX;
+    const protMin = C.CO_BOND_MIN !== undefined ? C.CO_BOND_MIN : 2.9;
+    const protMax = C.CO_BOND_MAX !== undefined ? C.CO_BOND_MAX : 4.5;
 
     const n = coords.length;
-    const at = (i) => ({ x: coords[i][0], y: coords[i][1], z: coords[i][2] });
-    // WHICH POSITIONS ARE EVEN CANDIDATES, and under which step bounds. A
-    // nucleic trace steps 5.5-6.5 A, not the peptide's 3.8 (see localFrame), so
-    // the bounds belong to the position and not to the residue asking about it:
-    // 0 no entry here, 1 protein, 2 nucleic.
     const kindAt = new Uint8Array(n);
-    for (const e of entries) kindAt[e.pos] = e.nucleic ? 2 : 1;
+    for (let ei = 0; ei < entries.length; ei++) {
+        const e = entries[ei];
+        kindAt[e.pos] = e.nucleic ? 2 : 1;
+    }
 
-    // 🔴 THE FRAME IS COMPUTED ONCE PER RESIDUE, NOT TWICE. This used to be a
-    // whole pass filling a `hasFrame` bitmap - localFrame over every entry -
-    // followed by a second localFrame on the anchor the bitmap pointed at.
-    // Every position in a capsid paid for two frames to keep one, and each
-    // localFrame reads three points through `at`, which allocates: 2,081,520
-    // positions, six short-lived objects each, and the garbage collector was
-    // 16% of the load.
-    //
-    // Asking directly is the same answer. The bitmap's only reader searched
-    // outward from the residue's own position and took the first that framed;
-    // doing that with localFrame itself visits the candidates in the same order
-    // and stops at the same one - and the frame it stopped at is the frame the
-    // caller wanted, so there is nothing left to recompute.
     const fr = [0, 0, 0, 0, 0, 0, 0, 0, 0];
     const frameAt = (pos) => {
         const k = kindAt[pos];
         if (!k) return false;
         return k === 2
-            ? localFrame(at, n, pos, fr, null, stepMin, stepMax)
-            : localFrame(at, n, pos, fr, null, undefined, undefined);
+            ? _scLocalFrame(coords, n, pos, fr, stepMin, stepMax)
+            : _scLocalFrame(coords, n, pos, fr, protMin, protMax);
     };
-    // nearest framable position, searching outward - only used at chain ends.
-    // `fr` holds that position's frame on return.
     const framedNear = (pos) => {
         if (frameAt(pos)) return pos;
         for (let d = 1; d <= 3; d++) {
@@ -436,7 +440,8 @@ function buildSidechainTable(coords, entries) {
         // ...and `fr` is already the anchor's frame - framedNear left it there.
         const anchor = framedNear(e.pos);
         if (anchor < 0) continue;                 // too short to frame: skip
-        const o = at(anchor);
+        const oArr = coords[anchor];
+        const ox = oArr[0], oy = oArr[1], oz = oArr[2];
 
         // ONE CONFORMER, THE FIRST. A residue modelled in two positions writes
         // each of its atoms twice - alt A and alt B - and taking both gives a
@@ -504,9 +509,10 @@ function buildSidechainTable(coords, entries) {
         for (let k = 0; k < gn; k++) adjN[k] = 0;
         // ...from the right table. A base has its own, and a modified one that
         // is in neither falls to the distance rule.
+        const rn = e.residue.resName;
         const known = e.nucleic
-            ? NUCLEIC_SIDECHAIN_BONDS[(e.residue.resName || '').trim().toUpperCase()]
-            : PROTEIN_SIDECHAIN_BONDS[e.residue.resName];
+            ? (NUCLEIC_SIDECHAIN_BONDS[rn] || NUCLEIC_SIDECHAIN_BONDS[(rn || '').trim().toUpperCase()])
+            : PROTEIN_SIDECHAIN_BONDS[rn];
         if (known) {
             const alias = e.nucleic
                 ? NUCLEIC_ATOM_ALIASES : SIDECHAIN_ATOM_ALIASES[e.residue.resName];
@@ -581,7 +587,7 @@ function buildSidechainTable(coords, entries) {
         for (let i = 1; i < gn; i++) {
             if (!reach[i]) continue;
             const a = group[i];
-            const dx = a.x - o.x, dy = a.y - o.y, dz = a.z - o.z;
+            const dx = a.x - ox, dy = a.y - oy, dz = a.z - oz;
             if (rowN >= rowCap) growRows();
             const c0 = rowN * 3;
             pos[rowN] = e.pos;
