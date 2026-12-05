@@ -3605,26 +3605,31 @@ function linkProgs(specs, allowFail = false) {
         shadersOf.set(p, shs);
         pending.push([name, p]);
     }
-    for (const [name, p] of pending) {
-        let err = null;
-        for (const sh of shadersOf.get(p) || []) {
-            if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-                err = name + ': ' + gl.getShaderInfoLog(sh);
-                break;
+    if (allowFail) {
+        for (const [name, p] of pending) {
+            let err = null;
+            for (const sh of shadersOf.get(p) || []) {
+                if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+                    err = name + ': ' + gl.getShaderInfoLog(sh);
+                    break;
+                }
             }
+            if (!err && !gl.getProgramParameter(p, gl.LINK_STATUS)) {
+                err = name + ': ' + (gl.getProgramInfoLog(p) || 'link failed with no log');
+            }
+            for (const sh of shadersOf.get(p) || []) {
+                try { gl.detachShader(p, sh); gl.deleteShader(sh); } catch (_) {}
+            }
+            if (err) return { prog: null, error: err };
         }
-        if (!err && !gl.getProgramParameter(p, gl.LINK_STATUS)) {
-            err = name + ': ' + (gl.getProgramInfoLog(p) || 'link failed with no log');
-        }
+        return { prog: pending[0][1], error: null };
+    }
+    for (const [, p] of pending) {
         for (const sh of shadersOf.get(p) || []) {
             try { gl.detachShader(p, sh); gl.deleteShader(sh); } catch (_) {}
         }
-        if (err) {
-            if (allowFail) return { prog: null, error: err };
-            throw new Error(err);
-        }
     }
-    return allowFail ? { prog: pending[0][1], error: null } : pending.map(([, p]) => p);
+    return pending.map(([, p]) => p);
 }
 
 function ensureLegacyProg() {
@@ -3695,7 +3700,6 @@ function initGL(cv, opts) {
     // No page to report to from a shipping module: the caller gets false and
     // decides what to say about it.
     if (!gl) return false;
-    detectSoftwareGL(gl);
     availCache = true;
     liveGLHandles.clear();
     bufVaoMap.clear();
@@ -10664,18 +10668,30 @@ function ensureAppCanvasAndGL() {
     if (!appCv) appCv = createAppCanvas();
     if (gl) return true;
     if (!initGL(appCv)) return false;
+    return true;
+}
+
+function checkDeferredSoftwareGL(renderer, ctx, w, h, compose) {
+    if (softwareGLChecked || !gl || !renderer || !renderer._glColdRendered) return null;
+    detectSoftwareGL(gl);
     if (softwareGL && !swAaDropped) {
         swAaDropped = true;
         try {
             const ext = gl.getExtension('WEBGL_lose_context');
             if (ext) ext.loseContext();
         } catch (_) {}
-        if (appCv.parentNode) appCv.parentNode.removeChild(appCv);
+        if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
         clearGL();
         appCv = createAppCanvas();
-        if (!initGL(appCv, { antialias: false })) return false;
+        const nextInfo = prepareRenderTarget(renderer, ctx, w, h, compose);
+        if (!nextInfo) return false;
+        if (!initGL(appCv, { antialias: false })) {
+            availCache = false;
+            return false;
+        }
+        return nextInfo;
     }
-    return true;
+    return null;
 }
 
 function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) {
@@ -10711,10 +10727,14 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
     // export composes and is exempt.
     if (ctx.canvas.__viewportProvisional && !compose) return false;
     try {
-        const hadGl = !!gl;
-        if (!ensureAppCanvasAndGL()) return false;
-        const targetInfo = prepareRenderTarget(renderer, ctx, w, h, compose);
+        let hadGl = !!gl;
+        if (!appCv) appCv = createAppCanvas();
+        let targetInfo = prepareRenderTarget(renderer, ctx, w, h, compose);
         if (!targetInfo) return false;
+        if (!ensureAppCanvasAndGL()) { availCache = false; return false; }
+        const swTarget = checkDeferredSoftwareGL(renderer, ctx, w, h, compose);
+        if (swTarget === false) return false;
+        if (swTarget) { targetInfo = swTarget; hadGl = false; }
         syncDirectGroupSurface(renderer, targetInfo);
         if (!hadGl) setAppState(null);
         // ...and the SPARE IS DROPPED, because it holds a mesh captured on the
@@ -12501,10 +12521,14 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
     const h = ctx.canvas.height;
     if (!(w > 0 && h > 0)) return false;
     try {
-        const hadGl = !!gl;
-        if (!ensureAppCanvasAndGL()) return false;
-        const targetInfo = prepareRenderTarget(renderer, ctx, w, h, compose);
+        let hadGl = !!gl;
+        if (!appCv) appCv = createAppCanvas();
+        let targetInfo = prepareRenderTarget(renderer, ctx, w, h, compose);
         if (!targetInfo) return false;
+        if (!ensureAppCanvasAndGL()) { availCache = false; return false; }
+        const swTarget = checkDeferredSoftwareGL(renderer, ctx, w, h, compose);
+        if (swTarget === false) return false;
+        if (swTarget) { targetInfo = swTarget; hadGl = false; }
         if (!hadGl) tubeSig = null;
         syncDirectGroupSurface(renderer, targetInfo);
 
@@ -13325,9 +13349,19 @@ function prepareRenderTarget(renderer, ctx, w, h, compose) {
     trackRenderOwner(renderer);
     if (!compose && renderer && renderer.canvas && ctx === renderer.ctx
         && renderer._gpuDirectMode !== 'blit' && renderer._gpuDirectMode !== 'scratch') {
-        const wasKnown = voKnownViewers.has(renderer);
         voKnownViewers.add(renderer);
-        if (!viewportOverlayOn && !wasKnown && countConnectedVoKnown() >= DIRECT_HANDOFF_LIMIT) {
+        if (!viewportOverlayOn && typeof window !== 'undefined' && window.py2dmol_viewers) {
+            const vs = window.py2dmol_viewers;
+            for (const id in vs) {
+                const vr = vs[id] && vs[id].renderer;
+                if (vr && !vr._disposed && vr.canvas && vr.canvas.isConnected
+                    && vr.canvas.width > 0 && vr._gpuDirectMode !== 'blit'
+                    && vr._gpuDirectMode !== 'scratch') {
+                    voKnownViewers.add(vr);
+                }
+            }
+        }
+        if (!viewportOverlayOn && countConnectedVoKnown() >= DIRECT_HANDOFF_LIMIT) {
             keepOwnerFrame(renderer);
             if (!viewportOverlayOn) activateViewportOverlay(performance.now(), renderer);
         }
@@ -13424,6 +13458,7 @@ function presentDirectGroup(renderer, ctx) {
 function finishRenderTarget(renderer, ctx, compose, info) {
     activeClip = false;
     if (gl) gl.disable(gl.SCISSOR_TEST);
+    if (renderer) renderer._glColdRendered = true;
     const m = info ? info.mode : 'blit';
     if (m === 'viewport-overlay') {
         presentViewportOverlay(renderer, ctx, info);
@@ -13745,12 +13780,7 @@ function available() {
     if (typeof document === 'undefined' || typeof window === 'undefined') {
         availCache = false; return false;
     }
-    if (typeof window.WebGL2RenderingContext !== 'function') {
-        availCache = false; return false;
-    }
-    try {
-        availCache = ensureAppCanvasAndGL();
-    } catch (e) { availCache = false; }
+    availCache = (typeof window.WebGL2RenderingContext === 'function');
     return availCache;
 }
 
