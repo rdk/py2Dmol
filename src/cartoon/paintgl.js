@@ -261,82 +261,35 @@ function facesOf(prims, prm, consume) {
             const stBase = p.st0 || 0;
             const seamSt = (i) => seamAbs >= 0
                 && (stBase + i === seamAbs || stBase + i === seamAbs + 1);
+            const resIdx = residueOf(p);
+            const base = p.c || DEF_RIB_COL;
+            const canTint = rich && p.ss === 'H' && !p.co;
+            const baseIn = canTint ? tintWhite(base, 0.68) : base;
+            const slot = (p.ci !== undefined && p.ciPalette)
+                ? p.ci * 3 + (p.ciHalf || 0)
+                : (palComplete = false, -1);
+            const isSheetEdge = rich && (p.ss === 'E' || p.naRung);
+            const isFullOut = (rich && p.ss === 'E') ? 1 : 0;
             for (let k = 0; k + 1 < ns; k++) {
+                const shA = thinAt[k];
+                const shB = thinAt[k + 1];
                 for (let si = 0; si < surfaces.length; si++) {
                     const [A, B, top] = surfaces[si];
-                    // TWO-TONE HELIX. Richardson hand-coloured the inside of a
-                    // spiral pale, and the renderer synthesises that by tinting
-                    // the INNER face 0.68 toward white - chosen by concavity,
-                    // not by which label the face carries. The inner shadow is
-                    // then eased on exactly those faces, or the two would say
-                    // the same thing twice and drag the pale face back to mud.
-                    const base = p.c || DEF_RIB_COL;
                     const isSide = si >= 2;
-                    const canTint = rich && p.ss === 'H' && !p.co;
-                    // SHEET EDGES ARE WHITE in the Richardson convention: an
-                    // arrow reads as a plate of white card with a coloured
-                    // face, and the pale rim is what separates strands where
-                    // they overlap. Only the THICKNESS faces change.
-                    const edgeWhite = isSide && rich && (p.ss === 'E' || p.naRung);
-                    // ...AND ITS HALF WITH IT. A stick face has always read
-                    // `ci * 3 + half`; a rib face read `ci * 3` alone, so where
-                    // an interval is cut by a colour change both halves
-                    // addressed the same texel and the far one drew the near
-                    // one's colour. That is why ss mode and per-residue
-                    // overrides had to bake instead of look up.
-                    const slot = (p.ci !== undefined && p.ciPalette)
-                        ? p.ci * 3 + (p.ciHalf || 0)
-                        : (palComplete = false, -1);
-                    // 🔴 CANDIDACY IS BAKED, THE DECISION IS NOT. Whether a
-                    // face CAN take the pale inner tint is topological - a
-                    // broad face of an uncoloured Richardson helix - and holds
-                    // for as long as the secondary structure does. WHICH of
-                    // the two broad faces gets it is geometry, and changes
-                    // whenever the ribbon rolls.
-                    //
-                    // Baking the decision is what put the pale face on the
-                    // OUTSIDE of a helix on a held mesh: the instance row
-                    // carries the colour, the station fast path never rewrites
-                    // that row, and by the second frame of a trajectory frame
-                    // 0's answer is wrong. Freezing it harder does not help -
-                    // aK, the shade multiplier and the colour were pinned
-                    // together and the pale face simply stayed wrong for the
-                    // whole playback. So the decision moves to the shader,
-                    // where it is taken from THIS frame's aK on both paths.
-                    const twoCand = !isSide && rich && p.ss === 'H' && !p.co;
+                    const edgeWhite = isSide && isSheetEdge;
+                    const twoCand = !isSide && canTint;
+                    const cIn = twoCand ? baseIn : base;
                     const inward = (top ? kAvg : -kAvg) > 0;
                     const twoTone = twoCand && inward;
-                    faces.push({ res: residueOf(p),
+                    faces.push({ res: resIdx,
                         q: [A[k], B[k], B[k + 1], A[k + 1]],
-                        // ...and a CANDIDATE's baked colour is the untinted
-                        // base, because the shader applies the tint. It is the
-                        // fallback for a face whose palette slot the renderer
-                        // could not report, and tinting here as well would
-                        // apply 0.68 toward white twice.
                         c: edgeWhite ? WHITE_EDGE_COL
-                            : ((twoTone && !twoCand) ? tintWhite(base, 0.68) : base),
-                        // a sheet carries BOTH colours and picks at draw time
-                        cIn: canTint ? tintWhite(base, 0.68) : base,
+                            : ((twoTone && !twoCand) ? baseIn : base),
+                        cIn,
                         cOut: base,
-                        // COINCIDENT HERE? That is a fact about a STATION, not
-                        // about a quad. A quad that runs from a zero-thickness
-                        // helix into a solid loop is coincident at one end and
-                        // genuinely two-sided at the other, and asking it as
-                        // one question has to be answered wrong at one end:
-                        // say yes and half a solid face is culled, say no and
-                        // the pale inner face z-fights the coloured outer one
-                        // at the thin end - which is the pale sliver along a
-                        // helix at the angle where the two faces are within a
-                        // depth-buffer step of each other. Asked per station
-                        // and interpolated, the cull switches on exactly where
-                        // the slab actually closes up.
-                        sheetA: (!isSide && thinAt[k]) ? 1 : 0,
-                        sheetB: (!isSide && thinAt[k + 1]) ? 1 : 0,
+                        sheetA: (!isSide && shA) ? 1 : 0,
+                        sheetB: (!isSide && shB) ? 1 : 0,
                         canTint: canTint ? 1 : 0,
-                        // BACK_INNER_SHADE. A candidate's is decided in the
-                        // shader beside its tint, from the same sign, so that
-                        // the two can never disagree - which they did when one
-                        // was frozen and the other fresh.
                         iMul: (twoTone && !twoCand) ? 0.3 : 1,
                         side: isSide ? 1 : 0,
                         plate: p.naRung ? 1 : 0,
@@ -387,7 +340,7 @@ function facesOf(prims, prm, consume) {
                         // That roughly doubles the edge table for every
                         // structure, so it is a trade and not a free fix. The
                         // other half of the trade is in tests/PERF_NOTES.md.
-                        fullOutline: (rich && p.ss === 'E') ? 1 : 0,
+                        fullOutline: isFullOut,
                         // THE 2D USES A SCREEN-SPACE RULE HERE, not a facing
                         // one, and this says where. emitSlabInk is called with
                         // outerOnly = true for a rung, a square loop and every
@@ -10629,20 +10582,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
     // export composes and is exempt.
     if (ctx.canvas.__viewportProvisional && !compose) return false;
     try {
-        if (!appCv) {
-            appCv = document.createElement('canvas');
-            // A LOST CONTEXT IS NOT RECOVERABLE ON THE SAME CANVAS. getContext
-            // hands back the same dead object, so initGL "succeeds" and every
-            // call after it silently does nothing - the toggle stays on and
-            // the acceleration is gone. Drop the canvas instead and build a
-            // fresh one, which is what the failure path below does too.
-            appCv.addEventListener('webglcontextlost', (e) => {
-                e.preventDefault();
-                if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
-                directShown = false; directGeom = '';
-                appCv = null; setAppState(null); clearResident(); clearGL();
-            });
-        }
+        ensureAppCv();
         const targetInfo = prepareRenderTarget(renderer, ctx, w, h, compose);
         if (!targetInfo) return false;
         // A RESIZE DOES NOT DROP THE CONTEXT, but the first call must make one.
@@ -12489,16 +12429,7 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
     const h = ctx.canvas.height;
     if (!(w > 0 && h > 0)) return false;
     try {
-        if (!appCv) {
-            appCv = document.createElement('canvas');
-            appCv.addEventListener('webglcontextlost', (e) => {
-                e.preventDefault();
-                if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
-                directShown = false; directGeom = '';
-                appCv = null; setAppState(null); tubeSig = null;
-                clearResident(); clearGL();
-            });
-        }
+        ensureAppCv();
         const targetInfo = prepareRenderTarget(renderer, ctx, w, h, compose);
         if (!targetInfo) return false;
         const hadGl = !!gl;
@@ -13451,6 +13382,18 @@ function getEdgeCount() { return edgeCount; }
 let availCache = null;
 let softGLCache = false;
 let softGLChecked = false;
+function ensureAppCv() {
+    if (!appCv && typeof document !== 'undefined') {
+        appCv = document.createElement('canvas');
+        appCv.addEventListener('webglcontextlost', (e) => {
+            e.preventDefault();
+            if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
+            directShown = false; directGeom = '';
+            appCv = null; setAppState(null); clearResident(); clearGL();
+        });
+    }
+    return appCv;
+}
 function available() {
     if (availCache !== null) return availCache;
     if (typeof document === 'undefined' || typeof WebGL2RenderingContext === 'undefined') {
@@ -13462,6 +13405,16 @@ function available() {
         availCache = typeof c.getContext === 'function';
     } catch (e) { availCache = false; }
     return availCache;
+}
+if (typeof document !== 'undefined' && typeof setTimeout === 'function') {
+    setTimeout(() => {
+        try {
+            if (!gl && available()) {
+                ensureAppCv();
+                if (appCv) initGL(appCv);
+            }
+        } catch (_) {}
+    }, 0);
 }
 
 window.py2dmolCartoonGPU = {
