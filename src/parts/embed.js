@@ -905,11 +905,9 @@ function framesFromText(text, opts) {
     // exactly as it is, so the cost of the default is a regex that finds
     // nothing.
     if (!opts || opts.biounit !== false) {
-        // ...a cheap negative first, because most files have no assembly at all
-        // and finding that out should not cost a scan of the whole thing.
         const hints = isCIF
-            ? /_pdbx_struct_(assembly_gen|oper_list)\./.test(text)
-            : /REMARK 350/.test(text);
+            ? (text.indexOf('_pdbx_struct_') >= 0 && /_pdbx_struct_(assembly_gen|oper_list)\./.test(text))
+            : (text.indexOf('REMARK 350') >= 0);
         const ops = hints ? extractBiounitOperations(text, isCIF) : null;
         if (ops && ops.length) {
             models = models.map((m) => applyBiounitOperationsToAtoms(m, ops));

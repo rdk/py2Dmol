@@ -119,6 +119,7 @@ function residueOf(p) {
  *   OPT-IN, because emptying a caller's array is a surprising thing for a
  *   function to do and the lab harnesses read their prims back.
  */
+let _foThinAt = new Uint8Array(64);
 function facesOf(prims, prm, consume) {
     const P0 = prm || defaultParams();
     const skipKinds = {};
@@ -136,98 +137,38 @@ function facesOf(prims, prm, consume) {
         g: c.g + (255 - c.g) * fr, b: c.b + (255 - c.b) * fr });
     const WHITE_EDGE_COL = { r: 244, g: 246, b: 240 };
     const DEF_RIB_COL = { r: 140, g: 160, b: 200 };
+    const rich = P0.rich;
     for (let pi = 0; pi < prims.length; pi++) {
         const p = prims[pi];
         if (consume) prims[pi] = null;
         if (p.kind === 'rib' && p.Lp) {
             const ns = p.Lp.length;
-            // oK is ub·k - the inner-ness of the +b face, and the one shading
-            // input that does not depend on the camera, so it travels as a
-            // scalar rather than being rebuilt from geometry.
             let kAvg = 0;
             if (p.oK) { for (let i = 0; i < p.oK.length; i++) kAvg += p.oK[i]; kAvg /= p.oK.length; }
             const bAvg = p.oB ? mean(p.oB) : 0;
             const lbAvg = p.oLb ? mean(p.oLb) : 0;
             const tAvg = p.oT ? mean(p.oT) : 0;
-            // A THICKNESS BAND IS LIT BY THE WIDTH NORMAL, not the face
-            // normal, so its `exact inputs` dots are the renderer's oN/oLn -
-            // NOT oB/oLb. Feeding a side the broad face's numbers made the
-            // control that exists to separate "port wrong" from "capture
-            // imprecise" quietly wrong itself on a quarter of the surfaces.
             const nAvg = p.oN ? mean(p.oN) : 0;
             const lnAvg = p.oLn ? mean(p.oLn) : nAvg;
-            // IS THIS PIECE A FLAT SHEET? Richardson gives a helix zero
-            // thickness (RICH_TH_REL H: 0), so its +b and -b faces are the
-            // SAME surface. Emitting both puts two coincident quads in the
-            // depth buffer, which z-fight: the painter draws them in a fixed
-            // order so the outer one always wins, a depth test picks per pixel
-            // and the pale inner face breaks through in patches. That is the
-            // "some helices painted all lighter".
-            //
-            // A sheet has one side facing you at a time, so it is emitted once
-            // and the shader decides which side it is looking at.
-            // PER STATION, NOT PER PIECE. This asked whether the WHOLE piece
-            // was flat, and a piece that runs from a zero-thickness helix into
-            // a solid loop is not - so neither of its two coincident faces was
-            // culled at the flat end, and they z-fought: the pale inner face
-            // breaking through the coloured outer one in patches. Measured on
-            // 1UBQ, 5 of 201 ribbon pieces have thickness varying from full to
-            // exactly zero along their length, and every one of them is a helix
-            // meeting its neighbour.
-            //
-            // A QUAD spans two stations, so it is coincident when BOTH of its
-            // ends are - which is the flag the shader actually wants.
-            const thinAt = new Uint8Array(ns);
+            if (_foThinAt.length < ns) _foThinAt = new Uint8Array(ns * 2);
+            const thinAt = _foThinAt;
+            const pLp = p.Lp, pLm = p.Lm, pRp = p.Rp, pRm = p.Rm;
             for (let k = 0; k < ns; k++) {
-                const dx = p.Lp[k][0] - p.Lm[k][0];
-                const dy = p.Lp[k][1] - p.Lm[k][1];
-                const dz = p.Lp[k][2] - p.Lm[k][2];
+                const a = pLp[k], b = pLm[k];
+                const dx = a[0] - b[0];
+                const dy = a[1] - b[1];
+                const dz = a[2] - b[2];
                 thinAt[k] = (dx * dx + dy * dy + dz * dz <= 0.0004) ? 1 : 0;
             }
-            // BOTH SURFACES, ALWAYS. A sheet has two sides and they carry
-            // different colours - the outer keeps the element's, the inner is
-            // tinted toward white. What a zero-thickness piece must NOT do is
-            // leave them fighting for the same depth; each is simply culled
-            // when it is the side turned away, which the shader decides per
-            // frame. Merging them into one quad loses the second colour and
-            // measured worse.
-            const surfaces = [
-                [p.Lp, p.Rp, 1],      // +b face
-                [p.Lm, p.Rm, 0],      // -b face
-                [p.Lp, p.Lm, 1],      // the two width faces; they take the
-                [p.Rp, p.Rm, 0],      // same treatment, and vanish at zero
-            ];
-            // ONE TONE PER PIECE, not per sub-quad. The flat path paints the
-            // whole strip as a single path with a colour derived from the
-            // piece's AVERAGED frame (bAvg, kAvg, lbAvg, tAvg over its
-            // stations), so shading each sub-quad from its own normal disagrees
-            // with the reference almost everywhere - which is what the first
-            // 73% was. Faces are tagged with their piece so the mean frame can
-            // be computed once the geometry is in model space.
-            const rich = P0.rich;
-            // CAPS: the flat rim at a piece end. Missing entirely until now,
-            // so every end was reference-only pixels.
-            const capC = (rich && (p.ss === 'E' || p.naRung))
+            const pRes = residueOf(p);
+            const pSS = p.ss;
+            const capC = (rich && (pSS === 'E' || p.naRung))
                 ? WHITE_EDGE_COL : (p.c || DEF_RIB_COL);
-            // The outward normal of a start cap is -T and of an end cap +T,
-            // which is what the renderer's oT test is checking. Carrying the
-            // captured facing lets the mesh orient them once and cull per view.
             const capSlot = p.ci !== undefined && p.ciPalette ? p.ci * 3 : -1;
             const capMode = capSlot < 0 ? 0
-                : ((rich && (p.ss === 'E' || p.naRung)) ? 2 : 0);
-            // A CAP AT THE ARROW'S SEAM IS NOT AN END, so it must not be
-            // outlined. The barbs are cut off the shaft into their own piece,
-            // and the piece is capped there like any other - a full-width quad
-            // across the base of the arrowhead. Its rim is the diagonal line
-            // across the barb base: the inner arrow line, arriving from the cap
-            // rather than from the broad faces, which is why suppressing the
-            // cross edge on those alone did not remove it.
-            //
-            // The face is kept and only its INK vetoed. It still closes the
-            // solid and still writes depth; noInk kills the whole edge, so the
-            // broad faces that share it cannot re-introduce the line either.
+                : ((rich && (pSS === 'E' || p.naRung)) ? 2 : 0);
             if (p.capStart) {
-                faces.push({ res: residueOf(p), q: [p.Lp[0], p.Lm[0], p.Rm[0], p.Rp[0]], c: capC, cap: 1,
+                faces.push({ res: pRes, q: [pLp[0], pLm[0], pRm[0], pRp[0]], c: capC, cap: 1,
                     pal: capSlot,
                     colMode: capMode,
                     noInk: p.seam0 ? 1 : 0,
@@ -235,273 +176,65 @@ function facesOf(prims, prm, consume) {
             }
             if (p.capEnd) {
                 const e = ns - 1;
-                faces.push({ res: residueOf(p), q: [p.Lp[e], p.Lm[e], p.Rm[e], p.Rp[e]], c: capC, cap: 1,
+                faces.push({ res: pRes, q: [pLp[e], pLm[e], pRm[e], pRp[e]], c: capC, cap: 1,
                     pal: capSlot,
                     colMode: capMode,
                     noInk: p.seam1 ? 1 : 0,
                     top: 1, kAvg: 0, iMul: 1, nl: (p.oT ? p.oT[e] : 0) });
             }
             const pieceId = pieces++;
-            // The two stations either side of an arrow's barb step. The seam is
-            // sampled twice, so the step occupies stations 0 and 1 of the piece
-            // that starts there (and the last two of the piece that ends there).
-            // IS THIS STATION THE ARROW'S BARB STEP? Asked in ABSOLUTE station
-            // numbers, because the piece-relative form could not answer it: the
-            // step is not always at the start or end of a piece - depending on
-            // where the interval's other cuts fall it can be a piece all of its
-            // own, and then the pieces either side never knew they touched a
-            // seam and drew a cross-section each. That is the double line.
-            //
-            // The seam occupies two stations, seamA and seamA+1, because the
-            // renderer samples that point twice: once at shaft width, once at
-            // barb width.
-
-
             const seamAbs = p.seamA === undefined ? -1 : p.seamA;
             const stBase = p.st0 || 0;
-            const seamSt = (i) => seamAbs >= 0
-                && (stBase + i === seamAbs || stBase + i === seamAbs + 1);
+            const base = p.c || DEF_RIB_COL;
+            const hasPalSlot = (p.ci !== undefined && p.ciPalette);
+            const slot = hasPalSlot ? p.ci * 3 + (p.ciHalf || 0) : -1;
+            const palInk = hasPalSlot ? p.ci * 3 : -1;
+            const twoCand = rich && pSS === 'H' && !p.co;
+            const sideEdgeWhite = !!(rich && (pSS === 'E' || p.naRung));
+            const fullOut = (rich && pSS === 'E') ? 1 : 0;
+            const outOnly = (p.squareLoop || !rich || p.naRung) ? 1 : 0;
+            const isPlate = p.naRung ? 1 : 0;
+            const bColMode = twoCand ? 3 : 0;
+            const sColMode = slot < 0 ? 0 : (sideEdgeWhite ? 2 : 0);
+            const sCol = sideEdgeWhite ? WHITE_EDGE_COL : base;
+            const pUb = p.ub, pWa = p.wa, pTv = p.tv;
+            if (!hasPalSlot && ns > 1) palComplete = false;
             for (let k = 0; k + 1 < ns; k++) {
-                for (let si = 0; si < surfaces.length; si++) {
-                    const [A, B, top] = surfaces[si];
-                    // TWO-TONE HELIX. Richardson hand-coloured the inside of a
-                    // spiral pale, and the renderer synthesises that by tinting
-                    // the INNER face 0.68 toward white - chosen by concavity,
-                    // not by which label the face carries. The inner shadow is
-                    // then eased on exactly those faces, or the two would say
-                    // the same thing twice and drag the pale face back to mud.
-                    const base = p.c || DEF_RIB_COL;
+                const gA = (seamAbs >= 0 && (stBase + k === seamAbs || stBase + k === seamAbs + 1)) ? 1 : 0;
+                const gB = (seamAbs >= 0 && (stBase + k + 1 === seamAbs || stBase + k + 1 === seamAbs + 1)) ? 1 : 0;
+                const thA = thinAt[k] ? 1 : 0;
+                const thB = thinAt[k + 1] ? 1 : 0;
+                const ubA = pUb && pUb[k], ubB = pUb && pUb[k + 1];
+                const waA = pWa && pWa[k], waB = pWa && pWa[k + 1];
+                const tvA = pTv && pTv[k], tvB = pTv && pTv[k + 1];
+                for (let si = 0; si < 4; si++) {
+                    const A = (si === 0 || si === 2) ? pLp : (si === 1 ? pLm : pRp);
+                    const B = (si === 0) ? pRp : (si === 1 ? pRm : (si === 2 ? pLm : pRm));
+                    const top = (si === 0 || si === 2) ? 1 : 0;
                     const isSide = si >= 2;
-                    const canTint = rich && p.ss === 'H' && !p.co;
-                    // SHEET EDGES ARE WHITE in the Richardson convention: an
-                    // arrow reads as a plate of white card with a coloured
-                    // face, and the pale rim is what separates strands where
-                    // they overlap. Only the THICKNESS faces change.
-                    const edgeWhite = isSide && rich && (p.ss === 'E' || p.naRung);
-                    // ...AND ITS HALF WITH IT. A stick face has always read
-                    // `ci * 3 + half`; a rib face read `ci * 3` alone, so where
-                    // an interval is cut by a colour change both halves
-                    // addressed the same texel and the far one drew the near
-                    // one's colour. That is why ss mode and per-residue
-                    // overrides had to bake instead of look up.
-                    const slot = (p.ci !== undefined && p.ciPalette)
-                        ? p.ci * 3 + (p.ciHalf || 0)
-                        : (palComplete = false, -1);
-                    // 🔴 CANDIDACY IS BAKED, THE DECISION IS NOT. Whether a
-                    // face CAN take the pale inner tint is topological - a
-                    // broad face of an uncoloured Richardson helix - and holds
-                    // for as long as the secondary structure does. WHICH of
-                    // the two broad faces gets it is geometry, and changes
-                    // whenever the ribbon rolls.
-                    //
-                    // Baking the decision is what put the pale face on the
-                    // OUTSIDE of a helix on a held mesh: the instance row
-                    // carries the colour, the station fast path never rewrites
-                    // that row, and by the second frame of a trajectory frame
-                    // 0's answer is wrong. Freezing it harder does not help -
-                    // aK, the shade multiplier and the colour were pinned
-                    // together and the pale face simply stayed wrong for the
-                    // whole playback. So the decision moves to the shader,
-                    // where it is taken from THIS frame's aK on both paths.
-                    const twoCand = !isSide && rich && p.ss === 'H' && !p.co;
-                    const inward = (top ? kAvg : -kAvg) > 0;
-                    const twoTone = twoCand && inward;
-                    faces.push({ res: residueOf(p),
-                        q: [A[k], B[k], B[k + 1], A[k + 1]],
-                        // ...and a CANDIDATE's baked colour is the untinted
-                        // base, because the shader applies the tint. It is the
-                        // fallback for a face whose palette slot the renderer
-                        // could not report, and tinting here as well would
-                        // apply 0.68 toward white twice.
-                        c: edgeWhite ? WHITE_EDGE_COL
-                            : ((twoTone && !twoCand) ? tintWhite(base, 0.68) : base),
-                        // a sheet carries BOTH colours and picks at draw time
-                        cIn: canTint ? tintWhite(base, 0.68) : base,
-                        cOut: base,
-                        // COINCIDENT HERE? That is a fact about a STATION, not
-                        // about a quad. A quad that runs from a zero-thickness
-                        // helix into a solid loop is coincident at one end and
-                        // genuinely two-sided at the other, and asking it as
-                        // one question has to be answered wrong at one end:
-                        // say yes and half a solid face is culled, say no and
-                        // the pale inner face z-fights the coloured outer one
-                        // at the thin end - which is the pale sliver along a
-                        // helix at the angle where the two faces are within a
-                        // depth-buffer step of each other. Asked per station
-                        // and interpolated, the cull switches on exactly where
-                        // the slab actually closes up.
-                        sheetA: (!isSide && thinAt[k]) ? 1 : 0,
-                        sheetB: (!isSide && thinAt[k + 1]) ? 1 : 0,
-                        canTint: canTint ? 1 : 0,
-                        // BACK_INNER_SHADE. A candidate's is decided in the
-                        // shader beside its tint, from the same sign, so that
-                        // the two can never disagree - which they did when one
-                        // was frozen and the other fresh.
-                        iMul: (twoTone && !twoCand) ? 0.3 : 1,
+                    const qA0 = A[k], qB0 = B[k], qB1 = B[k + 1], qA1 = A[k + 1];
+                    faces.push({ res: pRes,
+                        q: [qA0, qB0, qB1, qA1],
+                        c: isSide ? sCol : base,
+                        sheetA: isSide ? 0 : thA,
+                        sheetB: isSide ? 0 : thB,
+                        iMul: 1,
                         side: isSide ? 1 : 0,
-                        plate: p.naRung ? 1 : 0,
-                        // A RICHARDSON SHEET IS OUTLINED ALL THE WAY ROUND.
-                        // The default rule inks a ribbon along its rails and
-                        // never across it, because a line across a helix
-                        // wherever its face rolls edge-on is a true silhouette
-                        // of the surface and not a line the reference draws.
-                        // A richardson strand is a solid slab and reads as one,
-                        // so its ends belong to its outline the same way a base
-                        // plate's do - and the other presets keep the sparse
-                        // rule, which is what keeps their interiors clean.
-                        //
-                        // This does NOT put a line at every station: an
-                        // interior cross edge has two adjacent faces with the
-                        // same normal, so the silhouette test drops it. Only a
-                        // real boundary survives, which is the outline.
-                        //
-                        // ARROWHEADS INCLUDED - excluding them was too blunt.
-                        // The one line that must not be drawn is the cross edge
-                        // AT THE SEAM, where the barbs meet the shaft: the
-                        // interval is cut there, so inking across that boundary
-                        // draws a line over the full barb width, which is the
-                        // inner arrow line. Everything else on an arrow is real
-                        // outline - the shaft's bottom rail, the barb's own
-                        // edges, the crease between the broad face and the side
-                        // - and excluding the whole piece took all of it with
-                        // the one line it was aimed at.
-                        // 🔴 AND THIS IS THE LAST LETTER-DEPENDENT THING IN THE
-                        // MESH THAT IS NOT PER-FRAME. It decides how many EDGES
-                        // a face contributes (see alongOnly), and the edge table
-                        // is built once with the mesh - so a residue that stops
-                        // being a strand keeps the strand's creases until
-                        // something else forces a rebuild.
-                        //
-                        // Measured on _traj_unfold.pdb, a folding trajectory
-                        // whose assignment moves constantly, as the worst fast
-                        // step against the same frame rebuilt: 0.1991% of the
-                        // frame at a worst channel of 146, against 0.0287% when
-                        // the arrowhead was still forcing rebuilds that covered
-                        // it. tests/station_unpinned.py is the gate and its bar
-                        // is a fraction of what the step itself moves.
-                        //
-                        // What would remove it: emit every rich ribbon face's
-                        // full edge set and suppress the creases per frame from
-                        // the piece texture - the trick colMode already uses for
-                        // the two-tone and the pale strand side, two lines up.
-                        // That roughly doubles the edge table for every
-                        // structure, so it is a trade and not a free fix. The
-                        // other half of the trade is in tests/PERF_NOTES.md.
-                        fullOutline: (rich && p.ss === 'E') ? 1 : 0,
-                        // THE 2D USES A SCREEN-SPACE RULE HERE, not a facing
-                        // one, and this says where. emitSlabInk is called with
-                        // outerOnly = true for a rung, a square loop and every
-                        // ribbon outside richardson: keep only the corners whose
-                        // projection is EXTREME across the chain, so an interior
-                        // crease corner - which is never extreme - draws no
-                        // line. The facing test cannot make that guarantee, and
-                        // the two disagree near grazing, which is where a base
-                        // plate spends most of its time.
-                        // ONE RULE, THE REFERENCE'S. cartoon/geom.js passes
-                        // emitSlabInk `squareLoop || !rich` for a ribbon and
-                        // always `true` for a rung, so this is that expression
-                        // rather than an approximation of it.
-                        //
-                        // Dropping the rung term was tried - letting a plate
-                        // take the same rule as a helix or a sheet - to see
-                        // whether the extreme test's degeneracy on a broadside
-                        // plate was behind the inner lines there. It changed
-                        // nothing visible, so it is not that, and the special
-                        // case is back because matching the reference is worth
-                        // more than a divergence that bought no improvement.
-                        outerOnly: (p.squareLoop || !rich || p.naRung) ? 1 : 0,
-                        // ...so the seam quad's cross edges are held back -
-                        // BOTH of them, which is the part that took a second
-                        // look. The seam station is sampled twice (the renderer
-                        // pushes arrowU at the end of the shaft's run and again
-                        // at the start of the barbs'), so the quad at the seam
-                        // is the STEP itself: no length along the chain, and a
-                        // width that jumps from shaft to barb. Its near cross
-                        // edge is the shaft's cross-section and its far one is
-                        // the barb's, and BOTH are interior to the base of the
-                        // arrow. Ghosting only the near one left the far one -
-                        // the full barb width - which is the inner arrow line.
-                        //
-                        // Its RAILS are kept, and they are the two shoulders:
-                        // each runs from a shaft corner out to a barb corner,
-                        // which is the step's own silhouette and the only part
-                        // of the base that should be drawn.
-                        // ...AND FROM BOTH SIDES, which is the second half of
-                        // it. An edge is ghosted per FACE, and the step quad's
-                        // far cross edge is shared with the next quad along -
-                        // which is an ordinary one and claims it as real, so the
-                        // edge survived and still inked. Worse, the step quad's
-                        // normal points along the chain, so the two disagree by
-                        // ~90 degrees and the crease rule promotes the edge to
-                        // "always draw". Ghosting has to cover every face that
-                        // touches the two seam stations, not just the step.
-                        gA: seamSt(k) ? 1 : 0,
-                        gB: seamSt(k + 1) ? 1 : 0,
-
+                        plate: isPlate,
+                        fullOutline: fullOut,
+                        outerOnly: outOnly,
+                        gA, gB,
                         top, kAvg, oT: tAvg, pieceId, surf: si, st: k,
-                        // THE PALETTE SLOT, and what was done to it. `c` above
-                        // is the base colour after two derivations the shader
-                        // can redo: a sheet edge becomes white, a helix's inner
-                        // face is tinted 0.68 toward white. Emitting the slot
-                        // plus which derivation applies means a new palette
-                        // repaints the mesh without rebuilding it.
                         pal: slot,
-                        // 🔴 THE OUTLINE TAKES THE WHOLE SEGMENT'S COLOUR, NOT
-                        // THE HALF'S, BECAUSE THE 2D PAINTER DOES. `emitSlabInk`
-                        // is called once over the WHOLE interval with `col` -
-                        // the near residue's - deliberately, because per-quarter
-                        // ink runs are two segments long and every chunk join
-                        // reads as a notch. So the ink is one colour across a
-                        // cut, and slot 0 is that colour.
-                        //
-                        // It cost nothing while `halves` were filled only in ss
-                        // mode and under overrides, where both halves are the
-                        // same colour anyway; centring every mode's colours on
-                        // its residue made them genuinely differ, an edge takes
-                        // its slot from whichever face claimed it first, and the
-                        // two painters' outlines parted company:
-                        // tests/arrow_faces_2d.py went 52 / 190 / 165 / 85 px to
-                        // 286 / 325 / 338 / 340, and with the outline switched
-                        // off the same four views moved by 27 / 74 / 3 / 52.
-                        palInk: (p.ci !== undefined && p.ciPalette) ? p.ci * 3 : slot,
-                        // ...AND ONLY WHEN THERE IS A SLOT TO REDO IT FROM.
-                        // `c` above is ALREADY derived - a helix's inner face
-                        // is already tinted 0.68 toward white. Where the slot
-                        // exists the shader replaces the base with the raw
-                        // palette colour first, so its derivation is the only
-                        // one. Where it does not - ss mode, or any per-residue
-                        // override, both of which report ciPalette false - the
-                        // baked colour is all there is, and asking for the
-                        // derivation again applied 0.68 twice: 0.898 toward
-                        // white, which is the inner face of every helix coming
-                        // out visibly too pale in SSE colouring.
-                        // 3 = a two-tone CANDIDATE, decided per frame in the
-                        // shader. Unlike 1 and 2 it does not need a palette
-                        // slot: with no palette the shader tints aBase, which
-                        // is why the baked colour above stays untinted.
-                        colMode: twoCand ? 3
-                            : (slot < 0 ? 0 : (edgeWhite ? 2 : (twoTone ? 1 : 0))),
-                        // THE RENDERER'S OWN FRAME at this quad's two stations,
-                        // in model space. Its sign is the renderer's, so there
-                        // is nothing left to decide.
-                        ubA: p.ub && p.ub[k], ubB: p.ub && p.ub[k + 1],
-                        waA: p.wa && p.wa[k], waB: p.wa && p.wa[k + 1],
-                        tvA: p.tv && p.tv[k], tvB: p.tv && p.tv[k + 1],
-                        // sides carry the width-normal pair, faces the b pair;
-                        // surf 3 is the -n side, so its dots are negated
+                        palInk,
+                        colMode: isSide ? sColMode : bColMode,
+                        ubA, ubB, waA, waB, tvA, tvB,
                         oB: isSide ? (si === 2 ? nAvg : -nAvg) : bAvg,
                         oLb: isSide ? (si === 2 ? lnAvg : -lnAvg) : lbAvg,
-                        // THE CENTRE LINE, not a rail. oT is the dive of the
-                        // ribbon's own tangent, and faceLum divides by
-                        // (1 - |t|)/0.3 - so near a dive a rail's direction
-                        // instead of the centre's swings the convergence factor
-                        // several-fold and the tone with it. Measured on one
-                        // piece: rail -0.99 against the renderer's -0.929,
-                        // which is w = 0.03 against 0.24.
                         tan: [
-                            (A[k + 1][0] + B[k + 1][0] - A[k][0] - B[k][0]) / 2,
-                            (A[k + 1][1] + B[k + 1][1] - A[k][1] - B[k][1]) / 2,
-                            (A[k + 1][2] + B[k + 1][2] - A[k][2] - B[k][2]) / 2,
+                            (qA1[0] + qB1[0] - qA0[0] - qB0[0]) / 2,
+                            (qA1[1] + qB1[1] - qA0[1] - qB0[1]) / 2,
+                            (qA1[2] + qB1[2] - qA0[2] - qB0[2]) / 2,
                         ],
                     });
                 }
@@ -3830,21 +3563,8 @@ function initGL(cv, opts) {
     const wantAA = (opts && typeof opts.antialias === 'boolean')
         ? opts.antialias : !(softwareGL && cv === appCv);
     gl = cv.getContext('webgl2', { antialias: wantAA, preserveDrawingBuffer: true });
+    // Defer UNMASKED_RENDERER_WEBGL probe until after frame 0 so cold ANGLE startup stays non-blocking.
     if (!gl) return false;
-    if (cv === appCv && !softwareGLChecked) {
-        detectSoftwareGL(gl);
-        if (softwareGL && !swAaDropped && (!opts || typeof opts.antialias !== 'boolean')) {
-            swAaDropped = true;
-            try {
-                const ext = gl.getExtension('WEBGL_lose_context');
-                if (ext) ext.loseContext();
-            } catch (_) {}
-            if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
-            gl = null;
-            appCv = createAppCanvas();
-            return initGL(appCv, { antialias: false });
-        }
-    }
     availCache = true;
     liveGLHandles.clear();
     bufVaoMap.clear();
@@ -6559,19 +6279,27 @@ function makeResident(faces, scale, prm, lines) {
         // they change when the contacts change, which is not when a side chain
         // does.
         const ln = (g === 1) ? lines : null;
+        if (g === 2 && !face.length) {
+            parts.push({
+                count: 0, rad: 0, scale, centroids: EMPTY_FILL,
+                fill: EMPTY_FILL, edges: null, edgeSrc: null, edgeCount: 0,
+                hasContacts: false, bytes: 0,
+            });
+            continue;
+        }
         if (g === 2) {                      // always rebuilt: it is the change
-            // 🔴 AND IT IS DRAWN FROM THE STATIONS TOO, SO IT IS BUILT LIKE
-            // THEM. stationFillFaces is the ribbon's faces followed by these,
-            // so their rows are never issued either - and, more than a saving,
-            // it is what puts the station rule in reach of their outward
-            // normals. Built from the winding while drawn from the stations,
-            // a side chain's outline was derived one way at build and the
-            // other on every frame after: 2,299 of 18,304 edge rows carried a
-            // different normal from the one a rebuild of the same frame
-            // writes, worst 1.997 on a unit vector - two faces' silhouette
-            // verdicts flipping, which is 0.126% of the pixels.
             parts.push(buildMeshPart(face, scale, P0, ln,
                 sideRowsUnused, sideRowsUnused ? groups[0].length : 0));
+            continue;
+        }
+        if (g === 1 && !face.length && (!ln || !ln.length)) {
+            RB.otherReused = !otherPart;
+            otherPart = null;
+            parts.push({
+                count: 0, rad: 0, scale, centroids: EMPTY_FILL,
+                fill: EMPTY_FILL, edges: null, edgeSrc: null, edgeCount: 0,
+                hasContacts: false, bytes: 0,
+            });
             continue;
         }
         const slot = g === 0 ? ribbonPart : otherPart;
@@ -6707,34 +6435,30 @@ function installParts(parts, scale) {
     let nFill = 0; let nEdge = 0; let nCen = 0; let count = 0;
     let rad = 0; let hasContacts = false; let edges = 0;
     let tailRadius = 0;
+    let fillParts = 0, onlyFillIdx = -1;
+    let cenParts = 0, onlyCenIdx = -1;
     for (let gi = 0; gi < parts.length; gi += 1) {
         const p = parts[gi];
+        if (p.fill.length > 0) { fillParts++; onlyFillIdx = gi; }
+        if (p.centroids.length > 0) { cenParts++; onlyCenIdx = gi; }
         nFill += p.fill.length;
         nEdge += p.edges ? p.edges.length : 0;
         nCen += p.centroids.length;
         count += p.count;
         edges += p.edgeCount;
         if (p.rad > rad) rad = p.rad;
-        // ...and the same over everything that is NOT the ribbon, because the
-        // station table describes only the ribbon and the depth range has to
-        // hold a side chain that reaches further out than the backbone. `gi`
-        // counts the parts in faceGroup order, so 0 is the ribbon.
         if (gi > 0 && p.rad > tailRadius) tailRadius = p.rad;
         if (p.hasContacts) hasContacts = true;
     }
-    const fill = new Float32Array(nFill);
-    const cen = new Float32Array(nCen);
+    const singleFill = (fillParts === 1);
+    const singleCen = (cenParts === 1 && !stationDraw);
+    const fill = singleFill ? parts[onlyFillIdx].fill : new Float32Array(nFill);
+    const cen = singleCen ? parts[onlyCenIdx].centroids : new Float32Array(nCen);
     let fo = 0; let co = 0;
-    // 🔴 WHERE EACH PART LANDED, so one of them can be rewritten later without
-    // rebuilding the others. The station table moves the ribbon; the sticks -
-    // side chains, ligands, contacts - have no stations and are refreshed by
-    // rebuilding just their two parts and writing them back over these spans.
-    // Recorded here because this is the only place that knows the offsets, and
-    // a span is only usable while the part's SIZE is unchanged, which
-    // refreshSticksFrom checks before it writes anything.
     residentPartSpans = [];
     let eSpan = 0; let fBase = 0;
-    for (const p of parts) {
+    for (let gi = 0; gi < parts.length; gi++) {
+        const p = parts[gi];
         residentPartSpans.push({
             fillAt: fo, fillLen: p.fill.length,
             cenAt: co, cenLen: p.centroids.length,
@@ -6743,8 +6467,10 @@ function installParts(parts, scale) {
         });
         eSpan += p.edges ? p.edges.length : 0;
         fBase += p.count;
-        fill.set(p.fill, fo); fo += p.fill.length;
-        cen.set(p.centroids, co); co += p.centroids.length;
+        if (!singleFill && p.fill.length) fill.set(p.fill, fo);
+        fo += p.fill.length;
+        if (!singleCen && p.centroids.length) cen.set(p.centroids, co);
+        co += p.centroids.length;
     }
     // Allocate fresh GL handles whenever the previous live buffers are retained in meshCache.
     if (!buf3 || isCachedHandle('glFillBuf', buf3)) buf3 = trackGL(gl.createBuffer());
@@ -6786,38 +6512,41 @@ function installParts(parts, scale) {
     let ed = null;
     let edSrc = null;
     if (nEdge) {
-        ed = new Float32Array(nEdge);
-        // 🔴 AND THE PROVENANCE WITH IT, WITH THE FACE INDICES SHIFTED. An
-        // edge's row names its two corners as fi*12 + corner*3 and its two
-        // faces as fi, both counted within the PART - and the parts are
-        // concatenated here, so a later part's face 0 is not face 0 of the
-        // mesh. Copied without the shift, every edge of the second part would
-        // rebuild itself from the first part's geometry.
-        edSrc = parts.some((q) => q && q.edgeSrc)
-            ? new Int32Array(nEdge / ED_FLOATS * ED_SRC).fill(-1) : null;
-        let eo = 0;
-        let so = 0;
-        let faceBase = 0;
-        for (const p of parts) {
-            if (p.edges) {
-                ed.set(p.edges, eo); eo += p.edges.length;
-                if (edSrc && p.edgeSrc) {
-                    for (let i = 0; i < p.edgeSrc.length; i += ED_SRC) {
-                        const oa = p.edgeSrc[i]; const ob = p.edgeSrc[i + 1];
-                        const fa = p.edgeSrc[i + 2]; const fb = p.edgeSrc[i + 3];
-                        edSrc[so++] = oa < 0 ? -1 : oa + faceBase * 12;
-                        edSrc[so++] = ob < 0 ? -1 : ob + faceBase * 12;
-                        edSrc[so++] = fa < 0 ? -1 : fa + faceBase;
-                        edSrc[so++] = fb < 0 ? -1 : fb + faceBase;
-                        edSrc[so++] = p.edgeSrc[i + 4];
-                        edSrc[so++] = p.edgeSrc[i + 5];
-                        edSrc[so++] = p.edgeSrc[i + 6];
+        let edgeParts = 0, onlyEdgeIdx = -1, anyEdgeSrc = false;
+        for (let gi = 0; gi < parts.length; gi++) {
+            const p = parts[gi];
+            if (p && p.edges && p.edges.length) { edgeParts++; onlyEdgeIdx = gi; }
+            if (p && p.edgeSrc) anyEdgeSrc = true;
+        }
+        if (edgeParts === 1 && !anyEdgeSrc) {
+            ed = parts[onlyEdgeIdx].edges;
+        } else {
+            ed = new Float32Array(nEdge);
+            edSrc = anyEdgeSrc ? new Int32Array(nEdge / ED_FLOATS * ED_SRC).fill(-1) : null;
+            let eo = 0;
+            let so = 0;
+            let faceBase = 0;
+            for (const p of parts) {
+                if (p.edges) {
+                    ed.set(p.edges, eo); eo += p.edges.length;
+                    if (edSrc && p.edgeSrc) {
+                        for (let i = 0; i < p.edgeSrc.length; i += ED_SRC) {
+                            const oa = p.edgeSrc[i]; const ob = p.edgeSrc[i + 1];
+                            const fa = p.edgeSrc[i + 2]; const fb = p.edgeSrc[i + 3];
+                            edSrc[so++] = oa < 0 ? -1 : oa + faceBase * 12;
+                            edSrc[so++] = ob < 0 ? -1 : ob + faceBase * 12;
+                            edSrc[so++] = fa < 0 ? -1 : fa + faceBase;
+                            edSrc[so++] = fb < 0 ? -1 : fb + faceBase;
+                            edSrc[so++] = p.edgeSrc[i + 4];
+                            edSrc[so++] = p.edgeSrc[i + 5];
+                            edSrc[so++] = p.edgeSrc[i + 6];
+                        }
+                    } else if (edSrc) {
+                        so += (p.edges.length / ED_FLOATS) * ED_SRC;
                     }
-                } else if (edSrc) {
-                    so += (p.edges.length / ED_FLOATS) * ED_SRC;
                 }
+                faceBase += p.count;
             }
-            faceBase += p.count;
         }
         if (!bufInk || isCachedHandle('glEdgeBuf', bufInk)) bufInk = trackGL(gl.createBuffer());
         gl.bindBuffer(gl.ARRAY_BUFFER, bufInk);
