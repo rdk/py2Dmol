@@ -6561,7 +6561,7 @@ const emitSlabInk = (Lp, Lm, Rp, Rm, oN, oB, oK, col, selFlag, gs0In, outerOnly,
         ? smoothNucleicTrace(rotated, n, positionTypes, runs, renderer.sidechainMap)
         : rotated;
     const baseFramesRot = hasNA ? predictBaseFrames(
-        (i) => naPos[i], n, isNucleotide, isPurine, isDna) : null;
+        naPos, n, isNucleotide, isPurine, isDna) : null;
 
     const forcedPairs = pairsOf(renderer);
     let forcedSig = 'auto';
@@ -7210,7 +7210,7 @@ function _drBaseDirAt(i, tv, n, lo, hi, span, cyclic, pairOf, naPos, baseFramesR
     if (baseFramesRot) {
         const o = i * 6;
         const x = baseFramesRot[o], y = baseFramesRot[o + 1], z = baseFramesRot[o + 2];
-        const l = len3(x, y, z);
+        const l = Math.sqrt(x * x + y * y + z * z);
         if (l > 1e-6) return [x / l, y / l, z / l];
     }
     const j = pairOf[i];
@@ -7335,7 +7335,7 @@ function _drBuildNASides(sides, lo, hi, span, cyclic, n, rotated, pairOf, naPos,
                     let gx = pv2[1] * tv[2] - pv2[2] * tv[1];
                     let gy = pv2[2] * tv[0] - pv2[0] * tv[2];
                     let gz = pv2[0] * tv[1] - pv2[1] * tv[0];
-                    const gl = len3(gx, gy, gz);
+                    const gl = Math.sqrt(gx * gx + gy * gy + gz * gz);
                     if (gl > 1e-6) {
                         gx /= gl; gy /= gl; gz /= gl;
                         const cosA = Math.max(-1, Math.min(1, s[0] * gx + s[1] * gy + s[2] * gz));
