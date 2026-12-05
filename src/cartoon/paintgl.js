@@ -12818,6 +12818,11 @@ function attachViewportOverlayListeners() {
             for (const m of muts) {
                 const t = m.target;
                 if (t === appCv || (t && t.__py2dmolVoCanvas)) continue;
+                if (m.type === 'childList'
+                    && (!m.addedNodes.length || (m.addedNodes.length === 1 && m.addedNodes[0] === appCv))
+                    && (!m.removedNodes.length || (m.removedNodes.length === 1 && m.removedNodes[0] === appCv))) {
+                    continue;
+                }
                 if (t && t.nodeType === 1) {
                     for (const v of voViewers) {
                         if (v && v.canvas) {
@@ -13021,6 +13026,23 @@ function measureViewportOverlay(ensureRenderer) {
     voLastIH = ihNow || vhCss;
     voLastDPR = dpr;
 
+    // Seed all connected GPU viewers before batched reads so cold multi-canvas
+    // grids trigger a single read/write pass instead of N serial forced layouts.
+    if ((voGeomDirty || voSlots.size === 0 || !ensureRenderer || !voSlots.has(ensureRenderer))
+        && typeof window !== 'undefined' && window.py2dmol_viewers) {
+        const viewersMap = window.py2dmol_viewers;
+        for (const k in viewersMap) {
+            const entry = viewersMap[k];
+            const r = entry && entry.renderer;
+            const cvR = r && r.canvas;
+            if (r && r.useGPU === true && !r._disposed && cvR && cvR.isConnected
+                && cvR.width > 0 && cvR.height > 0
+                && !(directGroup && directGroup.viewers && directGroup.viewers.has(r))) {
+                voViewers.add(r);
+            }
+        }
+    }
+
     // 1. Batched read phase: measure all active canvases before any style writes.
     const measured = [];
     let anyClipOrPinned = false;
@@ -13143,10 +13165,10 @@ function measureViewportOverlay(ensureRenderer) {
     for (let i = 0; i < measured.length; i++) {
         const { v, cv } = measured[i];
         if (!v.__voStyled) {
+            cv.__py2dmolVoCanvas = true;
             if (v.__voStaticPos) cv.style.position = 'relative';
             if (cv.style.background !== 'transparent') cv.style.background = 'transparent';
             if (cv.style.zIndex !== '2') cv.style.zIndex = '2';
-            cv.__py2dmolVoCanvas = true;
             v.__voStyled = true;
             if (voRO) voRO.observe(cv);
         }
