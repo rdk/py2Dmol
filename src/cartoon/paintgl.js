@@ -10650,6 +10650,56 @@ function wgpuSpinFastMatch(we, renderer, w, h, displayWidth, displayHeight, colo
     return true;
 }
 
+function wgpuEmitFastSpin(WGPU, renderer, we, rot) {
+    const fb = we.frameBuf;
+    const sh = fb.shift;
+    const dz = rot[2][0] * sh[0] + rot[2][1] * sh[1] + rot[2][2] * sh[2];
+    const zBaseMin = we.zMin !== undefined ? we.zMin : -we.rad;
+    const zBaseMax = we.zMax !== undefined ? we.zMax : we.rad;
+    const zMin = zBaseMin + dz;
+    const zMax = zBaseMax + dz;
+    let shadeMin = zMin, shadeMax = zMax;
+    if (fb.prm.depthFloor < 0.999 || fb.inkFloor < 0.999) {
+        let sLo = Infinity, sHi = -Infinity;
+        const hc = we.hull || we.cen;
+        if (hc) {
+            const a = rot[2][0], b = rot[2][1], d = rot[2][2];
+            for (let i = 0; i < hc.length; i += 3) {
+                const z = a * hc[i] + b * hc[i + 1] + d * hc[i + 2];
+                if (z < sLo) sLo = z;
+                if (z > sHi) sHi = z;
+            }
+        }
+        if (!(sHi > sLo)) { sLo = we.zMin; sHi = we.zMax; }
+        shadeMin = sLo + dz; shadeMax = sHi + dz;
+    }
+    fb.isSpin = true;
+    fb.rot = rot;
+    fb.zMin = zMin;
+    fb.zMax = zMax;
+    fb.shadeMin = shadeMin;
+    fb.shadeMax = shadeMax;
+    renderer._viewScale = we.fastMeta.viewScale;
+    WGPU.queueDraw(renderer, fb);
+    return true;
+}
+
+function wgpuFastTick(renderer) {
+    const WGPU = window.py2dmolCartoonWGPU;
+    if (!WGPU || !WGPU.isActiveFor(renderer) || !renderer.canvas) return false;
+    const we = WGPU.getEntry(renderer);
+    const f = we && we.fastMeta;
+    if (!f || !we.fastOk || we.kind !== 'fill' || !we.frameBuf) return false;
+    const w = renderer.canvas.width, h = renderer.canvas.height;
+    if (!(w > 0 && h > 0)) return false;
+    const colors = f.colors;
+    const dw = renderer._wgpuDW || f.dw;
+    const dh = renderer._wgpuDH || f.dh;
+    if (!wgpuSpinFastMatch(we, renderer, w, h, dw, dh, colors)) return false;
+    const rot = (renderer.viewerState && renderer.viewerState.rotation) || [[1,0,0],[0,1,0],[0,0,1]];
+    return wgpuEmitFastSpin(WGPU, renderer, we, rot);
+}
+
 function renderAppWgpu(WGPU, renderer, ctx, displayWidth, displayHeight, colors) {
     if (!ctx || !ctx.canvas || ctx.getSerializedSvg) return false;
     const w = ctx.canvas.width;
@@ -10660,37 +10710,7 @@ function renderAppWgpu(WGPU, renderer, ctx, displayWidth, displayHeight, colors)
     const rot = (renderer.viewerState && renderer.viewerState.rotation) || [[1,0,0],[0,1,0],[0,0,1]];
     const we = WGPU.getEntry(renderer);
     if (wgpuSpinFastMatch(we, renderer, w, h, displayWidth, displayHeight, colors)) {
-        const fb = we.frameBuf;
-        const sh = fb.shift;
-        const dz = rot[2][0] * sh[0] + rot[2][1] * sh[1] + rot[2][2] * sh[2];
-        const zBaseMin = we.zMin !== undefined ? we.zMin : -we.rad;
-        const zBaseMax = we.zMax !== undefined ? we.zMax : we.rad;
-        const zMin = zBaseMin + dz;
-        const zMax = zBaseMax + dz;
-        let shadeMin = zMin, shadeMax = zMax;
-        if (fb.prm.depthFloor < 0.999 || fb.inkFloor < 0.999) {
-            let sLo = Infinity, sHi = -Infinity;
-            const hc = we.hull || we.cen;
-            if (hc) {
-                const a = rot[2][0], b = rot[2][1], d = rot[2][2];
-                for (let i = 0; i < hc.length; i += 3) {
-                    const z = a * hc[i] + b * hc[i + 1] + d * hc[i + 2];
-                    if (z < sLo) sLo = z;
-                    if (z > sHi) sHi = z;
-                }
-            }
-            if (!(sHi > sLo)) { sLo = we.zMin; sHi = we.zMax; }
-            shadeMin = sLo + dz; shadeMax = sHi + dz;
-        }
-        fb.isSpin = true;
-        fb.rot = rot;
-        fb.zMin = zMin;
-        fb.zMax = zMax;
-        fb.shadeMin = shadeMin;
-        fb.shadeMax = shadeMax;
-        renderer._viewScale = we.fastMeta.viewScale;
-        WGPU.queueDraw(renderer, fb);
-        return true;
+        return wgpuEmitFastSpin(WGPU, renderer, we, rot);
     }
 
     setRot(rot);
@@ -10851,6 +10871,7 @@ function renderAppWgpu(WGPU, renderer, ctx, displayWidth, displayHeight, colors)
         cNear: renderer.clipNear, cFar: renderer.clipFar, showR: showRibbon, showS: showSticks,
     };
     we.fastOk = (we.kind === 'fill');
+    if (we.fastOk) renderer._wgpuFastTick = wgpuFastTick;
     WGPU.queueDraw(renderer, fb);
     return true;
 }

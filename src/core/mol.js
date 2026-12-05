@@ -13961,6 +13961,18 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 // read 740 ms and 0 ms on consecutive runs, purely because the
                 // GPU was available in one and not the other.
                 this.gpuDrewLastFrame = !!gpuOk;
+                const noOvMarks = !(this._selectionPreview
+                    || (this.selectionInk ? this.selectionInk()?.size : this.residueSelection?.size)
+                    || this.highlightedAtoms?.size
+                    || (this.highlightedAtom !== null && this.highlightedAtom !== undefined)
+                    || (this.hoverInfo && this.hoverInfo.text));
+                this._wgpuDW = displayWidth;
+                this._wgpuDH = displayHeight;
+                this._wgpuSpinSafe = !!(gpuOk && overlays && ctx === this.ctx
+                    && !this._exportPxScale && !this.drawMode && !this.isPlaying
+                    && groups.size <= 1 && noOvMarks
+                    && !(this.drawnOpacity && this.drawnOpacity()?.size)
+                    && this._wgpuFastTick);
                 if (!gpuOk) {
                     ensure2DClear();
                     // it declined: the 2D renderer below is built on rotatedCoords
@@ -14693,11 +14705,30 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 } else {
                     this._renderOwed = false;
                     if (this._unseenRO) { this._unseenRO.disconnect(); this._unseenRO = null; }
-                    this._pureSpinTick = !hadPendingSoon && (previousFrame === currentFrame) && (renderReason === 'animate loop');
-                    try {
-                        this.render(renderReason);
-                    } finally {
-                        this._pureSpinTick = false;
+                    const pureSpin = !hadPendingSoon && (previousFrame === currentFrame) && (renderReason === 'animate loop');
+                    let drewFast = false;
+                    if (pureSpin && this._wgpuSpinSafe && this.useGPU === true && !this.drawMode
+                        && !this.isPlaying && this._wgpuFastTick
+                        && !(this.highlightedAtoms && this.highlightedAtoms.size)
+                        && (this.highlightedAtom === null || this.highlightedAtom === undefined)
+                        && !(this.hoverInfo && this.hoverInfo.text)
+                        && !(this.residueSelection && this.residueSelection.size)
+                        && !this._selectionPreview) {
+                        this._pureSpinTick = true;
+                        try {
+                            drewFast = !!this._wgpuFastTick(this);
+                        } finally {
+                            this._pureSpinTick = false;
+                        }
+                        if (!drewFast) this._wgpuSpinSafe = false;
+                    }
+                    if (!drewFast) {
+                        this._pureSpinTick = pureSpin;
+                        try {
+                            this.render(renderReason);
+                        } finally {
+                            this._pureSpinTick = false;
+                        }
                     }
                     if (previousFrame !== currentFrame) {
                         this.lastRenderedFrame = currentFrame;
