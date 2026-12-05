@@ -2694,6 +2694,8 @@ let keepArrays = false;
 let meshCacheMaxEntries = 64;
 let meshCacheUserCap = false;
 let meshCacheMaxBytes = 512 * 1024 * 1024;
+let meshCacheBytesTotal = 0;
+let tubeCacheBytesTotal = 0;
 let lastFillBytes = 0;
 let lastEdgeBytes = 0;
 let appOwner = null;
@@ -2833,11 +2835,59 @@ function freeTubeGL(t) {
     t.glVisStateStamp = '';
 }
 
+function meshCacheSet(k, e) {
+    if (meshCache.has(k)) {
+        const old = meshCache.get(k);
+        meshCacheBytesTotal -= (old && old.bytes) || 0;
+        meshCache.delete(k);
+    }
+    meshCache.set(k, e);
+    meshCacheBytesTotal += (e && e.bytes) || 0;
+}
+
+function meshCacheDelete(k) {
+    const e = meshCache.get(k);
+    if (!e && !meshCache.has(k)) return undefined;
+    meshCache.delete(k);
+    meshCacheBytesTotal -= (e && e.bytes) || 0;
+    if (meshCacheBytesTotal < 0) meshCacheBytesTotal = 0;
+    return e;
+}
+
+function meshCacheClear() {
+    meshCache.clear();
+    meshCacheBytesTotal = 0;
+}
+
+function tubeCacheSet(k, e) {
+    if (tubeCache.has(k)) {
+        const old = tubeCache.get(k);
+        tubeCacheBytesTotal -= (old && old.bytes) || 0;
+        tubeCache.delete(k);
+    }
+    tubeCache.set(k, e);
+    tubeCacheBytesTotal += (e && e.bytes) || 0;
+}
+
+function tubeCacheDelete(k) {
+    const e = tubeCache.get(k);
+    if (!e && !tubeCache.has(k)) return undefined;
+    tubeCache.delete(k);
+    tubeCacheBytesTotal -= (e && e.bytes) || 0;
+    if (tubeCacheBytesTotal < 0) tubeCacheBytesTotal = 0;
+    return e;
+}
+
+function tubeCacheClear() {
+    tubeCache.clear();
+    tubeCacheBytesTotal = 0;
+}
+
 function clearTubeCache() {
     for (const entry of tubeCache.values()) freeTubeGL(entry);
     if (spareTube && !tubeCache.has(spareTube.cacheKey || spareTube.sig)) freeTubeGL(spareTube);
     spareTube = null;
-    tubeCache.clear();
+    tubeCacheClear();
     tubeLive = null;
     tubeSig = null;
     tubeOwner = null;
@@ -2845,9 +2895,21 @@ function clearTubeCache() {
     if (typeof window !== 'undefined' && window.__spareTube) window.__spareTube = null;
 }
 
+function countLiveOwnersFast() {
+    if (typeof window === 'undefined' || !window.py2dmol_viewers) return 0;
+    const vs = window.py2dmol_viewers;
+    let n = 0;
+    for (const id in vs) {
+        const v = vs[id];
+        const r = v && v.renderer;
+        if (r && (!r.canvas || r.canvas.isConnected !== false)) n++;
+    }
+    return n;
+}
+
 function effectiveMeshCacheMaxEntries() {
     if (meshCacheUserCap) return meshCacheMaxEntries;
-    const nLive = collectLiveOwners().size;
+    const nLive = countLiveOwnersFast();
     return nLive > 0 ? Math.max(meshCacheMaxEntries, nLive * 2) : meshCacheMaxEntries;
 }
 
@@ -2884,7 +2946,7 @@ function clearCacheEntries() {
     for (const entry of meshCache.values()) freeMeshGL(entry);
     if (spareMesh && !meshCache.has(spareMesh.sig)) freeMeshGL(spareMesh);
     spareMesh = null;
-    meshCache.clear();
+    meshCacheClear();
     if (typeof window !== 'undefined' && window.__spareMesh) window.__spareMesh = null;
 }
 
@@ -3650,8 +3712,8 @@ function initGL(cv, opts) {
     // nothing. Clearing the handles is what makes initGL safe to call twice.
     visTex = null; visW = 0; visH = 0; visData = null; visStamp = ''; visStateStamp = '';
     palTex = null; palW = 0; palH = 0;
-    spareMesh = null; meshCache.clear(); lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false;
-    spareTube = null; tubeCache.clear(); tubeLive = null; tubeSig = null; tubeOwner = null;
+    spareMesh = null; meshCacheClear(); lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false;
+    spareTube = null; tubeCacheClear(); tubeLive = null; tubeSig = null; tubeOwner = null;
     edgeCount = 0;
     residentHasContacts = false;
     residentPluginKey = '';
@@ -6915,14 +6977,316 @@ function installParts(parts, scale) {
 // Cached on the rotation so a redraw that has not turned pays nothing.
 let srCache = null;
 let srKey = '';
+let hullBuildBudget = 2;
+let hullBudgetResetMs = -1;
+
+function canBuildCentroidHull() {
+    const now = (typeof performance !== 'undefined' && performance.now)
+        ? performance.now() : Date.now();
+    if (now - hullBudgetResetMs >= 8) {
+        hullBudgetResetMs = now;
+        hullBuildBudget = 2;
+    }
+    if (hullBuildBudget <= 0) return false;
+    hullBuildBudget--;
+    return true;
+}
+
+function invalidateShadeRange(animated) {
+    srCache = null;
+    srKey = '';
+    if (resident) {
+        resident._srCache = null;
+        resident.hull = undefined;
+        if (animated) resident.hullAnimated = true;
+    }
+}
+
+// Exact 3D Quickhull over face centroids: min/max along any view vector <n, p>
+// is strictly attained on the convex hull vertices, shrinking 10k-50k-point
+// scans to ~100-320 points with zero shading difference.
+function buildCentroidHull(cen) {
+    const nFloats = cen ? cen.length : 0;
+    const nPts = (nFloats / 3) | 0;
+    if (nPts <= 384) return null;
+
+    const idxMin = new Int32Array(13);
+    const idxMax = new Int32Array(13);
+    const valMin = new Float64Array(13).fill(Infinity);
+    const valMax = new Float64Array(13).fill(-Infinity);
+    for (let i = 0, p = 0; i < nPts; i++, p += 3) {
+        const x = cen[p], y = cen[p + 1], z = cen[p + 2];
+        if (!(x === x && y === y && z === z)) continue;
+        const xpy = x + y, xmy = x - y;
+        const xzp = x + z, xzm = x - z, yzp = y + z, yzm = y - z;
+        const d9 = xpy + z, d10 = xpy - z, d11 = xmy + z, d12 = xmy - z;
+        if (x < valMin[0]) { valMin[0] = x; idxMin[0] = i; } if (x > valMax[0]) { valMax[0] = x; idxMax[0] = i; }
+        if (y < valMin[1]) { valMin[1] = y; idxMin[1] = i; } if (y > valMax[1]) { valMax[1] = y; idxMax[1] = i; }
+        if (z < valMin[2]) { valMin[2] = z; idxMin[2] = i; } if (z > valMax[2]) { valMax[2] = z; idxMax[2] = i; }
+        if (xpy < valMin[3]) { valMin[3] = xpy; idxMin[3] = i; } if (xpy > valMax[3]) { valMax[3] = xpy; idxMax[3] = i; }
+        if (xmy < valMin[4]) { valMin[4] = xmy; idxMin[4] = i; } if (xmy > valMax[4]) { valMax[4] = xmy; idxMax[4] = i; }
+        if (xzp < valMin[5]) { valMin[5] = xzp; idxMin[5] = i; } if (xzp > valMax[5]) { valMax[5] = xzp; idxMax[5] = i; }
+        if (xzm < valMin[6]) { valMin[6] = xzm; idxMin[6] = i; } if (xzm > valMax[6]) { valMax[6] = xzm; idxMax[6] = i; }
+        if (yzp < valMin[7]) { valMin[7] = yzp; idxMin[7] = i; } if (yzp > valMax[7]) { valMax[7] = yzp; idxMax[7] = i; }
+        if (yzm < valMin[8]) { valMin[8] = yzm; idxMin[8] = i; } if (yzm > valMax[8]) { valMax[8] = yzm; idxMax[8] = i; }
+        if (d9 < valMin[9]) { valMin[9] = d9; idxMin[9] = i; } if (d9 > valMax[9]) { valMax[9] = d9; idxMax[9] = i; }
+        if (d10 < valMin[10]) { valMin[10] = d10; idxMin[10] = i; } if (d10 > valMax[10]) { valMax[10] = d10; idxMax[10] = i; }
+        if (d11 < valMin[11]) { valMin[11] = d11; idxMin[11] = i; } if (d11 > valMax[11]) { valMax[11] = d11; idxMax[11] = i; }
+        if (d12 < valMin[12]) { valMin[12] = d12; idxMin[12] = i; } if (d12 > valMax[12]) { valMax[12] = d12; idxMax[12] = i; }
+    }
+    const dx = valMax[0] - valMin[0], dy = valMax[1] - valMin[1], dz = valMax[2] - valMin[2];
+    const diag = Math.hypot(dx, dy, dz);
+    if (!(diag > 1e-9)) return null;
+    const eps = 1e-6 * diag;
+
+    const seeds = [];
+    for (let k = 0; k < 13; k++) {
+        const a = idxMin[k], b = idxMax[k];
+        if (seeds.indexOf(a) < 0) seeds.push(a);
+        if (seeds.indexOf(b) < 0) seeds.push(b);
+    }
+    if (seeds.length < 4) return null;
+
+    const p6 = [idxMin[0], idxMax[0], idxMin[1], idxMax[1], idxMin[2], idxMax[2]];
+    let i0 = p6[0], i1 = p6[1], bestD2 = -1;
+    for (let a = 0; a < 6; a++) {
+        const ia = p6[a], ax = cen[ia * 3], ay = cen[ia * 3 + 1], az = cen[ia * 3 + 2];
+        for (let b = a + 1; b < 6; b++) {
+            const ib = p6[b];
+            const ddx = cen[ib * 3] - ax, ddy = cen[ib * 3 + 1] - ay, ddz = cen[ib * 3 + 2] - az;
+            const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+            if (d2 > bestD2) { bestD2 = d2; i0 = ia; i1 = ib; }
+        }
+    }
+    if (!(bestD2 > eps * eps)) return null;
+    const p0x = cen[i0 * 3], p0y = cen[i0 * 3 + 1], p0z = cen[i0 * 3 + 2];
+    const abx = cen[i1 * 3] - p0x, aby = cen[i1 * 3 + 1] - p0y, abz = cen[i1 * 3 + 2] - p0z;
+    const ab2 = abx * abx + aby * aby + abz * abz;
+    let i2 = -1, bestLineD2 = -1;
+    for (let si = 0; si < seeds.length; si++) {
+        const ic = seeds[si];
+        if (ic === i0 || ic === i1) continue;
+        const vx = cen[ic * 3] - p0x, vy = cen[ic * 3 + 1] - p0y, vz = cen[ic * 3 + 2] - p0z;
+        const cx = aby * vz - abz * vy, cy = abz * vx - abx * vz, cz = abx * vy - aby * vx;
+        const ld2 = (cx * cx + cy * cy + cz * cz) / ab2;
+        if (ld2 > bestLineD2) { bestLineD2 = ld2; i2 = ic; }
+    }
+    if (i2 < 0 || !(bestLineD2 > eps * eps)) return null;
+    const acx = cen[i2 * 3] - p0x, acy = cen[i2 * 3 + 1] - p0y, acz = cen[i2 * 3 + 2] - p0z;
+    let nx = aby * acz - abz * acy, ny = abz * acx - abx * acz, nz = abx * acy - aby * acx;
+    const nLen = Math.hypot(nx, ny, nz);
+    if (!(nLen > 1e-12 * diag * diag)) return null;
+    nx /= nLen; ny /= nLen; nz /= nLen;
+    const pd = nx * p0x + ny * p0y + nz * p0z;
+    let i3 = -1, bestAbsDist = -1, bestSigned = 0;
+    for (let si = 0; si < seeds.length; si++) {
+        const id = seeds[si];
+        if (id === i0 || id === i1 || id === i2) continue;
+        const dist = nx * cen[id * 3] + ny * cen[id * 3 + 1] + nz * cen[id * 3 + 2] - pd;
+        const ad = Math.abs(dist);
+        if (ad > bestAbsDist) { bestAbsDist = ad; i3 = id; bestSigned = dist; }
+    }
+    if (i3 < 0 || !(bestAbsDist > eps)) {
+        for (let id = 0; id < nPts; id++) {
+            if (id === i0 || id === i1 || id === i2) continue;
+            const dist = nx * cen[id * 3] + ny * cen[id * 3 + 1] + nz * cen[id * 3 + 2] - pd;
+            const ad = Math.abs(dist);
+            if (ad > bestAbsDist) { bestAbsDist = ad; i3 = id; bestSigned = dist; }
+        }
+        if (i3 < 0 || !(bestAbsDist > eps)) return null;
+    }
+    if (bestSigned > 0) { const t = i1; i1 = i2; i2 = t; }
+
+    const faces = [];
+    function makeFace(a, b, c) {
+        const ax = cen[a * 3], ay = cen[a * 3 + 1], az = cen[a * 3 + 2];
+        const ux = cen[b * 3] - ax, uy = cen[b * 3 + 1] - ay, uz = cen[b * 3 + 2] - az;
+        const vx = cen[c * 3] - ax, vy = cen[c * 3 + 1] - ay, vz = cen[c * 3 + 2] - az;
+        let fnx = uy * vz - uz * vy, fny = uz * vx - ux * vz, fnz = ux * vy - uy * vx;
+        const fl = Math.hypot(fnx, fny, fnz);
+        if (!(fl > 1e-18)) return null;
+        fnx /= fl; fny /= fl; fnz /= fl;
+        return { a, b, c, nx: fnx, ny: fny, nz: fnz, d: fnx * ax + fny * ay + fnz * az, dead: false, pts: null };
+    }
+    const f0 = makeFace(i0, i1, i2), f1 = makeFace(i0, i3, i1);
+    const f2 = makeFace(i1, i3, i2), f3 = makeFace(i2, i3, i0);
+    if (!f0 || !f1 || !f2 || !f3) return null;
+    faces.push(f0, f1, f2, f3);
+
+    const live = [0, 1, 2, 3];
+    const visIdx = [];
+    const visEdges = new Set();
+    const horizon = [];
+    const orphaned = [];
+
+    function stepApex(pIdx, epsVis, reassign) {
+        const px = cen[pIdx * 3], py = cen[pIdx * 3 + 1], pz = cen[pIdx * 3 + 2];
+        visIdx.length = 0;
+        for (let li = 0; li < live.length; li++) {
+            const f = faces[live[li]];
+            if (f.nx * px + f.ny * py + f.nz * pz - f.d > epsVis) visIdx.push(li);
+        }
+        if (!visIdx.length) return true;
+        visEdges.clear();
+        horizon.length = 0;
+        orphaned.length = 0;
+        for (let k = 0; k < visIdx.length; k++) {
+            const f = faces[live[visIdx[k]]];
+            visEdges.add(f.a * 4294967296 + f.b);
+            visEdges.add(f.b * 4294967296 + f.c);
+            visEdges.add(f.c * 4294967296 + f.a);
+        }
+        for (let k = 0; k < visIdx.length; k++) {
+            const f = faces[live[visIdx[k]]];
+            if (!visEdges.has(f.b * 4294967296 + f.a)) horizon.push(f.a, f.b);
+            if (!visEdges.has(f.c * 4294967296 + f.b)) horizon.push(f.b, f.c);
+            if (!visEdges.has(f.a * 4294967296 + f.c)) horizon.push(f.c, f.a);
+            f.dead = true;
+            if (f.pts) {
+                for (let m = 0; m < f.pts.length; m++) orphaned.push(f.pts[m]);
+                f.pts = null;
+            }
+        }
+        if (horizon.length < 6) {
+            for (let k = 0; k < visIdx.length; k++) faces[live[visIdx[k]]].dead = false;
+            return true;
+        }
+        for (let k = visIdx.length - 1; k >= 0; k--) {
+            const li = visIdx[k];
+            const last = live.pop();
+            if (li < live.length) live[li] = last;
+        }
+        const newStart = faces.length;
+        for (let hi = 0; hi < horizon.length; hi += 2) {
+            const nf = makeFace(horizon[hi], horizon[hi + 1], pIdx);
+            if (!nf) return false;
+            const nfi = faces.length;
+            faces.push(nf);
+            live.push(nfi);
+        }
+        if (reassign && orphaned.length) {
+            const nEnd = faces.length;
+            for (let m = 0; m < orphaned.length; m++) {
+                const op = orphaned[m];
+                if (op === pIdx) continue;
+                const ox = cen[op * 3], oy = cen[op * 3 + 1], oz = cen[op * 3 + 2];
+                let bf = -1, bd = eps;
+                for (let fi = newStart; fi < nEnd; fi++) {
+                    const nf = faces[fi];
+                    const dist = nf.nx * ox + nf.ny * oy + nf.nz * oz - nf.d;
+                    if (dist > bd) { bd = dist; bf = fi; }
+                }
+                if (bf >= 0) {
+                    if (!faces[bf].pts) faces[bf].pts = [];
+                    faces[bf].pts.push(op);
+                }
+            }
+        }
+        return true;
+    }
+
+    for (let si = 0; si < seeds.length; si++) {
+        const s = seeds[si];
+        if (s === i0 || s === i1 || s === i2 || s === i3) continue;
+        if (!stepApex(s, eps, false)) return null;
+    }
+
+    const fCountInit = live.length;
+    const fnx = new Float64Array(fCountInit), fny = new Float64Array(fCountInit);
+    const fnz = new Float64Array(fCountInit), fd = new Float64Array(fCountInit);
+    for (let li = 0; li < fCountInit; li++) {
+        const f = faces[live[li]];
+        fnx[li] = f.nx; fny[li] = f.ny; fnz[li] = f.nz; fd[li] = f.d + eps;
+    }
+    const cx = (cen[i0 * 3] + cen[i1 * 3] + cen[i2 * 3] + cen[i3 * 3]) * 0.25;
+    const cy = (cen[i0 * 3 + 1] + cen[i1 * 3 + 1] + cen[i2 * 3 + 1] + cen[i3 * 3 + 1]) * 0.25;
+    const cz = (cen[i0 * 3 + 2] + cen[i1 * 3 + 2] + cen[i2 * 3 + 2] + cen[i3 * 3 + 2]) * 0.25;
+    let rIn = Infinity;
+    for (let li = 0; li < fCountInit; li++) {
+        const dIn = -(fnx[li] * cx + fny[li] * cy + fnz[li] * cz - fd[li]);
+        if (dIn < rIn) rIn = dIn;
+    }
+    const rIn2 = rIn > 0 ? (rIn * 0.999) * (rIn * 0.999) : 0;
+
+    for (let i = 0, p = 0; i < nPts; i++, p += 3) {
+        const x = cen[p], y = cen[p + 1], z = cen[p + 2];
+        const rx = x - cx, ry = y - cy, rz = z - cz;
+        if (rx * rx + ry * ry + rz * rz <= rIn2) continue;
+        let bf = -1, bd = 0;
+        for (let li = 0; li < fCountInit; li++) {
+            const dist = fnx[li] * x + fny[li] * y + fnz[li] * z - fd[li];
+            if (dist > bd) { bd = dist; bf = live[li]; }
+        }
+        if (bf >= 0) {
+            if (!faces[bf].pts) faces[bf].pts = [];
+            faces[bf].pts.push(i);
+        }
+    }
+
+    const work = [];
+    for (let li = 0; li < live.length; li++) {
+        const fi = live[li];
+        if (faces[fi].pts && faces[fi].pts.length) work.push(fi);
+    }
+    let wi = 0, steps = 0;
+    while (wi < work.length) {
+        const fi = work[wi++];
+        const f = faces[fi];
+        if (f.dead || !f.pts || !f.pts.length) continue;
+        if (++steps > 4096) return null;
+        const pts = f.pts;
+        let apex = -1, bestD = eps;
+        for (let k = 0; k < pts.length; k++) {
+            const idx = pts[k];
+            const dist = f.nx * cen[idx * 3] + f.ny * cen[idx * 3 + 1] + f.nz * cen[idx * 3 + 2] - f.d;
+            if (dist > bestD) { bestD = dist; apex = idx; }
+        }
+        if (apex < 0) { f.pts = null; continue; }
+        const newStart = faces.length;
+        if (!stepApex(apex, eps * 0.25, true)) return null;
+        for (let j = newStart; j < faces.length; j++) {
+            if (faces[j].pts && faces[j].pts.length) work.push(j);
+        }
+    }
+
+    const hullSet = new Set();
+    for (let li = 0; li < live.length; li++) {
+        const f = faces[live[li]];
+        hullSet.add(f.a); hullSet.add(f.b); hullSet.add(f.c);
+    }
+    if (hullSet.size < 4 || hullSet.size * 1.1 >= nPts) return null;
+    const out = new Float32Array(hullSet.size * 3);
+    let oi = 0;
+    for (const idx of hullSet) {
+        out[oi++] = cen[idx * 3];
+        out[oi++] = cen[idx * 3 + 1];
+        out[oi++] = cen[idx * 3 + 2];
+    }
+    return out;
+}
+
 function shadeRange() {
     if (!resident || !resident.centroids) return [resident ? resident.zMin : -1,
         resident ? resident.zMax : 1];
     const R = viewRot;
-    const k = R[2][0] + ',' + R[2][1] + ',' + R[2][2] + ',' + resident.count;
-    if (srCache && srKey === k) return srCache;
-    const c = resident.centroids;
     const a = R[2][0]; const b = R[2][1]; const d = R[2][2];
+    const rc = resident.count;
+    if (resident._srCache && resident._srA === a && resident._srB === b
+        && resident._srD === d && resident._srCount === rc) {
+        return resident._srCache;
+    }
+    let pts = resident.hull;
+    if (pts === undefined) {
+        if (resident._srSeen && !resident.hullAnimated
+            && resident.centroids.length > 384 * 3 && canBuildCentroidHull()) {
+            pts = buildCentroidHull(resident.centroids);
+            resident.hull = pts;
+        } else {
+            resident._srSeen = true;
+            pts = null;
+        }
+    }
+    const c = pts || resident.centroids;
     let lo = Infinity; let hi = -Infinity;
     for (let i = 0; i < c.length; i += 3) {
         const z = a * c[i] + b * c[i + 1] + d * c[i + 2];
@@ -6930,9 +7294,16 @@ function shadeRange() {
         if (z > hi) hi = z;
     }
     if (!(hi > lo)) { lo = resident.zMin; hi = resident.zMax; }
-    srCache = [lo, hi];
-    srKey = k;
-    return srCache;
+    const res = resident._srCache || [lo, hi];
+    res[0] = lo; res[1] = hi;
+    resident._srCache = res;
+    resident._srA = a;
+    resident._srB = b;
+    resident._srD = d;
+    resident._srCount = rc;
+    srCache = res;
+    srKey = 'v';
+    return res;
 }
 
 // THE OCCLUSION ITSELF: a depth field in, a shadow/tint pair out, and a resolve
@@ -8242,7 +8613,7 @@ function updateStations(mesh) {
         resident.zMin = -radius;
         resident.zMax = radius;
         resident.rad = radius;
-        srKey = null;
+        invalidateShadeRange(true);
     }
     // ...and the outline moves with the surfaces, or the ribbon steps out of
     // its own edges. See refreshEdgesFromStations for what it can and cannot
@@ -8630,6 +9001,7 @@ function refreshSticksFrom(prims, scale, prm) {
         // the shade range is measured off these, so they move with the geometry
         if (resident.centroids && resident.centroids.length >= span.cenAt + span.cenLen) {
             resident.centroids.set(part.centroids, span.cenAt);
+            invalidateShadeRange(false);
         }
         if (part.rad > rad) rad = part.rad;
         lastStickRefresh.rows += part.fill.length / 48;
@@ -9947,26 +10319,22 @@ function collectLiveOwners() {
 }
 
 function evictMeshCache(protectedSig) {
-    const capEntries = effectiveMeshCacheMaxEntries();
-    if (capEntries <= 0 || meshCacheMaxBytes <= 0) {
+    if (meshCacheMaxEntries <= 0 || meshCacheMaxBytes <= 0) {
         clearCacheEntries();
         return;
     }
-    let totalBytes = 0;
-    for (const entry of meshCache.values()) {
-        if (entry) totalBytes += entry.bytes || 0;
-    }
-    if (meshCache.size <= capEntries && totalBytes <= meshCacheMaxBytes) return;
+    if (meshCache.size <= meshCacheMaxEntries && meshCacheBytesTotal <= meshCacheMaxBytes) return;
+    const capEntries = effectiveMeshCacheMaxEntries();
+    if (meshCache.size <= capEntries && meshCacheBytesTotal <= meshCacheMaxBytes) return;
     let liveOwners = null;
     const dropEntry = (k, e) => {
-        totalBytes -= (e && e.bytes) || 0;
-        meshCache.delete(k);
+        meshCacheDelete(k);
         if (spareMesh === e) spareMesh = null;
         freeMeshGL(e);
     };
     // Pass 1: evict detached or superseded entries before touching active viewers' live meshes.
     for (const [k, e] of meshCache.entries()) {
-        if (meshCache.size <= capEntries && totalBytes <= meshCacheMaxBytes) break;
+        if (meshCache.size <= capEntries && meshCacheBytesTotal <= meshCacheMaxBytes) break;
         if (k === protectedSig || k === appSig) continue;
         if (!liveOwners) liveOwners = collectLiveOwners();
         const owner = e && e.owner;
@@ -9974,7 +10342,7 @@ function evictMeshCache(protectedSig) {
     }
     // Pass 2: enforce budget strictly by oldest LRU if active owners alone exceed caps.
     for (const [k, e] of meshCache.entries()) {
-        if (meshCache.size <= capEntries && totalBytes <= meshCacheMaxBytes) break;
+        if (meshCache.size <= capEntries && meshCacheBytesTotal <= meshCacheMaxBytes) break;
         if (k === protectedSig || k === appSig) continue;
         dropEntry(k, e);
     }
@@ -9988,8 +10356,7 @@ function evictMeshCache(protectedSig) {
  * leaves every second toggle rebuilding.
  */
 function keepMesh(sig, protectedSig) {
-    const capEntries = effectiveMeshCacheMaxEntries();
-    if (appResized || capEntries <= 0 || meshCacheMaxBytes <= 0) {
+    if (appResized || meshCacheMaxEntries <= 0 || meshCacheMaxBytes <= 0) {
         spareMesh = null;
         return;
     }
@@ -10001,10 +10368,10 @@ function keepMesh(sig, protectedSig) {
     if (meshCache.has(sig)) {
         const prev = meshCache.get(sig);
         if (prev !== m) freeMeshGL(prev);
-        meshCache.delete(sig);
+        meshCacheDelete(sig);
     }
     spareMesh = m;
-    meshCache.set(sig, m);
+    meshCacheSet(sig, m);
     evictMeshCache(protectedSig);
     if (typeof window !== 'undefined') {
         window.__spareMesh = spareMesh
@@ -10044,7 +10411,7 @@ function restoreMesh(sig) {
     if (stationDraw && residentStations && !m.residentStations) return false;
     // Remove `sig` before `keepMesh(appSig, sig)` so the newly active resident
     // mesh does not occupy a cache slot during cyclic K+1 viewer switching.
-    if (meshCache.has(sig)) meshCache.delete(sig);
+    if (meshCache.has(sig)) meshCacheDelete(sig);
     // 🔴 AND IT DOES NOT CARRY THE STATION TABLE. The slot holds a mesh -
     // fills, edges, centroids, the residue map - and on the station path the
     // ribbon's GEOMETRY is not in any of those: it is in the station textures,
@@ -10061,7 +10428,7 @@ function releaseOwner(renderer) {
     if (!renderer) return;
     for (const [k, e] of [...meshCache.entries()]) {
         if (e && e.owner === renderer) {
-            meshCache.delete(k);
+            meshCacheDelete(k);
             if (spareMesh === e) spareMesh = null;
             freeMeshGL(e);
         }
@@ -10072,7 +10439,7 @@ function releaseOwner(renderer) {
     }
     for (const [k, e] of [...tubeCache.entries()]) {
         if (e && e.owner === renderer) {
-            tubeCache.delete(k);
+            tubeCacheDelete(k);
             if (spareTube === e) spareTube = null;
             freeTubeGL(e);
         }
@@ -11127,7 +11494,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
                         resident.zMin = -radius;
                         resident.zMax = radius;
                         resident.rad = radius;
-                        srKey = null;
+                        invalidateShadeRange(false);
                     }
                 }
             }
@@ -11468,35 +11835,31 @@ function captureTube(sig) {
 }
 
 function evictTubeCache(protectedKey) {
-    const capEntries = effectiveMeshCacheMaxEntries();
-    if (capEntries <= 0 || meshCacheMaxBytes <= 0) {
+    if (meshCacheMaxEntries <= 0 || meshCacheMaxBytes <= 0) {
         for (const entry of tubeCache.values()) freeTubeGL(entry);
         if (spareTube && !tubeCache.has(spareTube.cacheKey || spareTube.sig)) freeTubeGL(spareTube);
         spareTube = null;
-        tubeCache.clear();
+        tubeCacheClear();
         return;
     }
-    let totalBytes = 0;
-    for (const entry of tubeCache.values()) {
-        if (entry) totalBytes += entry.bytes || 0;
-    }
-    if (tubeCache.size <= capEntries && totalBytes <= meshCacheMaxBytes) return;
+    if (tubeCache.size <= meshCacheMaxEntries && tubeCacheBytesTotal <= meshCacheMaxBytes) return;
+    const capEntries = effectiveMeshCacheMaxEntries();
+    if (tubeCache.size <= capEntries && tubeCacheBytesTotal <= meshCacheMaxBytes) return;
     let liveOwners = null;
     const dropEntry = (k, e) => {
-        totalBytes -= (e && e.bytes) || 0;
-        tubeCache.delete(k);
+        tubeCacheDelete(k);
         if (spareTube === e) spareTube = null;
         freeTubeGL(e);
     };
     for (const [k, e] of tubeCache.entries()) {
-        if (tubeCache.size <= capEntries && totalBytes <= meshCacheMaxBytes) break;
+        if (tubeCache.size <= capEntries && tubeCacheBytesTotal <= meshCacheMaxBytes) break;
         if (k === protectedKey) continue;
         if (!liveOwners) liveOwners = collectLiveOwners();
         const owner = e && e.owner;
         if (!(owner && liveOwners.has(owner) && owner._lastTubeCacheKey === k)) dropEntry(k, e);
     }
     for (const [k, e] of tubeCache.entries()) {
-        if (tubeCache.size <= capEntries && totalBytes <= meshCacheMaxBytes) break;
+        if (tubeCache.size <= capEntries && tubeCacheBytesTotal <= meshCacheMaxBytes) break;
         if (k === protectedKey) continue;
         dropEntry(k, e);
     }
@@ -11542,8 +11905,7 @@ function activateTube(m) {
 }
 
 function keepTube(sig, protectedKey) {
-    const capEntries = effectiveMeshCacheMaxEntries();
-    if (capEntries <= 0 || meshCacheMaxBytes <= 0) {
+    if (meshCacheMaxEntries <= 0 || meshCacheMaxBytes <= 0) {
         spareTube = null;
         return;
     }
@@ -11556,10 +11918,10 @@ function keepTube(sig, protectedKey) {
     if (tubeCache.has(ck)) {
         const prev = tubeCache.get(ck);
         if (prev !== m) freeTubeGL(prev);
-        tubeCache.delete(ck);
+        tubeCacheDelete(ck);
     }
     spareTube = m;
-    tubeCache.set(ck, m);
+    tubeCacheSet(ck, m);
     evictTubeCache(protectedKey);
     if (typeof window !== 'undefined') {
         window.__spareTube = spareTube
@@ -11572,7 +11934,7 @@ function restoreTube(sig, renderer) {
     let m = (spareTube && spareTube.cacheKey === ck) ? spareTube : null;
     if (!m && tubeCache.has(ck)) m = tubeCache.get(ck);
     if (!m) return false;
-    if (tubeCache.has(ck)) tubeCache.delete(ck);
+    if (tubeCache.has(ck)) tubeCacheDelete(ck);
     keepTube(tubeSig, ck);
     const ok = activateTube(m);
     spareTube = ok ? m : null;
@@ -13354,10 +13716,10 @@ function clearGL() {
     liveGLHandles.clear();
     bufVaoMap.clear();
     clearGpuFences();
-    gl = null; spareMesh = null; meshCache.clear();
+    gl = null; spareMesh = null; meshCacheClear();
     prog = null; prog3 = null; progStations = null; progInk = null; progTube = null; progAO = null; progBlur = null; progCopy = null;
     stationLinkError = null; stationProgAttempted = false; occExtChecked = false; occOk = false;
-    spareTube = null; tubeCache.clear(); tubeLive = null; tubeSig = null; tubeOwner = null; tubeCount = 0;
+    spareTube = null; tubeCacheClear(); tubeLive = null; tubeSig = null; tubeOwner = null; tubeCount = 0;
     lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false; visStamp = ''; visStateStamp = '';
     ownerHandoffTimes = []; directSuppressUntil = 0; lastRenderOwner = null; directRadius = '';
     occTexW = 0; occTexH = 0; activeVX = 0; activeVY = 0; activeW = 0; activeH = 0; maxBackingCache = 0;

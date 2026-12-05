@@ -10637,7 +10637,12 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             // canvas holds the molecule and nothing else. Capturing here would
             // take the last frame's overlays with it.
             if (this._previewLive) return true;
-            this.render('selection preview snapshot');
+            this._wantPreviewSnapshot = true;
+            try {
+                this.render('selection preview snapshot');
+            } finally {
+                this._wantPreviewSnapshot = false;
+            }
             return !!this._previewLive;
         }
 
@@ -10699,7 +10704,10 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             const c = this.canvas;
             if (!c || !c.width || !c.height) return;
             if (!ctx || ctx.canvas !== c) return;              // an export target
-            if (this.isDragging || this.isZooming || this.isOrientAnimating) return;
+            if (this.isDragging || this.isZooming || this.isOrientAnimating || this.isSpinning) return;
+            if (!this._wantPreviewSnapshot && ((this.autoRotate && !this._uiPaused)
+                || Math.abs(this.spinVelocityX || 0) > 1e-4
+                || Math.abs(this.spinVelocityY || 0) > 1e-4)) return;
             if (typeof document === 'undefined' || !document.createElement) return;
             if (!this._previewCanvas) this._previewCanvas = document.createElement('canvas');
             const snap = this._previewCanvas;
