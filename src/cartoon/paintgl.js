@@ -191,12 +191,6 @@ function facesOf(prims, prm, consume) {
             // when it is the side turned away, which the shader decides per
             // frame. Merging them into one quad loses the second colour and
             // measured worse.
-            const surfaces = [
-                [p.Lp, p.Rp, 1],      // +b face
-                [p.Lm, p.Rm, 0],      // -b face
-                [p.Lp, p.Lm, 1],      // the two width faces; they take the
-                [p.Rp, p.Rm, 0],      // same treatment, and vanish at zero
-            ];
             // ONE TONE PER PIECE, not per sub-quad. The flat path paints the
             // whole strip as a single path with a colour derived from the
             // piece's AVERAGED frame (bAvg, kAvg, lbAvg, tAvg over its
@@ -259,22 +253,31 @@ function facesOf(prims, prm, consume) {
 
             const seamAbs = p.seamA === undefined ? -1 : p.seamA;
             const stBase = p.st0 || 0;
-            const seamSt = (i) => seamAbs >= 0
-                && (stBase + i === seamAbs || stBase + i === seamAbs + 1);
+            const hasSeam = seamAbs >= 0;
             const resIdx = residueOf(p);
             const base = p.c || DEF_RIB_COL;
             const canTint = rich && p.ss === 'H' && !p.co;
+            const canTintInt = canTint ? 1 : 0;
             const baseIn = canTint ? tintWhite(base, 0.68) : base;
             const slot = (p.ci !== undefined && p.ciPalette)
                 ? p.ci * 3 + (p.ciHalf || 0)
                 : (palComplete = false, -1);
             const isSheetEdge = rich && (p.ss === 'E' || p.naRung);
             const isFullOut = (rich && p.ss === 'E') ? 1 : 0;
+            const isOuterOnly = (p.squareLoop || !rich || p.naRung) ? 1 : 0;
+            const pPlate = p.naRung ? 1 : 0;
+            const pLp = p.Lp; const pRp = p.Rp;
+            const pLm = p.Lm; const pRm = p.Rm;
             for (let k = 0; k + 1 < ns; k++) {
                 const shA = thinAt[k];
                 const shB = thinAt[k + 1];
-                for (let si = 0; si < surfaces.length; si++) {
-                    const [A, B, top] = surfaces[si];
+                const stK = stBase + k;
+                const gAVal = (hasSeam && (stK === seamAbs || stK === seamAbs + 1)) ? 1 : 0;
+                const gBVal = (hasSeam && (stK + 1 === seamAbs || stK + 1 === seamAbs + 1)) ? 1 : 0;
+                for (let si = 0; si < 4; si++) {
+                    const A = (si === 0 || si === 2) ? pLp : (si === 1 ? pLm : pRp);
+                    const B = (si === 0) ? pRp : (si === 1 ? pRm : (si === 2 ? pLm : pRm));
+                    const top = (si === 0 || si === 2) ? 1 : 0;
                     const isSide = si >= 2;
                     const edgeWhite = isSide && isSheetEdge;
                     const twoCand = !isSide && canTint;
@@ -289,10 +292,10 @@ function facesOf(prims, prm, consume) {
                         cOut: base,
                         sheetA: (!isSide && shA) ? 1 : 0,
                         sheetB: (!isSide && shB) ? 1 : 0,
-                        canTint: canTint ? 1 : 0,
+                        canTint: canTintInt,
                         iMul: (twoTone && !twoCand) ? 0.3 : 1,
                         side: isSide ? 1 : 0,
-                        plate: p.naRung ? 1 : 0,
+                        plate: pPlate,
                         // A RICHARDSON SHEET IS OUTLINED ALL THE WAY ROUND.
                         // The default rule inks a ribbon along its rails and
                         // never across it, because a line across a helix
@@ -362,7 +365,7 @@ function facesOf(prims, prm, consume) {
                         // nothing visible, so it is not that, and the special
                         // case is back because matching the reference is worth
                         // more than a divergence that bought no improvement.
-                        outerOnly: (p.squareLoop || !rich || p.naRung) ? 1 : 0,
+                        outerOnly: isOuterOnly,
                         // ...so the seam quad's cross edges are held back -
                         // BOTH of them, which is the part that took a second
                         // look. The seam station is sampled twice (the renderer
@@ -388,8 +391,8 @@ function facesOf(prims, prm, consume) {
                         // ~90 degrees and the crease rule promotes the edge to
                         // "always draw". Ghosting has to cover every face that
                         // touches the two seam stations, not just the step.
-                        gA: seamSt(k) ? 1 : 0,
-                        gB: seamSt(k + 1) ? 1 : 0,
+                        gA: gAVal,
+                        gB: gBVal,
 
                         top, kAvg, oT: tAvg, pieceId, surf: si, st: k,
                         // THE PALETTE SLOT, and what was done to it. `c` above
@@ -4183,6 +4186,17 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
             if (window.gc) { window.gc(); window.gc(); }
             MP[k + 'MB'] = Math.round(((performance.memory || {}).usedJSHeapSize || 0) / 1e6);
         } };
+    if (faces.length === 0 && (!lines || lines.length === 0)) {
+        const wantEdgesEmpty = !!P0.ink;
+        window.__edgeStats = { edges: 0, faces: 0, skipped: !wantEdgesEmpty };
+        mark('end');
+        return {
+            count: 0, rad: 0, scale, centroids: EMPTY_FILL,
+            fill: EMPTY_FILL, edges: wantEdgesEmpty ? EMPTY_FILL : null,
+            edgeSrc: (wantEdgesEmpty && stationDraw) ? new Int32Array(0) : null,
+            edgeCount: 0, hasContacts: false, bytes: 0,
+        };
+    }
     const VR = currentRot();
     const inv = matT(VR);                                 // rotations are orthonormal
     // THE FLAT STROKES, lifted the same way the surfaces are. Each consecutive
@@ -4236,8 +4250,11 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
                 c: [ln.c.r, ln.c.g, ln.c.b], wA, noInk: !!ln.noInk });
         }
     }
-    const wSigned = (fr, sgn) => (fr && fr.w
-        ? [sgn * fr.w[0], sgn * fr.w[1], sgn * fr.w[2]] : null);
+    const wSigned = (fr, sgn) => {
+        if (!fr || !fr.w) return null;
+        if (sgn >= 0) return fr.w;
+        return fr.wn || (fr.wn = [-fr.w[0], -fr.w[1], -fr.w[2]]);
+    };
     const normv = (v) => {
         const l = len3(v[0], v[1], v[2]) || 1;
         return [v[0] / l, v[1] / l, v[2] / l];
@@ -4247,6 +4264,18 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
     // and the bind offsets below: a mismatch does not error, it silently
     // reads the wrong attribute, and an unbound one reads (0,0,0).
     const data = rowsUnused ? EMPTY_FILL : new Float32Array(faces.length * 48);
+    const wantEdges = !!P0.ink || contactEdges.length > 0;
+    const wantOutline = !!P0.ink;
+    const gpuDiag = !!window.__gpuDiag;
+    const stNormalCheck = typeof window !== 'undefined' && !!window.__stationNormalCheck;
+    const inkN = wantOutline ? new Float32Array(faces.length * 3) : null;
+    const hasInkN = wantOutline ? new Uint8Array(faces.length) : null;
+    const interior = wantOutline ? new Uint8Array(faces.length) : null;
+    const cen = new Float32Array(faces.length * 3);
+    let rad2 = 0;
+    const stepFaces = [];
+    let nCaps = 0;
+    let nRibs = 0;
     // 🔴 THE STATION TABLE, WHERE THIS PART IS DRAWN FROM IT. A rib face's
     // outward normal is its station's own frame - `normalOf` in
     // refreshEdgesFromStations derives exactly that, and the fast path has been
@@ -4302,7 +4331,10 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
     // loop and never kept: the rotated normal the stick rule tests, and the two
     // halves of the tangent's own unprojection.
     const RN = [0, 0, 0]; const TS = [0, 0, 0]; const TV = [0, 0, 0];
-    const TX = [1, 0, 0];
+    const TX = [1, 0, 0]; const MV0 = [0, 0, 0];
+    const VR00 = VR[0][0]; const VR01 = VR[0][1]; const VR02 = VR[0][2];
+    const VR10 = VR[1][0]; const VR11 = VR[1][1]; const VR12 = VR[1][2];
+    const VR20 = VR[2][0]; const VR21 = VR[2][1]; const VR22 = VR[2][2];
     const loadM = (fi) => {
         const b = fi * 12;
         for (let k = 0; k < 4; k++) {
@@ -4348,7 +4380,22 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
         out[1] = i10 * x + i11 * y + i12 * z + dMy;
         out[2] = i20 * x + i21 * y + i22 * z + dMz;
     };
-    // ...and the same, landing in the flat store as well as in the scratch.
+    // ...and the same, landing in the flat store directly (no CS copy).
+    const cornersIntoM = (fi, q) => {
+        let b = fi * 12;
+        for (let k = 0; k < 4; k++) {
+            const p = q[k];
+            const z = p[2];
+            const invK = persp0 ? Math.max(0.1, fl0 - z) / (scale * fl0) : invScale;
+            const x = (p[0] - w2) * invK;
+            const y = (h2 - p[1]) * invK;
+            M[b] = i00 * x + i01 * y + i02 * z + dMx;
+            M[b + 1] = i10 * x + i11 * y + i12 * z + dMy;
+            M[b + 2] = i20 * x + i21 * y + i22 * z + dMz;
+            b += 3;
+        }
+        hasM[fi] = 1;
+    };
     const cornersInto = (fi, q) => {
         const b = fi * 12;
         for (let k = 0; k < 4; k++) {
@@ -4393,7 +4440,7 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
     for (let fi = 0; !SM && fi < faces.length; fi++) {
         const f = faces[fi];
         if (f.pieceId === undefined || f.surf !== 0) continue;
-        cornersInto(fi, f.q);
+        cornersIntoM(fi, f.q);
         const mb = fi * 12;
         let e = pieceRails.get(f.pieceId);
         if (!e) { e = { L: [], R: [], oB: f.oB, kAvg: f.kAvg }; pieceRails.set(f.pieceId, e); }
@@ -4488,371 +4535,85 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
         e.L = null; e.R = null; e.frames = null;
     }
 
-    // Flat open-addressing hash table for endpoints (replaces JS Map boxed lookups).
-    let gCap = Math.max(1024, (faces.length * 2.5) | 0);
-    let hCap = 2048;
-    while (hCap < gCap * 2) hCap <<= 1;
-    let hMask = hCap - 1;
-    let gMapK = new Uint32Array(hCap);
-    let gMapV = new Int32Array(hCap).fill(-1);
-    const hRehash = () => {
-        const oldK = gMapK; const oldV = gMapV; const oldCap = hCap;
-        hCap <<= 1;
-        hMask = hCap - 1;
-        gMapK = new Uint32Array(hCap);
-        gMapV = new Int32Array(hCap).fill(-1);
-        for (let i = 0; i < oldCap; i++) {
-            const v = oldV[i];
-            if (v < 0) continue;
-            const lo = oldK[i];
-            let s = (Math.imul(lo ^ (lo >>> 16), 0x85ebca6b) >>> 0) & hMask;
-            while (gMapV[s] >= 0) s = (s + 1) & hMask;
-            gMapK[s] = lo; gMapV[s] = v;
-        }
-    };
-
-    // ...and a NUMERIC version of the same thing, READ OFF THE FLAT STORE BY
-    // OFFSET. The edge pass asks for a corner's identity about eight times
-    // (four edges, two ends each), and on a structure the size of 9FOG that was
-    // half a million template literals built out of three Math.rounds apiece.
-    //
-    // NOTHING IS CACHED ON THE POINT, and nothing can be: the corners handed
-    // around here are a REUSED scratch, so a hash stashed on the array would be
-    // the previous face's. Taking the offset rather than an array is what saved
-    // the copy INTO that scratch - the twelve doubles of a face were loaded so
-    // that six of them could be hashed.
-    // 🔴 THE QUANTUM IS A HOISTED LOCAL SO THE HARNESS CAN MOVE IT, and for no
-    // other reason. tests/station_edges.py sets `window.__edgeQuantum` to prove
-    // that a change of CORNER IDENTITY reaches the arrays it diffs - which is
-    // the exact class of change stage 2 of the plan makes, so a harness blind
-    // to it would be blind to the thing it exists to check. Read once per
-    // build, never per call: this is the innermost read of the edge pass.
-    const hashQ = window.__edgeQuantum || 1000;
-    // A CORNER ID, IN THE SAME SPACE AS A POSITION HASH. Knuth's multiplier
-    // spreads the small integers geom.js hands out across the word, so they
-    // land in the edge map's groups the way hashed positions do.
-    const hashAt = (o) => {
-        const h = Math.round(M[o] * hashQ) * 73856093
-            ^ Math.round(M[o + 1] * hashQ) * 19349663
-            ^ Math.round(M[o + 2] * hashQ) * 83492791;
-        return h >>> 0;
-    };
-    // ONE MAP AND A LINKED LIST, not a Map of Maps. An edge is identified by
-    // its two endpoint hashes; a single packed number would need 64 bits and
-    // collide past 2^53, so the first hash picks a GROUP and the second is
-    // searched within it. The groups used to be Maps - about one per edge on a
-    // large structure, each a hundred-odd bytes of object to hold two or three
-    // numbers. They are chains through an Int32Array now, and a chain is two
-    // or three long, so walking it beats hashing again.
-    //
-    // The ORDER is why it is a chain and not a table: the outline is emitted
-    // group by group in first-seen order and, within a group, in insertion
-    // order - which is exactly what a Map of Maps yields and what the ink pass
-    // (depth mask off, later strokes over earlier) is drawn from.
-    // 🔴 SIZED FROM THE FACE COUNT, NOT GROWN FROM 1024. A quad has four edges
-    // and neighbours share them, so the edge count lands near twice the face
-    // count - which is known here. Starting at 1024 and doubling meant seven
-    // reallocations of four arrays on a 46,463-face structure, copying about as
-    // much again as the final size and leaving every intermediate for the
-    // collector. The growth path is kept: it costs nothing when it never runs,
-    // and a structure that beats the estimate must still work.
-    // 🔴 2.5, NOT 2, AND THE NUMBER IS MEASURED. A quad has four edges and
-    // neighbours share them, so the count lands a little OVER twice the face
-    // count - the boundary edges are the ones nobody shares. Measured after the
-    // helix stopped being a zero-thickness slab, when its two width bands
-    // gained area and the edges that go with them:
-    //
-    //     1UBQ  2,088 edges / 1,019 faces = 2.049
-    //     3CHY  3,656 / 1,795            = 2.037
-    //     1AOI 36,618 / 17,552           = 2.087
-    //
-    // At a factor of 2 every one of those grows once, which tests/load_work.py
-    // caught the moment the thickness landed - a reallocation of four arrays
-    // of which the largest is megabytes. 2.5 is 20% clear of the worst measured
-    // and costs 15 floats and 9 ints per unused slot: 2.6 MB against 2.1 on
-    // 1AOI, and the growth path is still there for a shape that beats it.
-    let gN = 0;
-    let gHead = new Int32Array(gCap);
-    let gTail = new Int32Array(gCap);
-    const gGrow = () => {
-        if (typeof window !== 'undefined') window.__gGrow = (window.__gGrow || 0) + 1;
-        gCap *= 2;
-        const h2 = new Int32Array(gCap); h2.set(gHead); gHead = h2;
-        const t2 = new Int32Array(gCap); t2.set(gTail); gTail = t2;
-    };
-    // GHOST EDGES. A face may need to be COUNTED along an edge without being
-    // allowed to ink it. The cross-strip edges of a rib quad are the case: the
-    // reference never runs ink across a ribbon, so a rib face must not create
-    // one - but the flat CAP at a piece end lands on exactly those four edges,
-    // and if the rib does not register there the cap's rim has one incident
-    // face, reads as an open boundary, and is drawn whatever the view. That is
-    // the square permanently ruled across the blunt back of every arrow.
-    //
-    // A ghost contributes its normal and its count and nothing else; an edge
-    // with no REAL face is never emitted. So a mid-strip cross edge still has
-    // two ghosts and stays invisible, while a cap rim has one real face and one
-    // ghost - two normals, and the ordinary silhouette test decides it.
-/**
- * AN EDGE IS SEVENTEEN NUMBERS, NOT AN OBJECT.
- *
- * The edge table is the largest allocation in a build - measured on 4UG0,
- * 188,738 ribbon faces: rails +76 MB, normals +69 MB, and the edge pass
- * +120 MB, against a fill of 36. It was one object per edge, nineteen fields
- * apiece, in a Map of Maps; a capsid multiplies that by ten and the build
- * already peaks at 4,160 MB against a ~4.3 GB limit.
- *
- * So the fields live in two flat arrays and the map holds an INDEX. The map
- * itself stays, and so does the ITERATION ORDER - the outline instances are
- * emitted in the order the map yields them, and the ink pass draws with the
- * depth mask off, so a later stroke paints over an earlier one. Reordering
- * them would be a picture change wearing a memory change's clothes.
- */
-    const E_F = 15;        // p0(3) p1(3) n0(3) n1(3) col(3)
-    // 🔴 FOUR MORE, SO AN EDGE CAN SAY WHERE IT CAME FROM. An endpoint is
-    // already an identity - `oa` is fi*12 + corner*3 into the flat corner store
-    // - and the two faces that claim an edge are what its two normals are. Kept,
-    // the whole instance can be rebuilt from a station table without running the
-    // hash and the adjacency again; not kept, the outline is frozen at the frame
-    // the mesh was built for. See refreshEdgesFromStations.
-    // ...and it is FIVE when nothing will read the other four. eIn is allocated
-    // and grown per build, so paying for four numbers a reader who never
-    // never turns the table on will never look at is the same tax as edgeSrc below.
-    const E_I = stationDraw ? 10 : 6;
-    // THE RESIDUE, at the end of whichever layout is in force. Put here rather
-    // than in the middle so the station slots keep the indices every reader
-    // already uses; one constant, written once and read once. It is what lets
-    // the OUTLINE be ghosted with the fill it outlines - see uVis in the ink
-    // vertex shader.
-    const E_RES = stationDraw ? 9 : 5;
-    const EB_TWO = 1; const EB_NOINK = 2; const EB_STICK = 4;
-    const EB_FULL = 8; const EB_SEAM = 16; const EB_OUTER = 32;
-    const EB_COL = 64; const EB_N0 = 128; const EB_N1 = 256;
-    // 🔴 A STRIP'S CROSS EDGE, which is the one edge in the ribbon whose
-    // existence follows the LETTER: a Richardson strand draws its creases and a
-    // loop does not (`fullOutline`). Marked here so the row can be emitted
-    // either way and the decision made per frame, the way the crease test
-    // already is - see refreshEdgesFromStations.
-    const EB_CROSS = 512;
-    // ...and the other half of that question: does anything claim this edge for
-    // a reason the letter does NOT decide? A cap shares its rim with the
-    // strip's cross edge, and a cap's outline is a property of the chain. An
-    // edge with any such claim is never turned off by a letter.
-    const EB_ALONG = 1024;
-    let eCap = Math.max(1024, (faces.length * 2.5) | 0);   // see gCap
-    let eF = new Float32Array(eCap * E_F);
-    let eIn = new Int32Array(eCap * E_I);
-    // UNSIGNED: the endpoint hashes are `h >>> 0` and half of them are past
-    // 2^31. In an Int32Array those come back negative and never compare equal
-    // to the number being looked up, so every edge is created fresh - which
-    // looks like a working build with twice the outline instances.
-    let eHi = new Uint32Array(eCap);       // the second endpoint's hash
-    let eNext = new Int32Array(eCap);      // ...and the next edge in its group
-    let eN = 0;
-    const eGrow = () => {
-        // HOW OFTEN THE ESTIMATE WAS BEATEN. Zero on every structure measured;
-        // tests/load_work.py fails if it is not, because a reallocation here
-        // copies four arrays of which the largest is megabytes.
-        if (typeof window !== 'undefined') window.__eGrow = (window.__eGrow || 0) + 1;
-        eCap *= 2;
-        const f2 = new Float32Array(eCap * E_F); f2.set(eF); eF = f2;
-        const i2 = new Int32Array(eCap * E_I); i2.set(eIn); eIn = i2;
-        const h2 = new Uint32Array(eCap); h2.set(eHi); eHi = h2;
-        const n2 = new Int32Array(eCap); n2.set(eNext); eNext = n2;
-    };
-    const eSc = window.__scProbe ? {} : null;
-    const eOther = window.__scProbe ? {} : null;
-    // TWO OFFSETS AND THEIR HASHES, not two corner arrays. The caller has both
-    // hashes already - it builds the per-face duplicate key out of them a line
-    // above the call - and this recomputed them, six multiplies and three
-    // rounds twice over on every edge of every face; and the corners live in
-    // the flat store, so an offset is all the endpoint needs to be.
-    const addEdge = (oa, ob, ha, hb, nrm, isStick, pal, ghost, two, noInk, col,
-        full, seam, outer, sc, cross, res) => {
-        if (ha === hb) return;      // the repeated corner of a fan-padded quad
-        const lo = ha < hb ? ha : hb;
-        const other = ha < hb ? hb : ha;
-        let s = (Math.imul(lo ^ (lo >>> 16), 0x85ebca6b) >>> 0) & hMask;
-        let g;
-        for (;;) {
-            const gv = gMapV[s];
-            if (gv < 0) {
-                g = gN++;
-                if (gN > gCap) gGrow();
-                gHead[g] = -1; gTail[g] = -1;
-                gMapK[s] = lo; gMapV[s] = g;
-                if ((gN << 1) >= hCap) hRehash();
-                break;
-            }
-            if (gMapK[s] === lo) { g = gv; break; }
-            s = (s + 1) & hMask;
-        }
-        let e;
-        for (let x = gHead[g]; x >= 0; x = eNext[x]) {
-            if (eHi[x] === other) { e = x; break; }
-        }
-        if (e === undefined) {
-            // TWO SLOTS, NOT AN ARRAY. Only the first two normals are ever
-            // kept, and an array per edge is an allocation per edge - about
-            // seven million of them on a capsid - to hold at most two things.
-            e = eN++;
-            if (eN > eCap) eGrow();
-            const f0 = e * E_F;
-            eF[f0] = M[oa]; eF[f0 + 1] = M[oa + 1]; eF[f0 + 2] = M[oa + 2];
-            eF[f0 + 3] = M[ob]; eF[f0 + 4] = M[ob + 1]; eF[f0 + 5] = M[ob + 2];
-            const i0 = e * E_I;
-            eIn[i0] = 0; eIn[i0 + 1] = 0; eIn[i0 + 2] = 0;
-            eIn[i0 + 3] = -1; eIn[i0 + 4] = 0;
-            // FROM THE FIRST FACE TO CLAIM THE EDGE, like the colour and the
-            // corners above it. An edge between two residues belongs to one of
-            // them for this purpose and either reads the same where neither is
-            // ghosted, which is every ordinary frame.
-            eIn[i0 + E_RES] = (res === undefined) ? -1 : res;
-            // ...and WHICH corners these are, from the first face to claim the
-            // edge. Both faces pass the same two geometric points; either set
-            // recomputes to the same place. Written only when something will
-            // read them - see the note on edgeSrc.
-            if (stationDraw) {
-                eIn[i0 + 5] = oa; eIn[i0 + 6] = ob;
-                eIn[i0 + 7] = -1; eIn[i0 + 8] = -1;
-            }
-            eHi[e] = other; eNext[e] = -1;
-            if (gTail[g] < 0) gHead[g] = e; else eNext[gTail[g]] = e;
-            gTail[g] = e;
-        }
-        const eb = e * E_I;
-        const ef = e * E_F;
-        let bits = eIn[eb + 4];
-        if (!ghost) eIn[eb]++;
-        if (two && !ghost) bits |= EB_TWO;
-        if (noInk) bits |= EB_NOINK;      // any face may veto the whole edge
-        if (isStick) bits |= EB_STICK;   // so show/hide can drop its outline too
-        // `eSc` IS THE PROBE FLAG, ALREADY READ. Asking `window.__scProbe` here
-        // is a global property lookup in the innermost loop of the build - once
-        // per incident face per edge, about 280,000 times on a nucleosome.
-        if (eSc) { if (sc) eSc[e] = 1; else eOther[e] = 1; }
-        if (full && !ghost) bits |= EB_FULL;   // a fully-outlined surface
-        // A SEAM CROSS EDGE IS VETOED ON THE EDGE, NOT ON THE FACE, and that is
-        // the whole reason this works. The arrow's step is its own two-station
-        // piece, so its far cross edge is shared with the NEXT PRIM - which
-        // knows nothing about the seam and claimed the edge as real, so a
-        // per-face ghost could never remove it. The edge object is looked up by
-        // the hash of its two endpoints and is therefore the SAME object for
-        // both prims, so a flag set here survives whoever else claims it.
-        if (seam) bits |= EB_SEAM;
-        if (cross) bits |= EB_CROSS; else bits |= EB_ALONG;
-        if (outer && !ghost) bits |= EB_OUTER;
-
-        // AND ITS COLOUR. The Ink control tints an outline toward its own
-        // element's colour, so an edge has to know which palette slot it
-        // belongs to. The first face to claim the edge lends it one.
-        //
-        // 🔴 AND THAT IS GEOMETRY, WHICH IS WHY A KEPT TABLE CAN DISAGREE WITH
-        // A REBUILT ONE. Which face arrives first depends on which faces are
-        // skipped as degenerate, and that moves with the fold. The station path
-        // keeps the edge table across frames, so an edge on a colour boundary
-        // keeps the slot the BUILD frame's claimant lent it while a rebuild at
-        // a later frame lends another. Measured on 1YNE, fast against a rebuild
-        // of the same frame: 42 outline rows differ in the slot and 16 in the
-        // colour, with every other resource on the card identical, and it is
-        // about thirty pixels of the picture.
-        //
-        // Tying the slot to the face the edge RECORDS was tried and does not
-        // help: that face is chosen the same way and frozen the same way. The
-        // only thing that would is rebuilding the adjacency, which is the whole
-        // cost the path exists to avoid - so this is the same approximation as
-        // the kept classification a few lines down, and it is recorded here
-        // rather than half-fixed.
-        if (eIn[eb + 3] < 0 && pal !== undefined && pal >= 0) eIn[eb + 3] = pal;
-        // ...and its colour, for when there is no slot to look up
-        if (!(bits & EB_COL) && col && !ghost) {
-            bits |= EB_COL;
-            eF[ef + 12] = col.r; eF[ef + 13] = col.g; eF[ef + 14] = col.b;
-        }
-        // and WHICH faces they are, for the ID test
-        // COUNT EVERY incident face, keep the first two normals. The count is
-        // what decides whether the silhouette rule even applies - see below.
-        eIn[eb + 1]++;
-        // THE SLOT IS TAKEN WHETHER OR NOT THERE IS A NORMAL TO PUT IN IT.
-        // `nCount` is what decides whether an edge is a boundary - fewer than
-        // two incident faces - and the object version counted a null normal as
-        // an occupant. A typed array cannot hold null, so the PRESENCE is a
-        // bit and the count keeps its old meaning; the emit below falls back to
-        // (0,0,1) and to a2 exactly as `e.n0 || ...` did.
-        const nc = eIn[eb + 2];
-        if (nc === 0) {
-            if (nrm) {
-                eF[ef + 6] = nrm[0]; eF[ef + 7] = nrm[1]; eF[ef + 8] = nrm[2];
-                bits |= EB_N0;
-            }
-            // ...and whose normal it is, so it can be recomputed later.
-            if (stationDraw) eIn[eb + 7] = (oa / 12) | 0;
-            eIn[eb + 2] = 1;
-        } else if (nc === 1) {
-            if (nrm) {
-                eF[ef + 9] = nrm[0]; eF[ef + 10] = nrm[1]; eF[ef + 11] = nrm[2];
-                bits |= EB_N1;
-            }
-            if (stationDraw) eIn[eb + 8] = (oa / 12) | 0;
-            eIn[eb + 2] = 2;
-        }
-        eIn[eb + 4] = bits;
-    };
-
-
+    const ON3 = [0, 0, 0];
     pieceRails.clear();
     mark('pieceFrames');
     for (let fi = 0; fi < faces.length; fi++) {
         const f = faces[fi];
-        // the rails pass above already did this for every surf-0 rib face
-        let m;
+        if (f.surf !== undefined) {
+            if (f.surf >= 4) nCaps += 1; else nRibs += 1;
+        }
+        if (f.gA && f.gB) stepFaces.push(fi);
+        const qRaw = f.q;
+        const isQuad = qRaw.length === 4;
+        const mb = fi * 12;
+        let ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz;
+        let m = null;
         if (hasM[fi]) {
-            m = loadM(fi);
-        } else if (f.q.length === 4) {
-            m = cornersInto(fi, f.q);
+            ax = M[mb]; ay = M[mb + 1]; az = M[mb + 2];
+            bx = M[mb + 3]; by = M[mb + 4]; bz = M[mb + 5];
+            cx = M[mb + 6]; cy = M[mb + 7]; cz = M[mb + 8];
+            dx = M[mb + 9]; dy = M[mb + 10]; dz = M[mb + 11];
+        } else if (isQuad) {
+            cornersIntoM(fi, qRaw);
+            ax = M[mb]; ay = M[mb + 1]; az = M[mb + 2];
+            bx = M[mb + 3]; by = M[mb + 4]; bz = M[mb + 5];
+            cx = M[mb + 6]; cy = M[mb + 7]; cz = M[mb + 8];
+            dx = M[mb + 9]; dy = M[mb + 10]; dz = M[mb + 11];
         } else {
-            // the scratch is four corners wide and `m.length` is read below, so
-            // anything else keeps the allocating path rather than being
-            // silently truncated to a quad
-            m = f.q.map((p) => apply(inv, unproject(p, scale)));
+            m = qRaw.map((p) => apply(inv, unproject(p, scale)));
             storeM(fi, m);
+            ax = M[mb]; ay = M[mb + 1]; az = M[mb + 2];
+            bx = M[mb + 3]; by = M[mb + 4]; bz = M[mb + 5];
+            cx = M[mb + 6]; cy = M[mb + 7]; cz = M[mb + 8];
+            dx = M[mb + 9]; dy = M[mb + 10]; dz = M[mb + 11];
         }
-        // NEWELL, not a single cross product. A mitred junction is emitted as
-        // a triangle fan padded to a quad - [q0, qk, qk+1, q0] - so its fourth
-        // corner repeats the first and cross(m1-m0, m3-m0) is exactly zero.
-        // A zero normal makes max(0, n.L) clamp, the face falls to flat
-        // ambient, and every three-way side-chain junction comes out as dark
-        // triangles. Summing over all edges is immune to a repeated vertex.
+        const cb = fi * 3;
+        cen[cb] = (ax + bx + cx + dx) * 0.25;
+        cen[cb + 1] = (ay + by + cy + dy) * 0.25;
+        cen[cb + 2] = (az + bz + cz + dz) * 0.25;
+        const d0 = ax * ax + ay * ay + az * az; if (d0 > rad2) rad2 = d0;
+        const d1 = bx * bx + by * by + bz * bz; if (d1 > rad2) rad2 = d1;
+        const d2 = cx * cx + cy * cy + cz * cz; if (d2 > rad2) rad2 = d2;
+        const d3 = dx * dx + dy * dy + dz * dz; if (d3 > rad2) rad2 = d3;
+
+        if (isQuad) {
+            const z0 = qRaw[0][2]; if (z0 < zMin) zMin = z0; if (z0 > zMax) zMax = z0;
+            const z1 = qRaw[1][2]; if (z1 < zMin) zMin = z1; if (z1 > zMax) zMax = z1;
+            const z2 = qRaw[2][2]; if (z2 < zMin) zMin = z2; if (z2 > zMax) zMax = z2;
+            const z3 = qRaw[3][2]; if (z3 < zMin) zMin = z3; if (z3 > zMax) zMax = z3;
+        } else {
+            for (let qi = 0; qi < qRaw.length; qi++) {
+                const z = qRaw[qi][2];
+                if (z < zMin) zMin = z;
+                if (z > zMax) zMax = z;
+            }
+        }
+
+        // NEWELL, not a single cross product (immune to padded triangle fans).
         let nx = 0; let ny = 0; let nz = 0;
-        for (let i2 = 0; i2 < m.length; i2++) {
-            const a2 = m[i2];
-            const b2 = m[(i2 + 1) % m.length];
-            nx += (a2[1] - b2[1]) * (a2[2] + b2[2]);
-            ny += (a2[2] - b2[2]) * (a2[0] + b2[0]);
-            nz += (a2[0] - b2[0]) * (a2[1] + b2[1]);
+        if (isQuad) {
+            nx = (ay - by) * (az + bz) + (by - cy) * (bz + cz) + (cy - dy) * (cz + dz) + (dy - ay) * (dz + az);
+            ny = (az - bz) * (ax + bx) + (bz - cz) * (bx + cx) + (cz - dz) * (cx + dx) + (dz - az) * (dx + ax);
+            nz = (ax - bx) * (ay + by) + (bx - cx) * (by + cy) + (cx - dx) * (cy + dy) + (dx - ax) * (dy + ay);
+        } else {
+            for (let i2 = 0; i2 < m.length; i2++) {
+                const a2 = m[i2];
+                const b2 = m[(i2 + 1) % m.length];
+                nx += (a2[1] - b2[1]) * (a2[2] + b2[2]);
+                ny += (a2[2] - b2[2]) * (a2[0] + b2[0]);
+                nz += (a2[0] - b2[0]) * (a2[1] + b2[1]);
+            }
         }
-        // KEPT FOR THE EDGE PASS, which asked the same question of the same
-        // four corners a second time - a four-corner Newell walk and a hypot
-        // per face, purely to find out whether the quad has any area.
-        const nLen = len3(nx, ny, nz);
+        const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
         nLenOf[fi] = nLen;
-        // 🔴 A RIB FACE'S OUTWARD NORMAL IS ITS STATION'S FRAME, so where the
-        // table covers this part it is read rather than rebuilt: broad faces
-        // take the face normal, the two width bands the width normal against
-        // the side's sign, and `top` says which of a broad pair is outward.
-        // The same rule as normalOf in refreshEdgesFromStations, which the fast
-        // path has drawn the outline from on every frame.
-        //
-        // Caps (surf >= 4) and sticks are not stations and fall through to the
-        // branches below, which need no frames either.
         if (SM && f.surf !== undefined && f.surf <= 10) {
             const k4 = SM.faceStation[fi + smOff] * 16;
             const st4 = SM.stations;
-            const on = [0, 0, 0];
-            // 🔴 A STICK'S SIX SURFACES TAKE THEIR OWN QUAD'S NORMAL, not the
-            // section's axis - one rule, shared with the edge refresh and with
-            // the shader. See stickFaceNormalInto.
+            let onx, ony, onz;
             if (STICK_AXIS_OFF[f.surf] >= 0) {
-                stickFaceNormalInto(SM, fi + smOff, f.surf, on);
+                stickFaceNormalInto(SM, fi + smOff, f.surf, ON3);
+                onx = ON3[0]; ony = ON3[1]; onz = ON3[2];
             } else if (f.surf === 6) {
                 const v1x = st4[k4 + 4] - st4[k4];
                 const v1y = st4[k4 + 5] - st4[k4 + 1];
@@ -4860,123 +4621,92 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
                 const v2x = st4[k4 + 8] - st4[k4];
                 const v2y = st4[k4 + 9] - st4[k4 + 1];
                 const v2z = st4[k4 + 10] - st4[k4 + 2];
-                const nx = v1y * v2z - v1z * v2y;
-                const ny = v1z * v2x - v1x * v2z;
-                const nz = v1x * v2y - v1y * v2x;
-                const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
-                on[0] = nx / nl; on[1] = ny / nl; on[2] = nz / nl;
+                const sx = v1y * v2z - v1z * v2y;
+                const sy = v1z * v2x - v1x * v2z;
+                const sz = v1x * v2y - v1y * v2x;
+                const sl = Math.sqrt(sx * sx + sy * sy + sz * sz) || 1;
+                onx = sx / sl; ony = sy / sl; onz = sz / sl;
             } else {
                 const broad4 = f.surf < 2;
                 const sgn4 = (f.surf === 2) ? -1 : 1;
                 const top4 = f.top === undefined ? 1 : f.top;
                 const flip4 = (broad4 && top4 < 0.5) ? -1 : 1;
-                for (let a4 = 0; a4 < 3; a4 += 1) {
-                    on[a4] = (broad4 ? st4[k4 + 4 + a4] : -st4[k4 + 8 + a4] * sgn4) * flip4;
-                }
+                onx = (broad4 ? st4[k4 + 4] : -st4[k4 + 8] * sgn4) * flip4;
+                ony = (broad4 ? st4[k4 + 5] : -st4[k4 + 9] * sgn4) * flip4;
+                onz = (broad4 ? st4[k4 + 6] : -st4[k4 + 10] * sgn4) * flip4;
             }
-            f._outN = on;
-            f._inkN = on;
-            f._emitOK = 1;
+            if (wantOutline) {
+                inkN[cb] = onx; inkN[cb + 1] = ony; inkN[cb + 2] = onz;
+                hasInkN[fi] = 1;
+            }
+            if (gpuDiag) { const on = [onx, ony, onz]; f._outN = on; f._inkN = on; f._emitOK = 1; }
             if (typeof window !== 'undefined') {
                 window.__stationNormals = (window.__stationNormals || 0) + 1;
             }
+            f.q = null;
             continue;
         }
-        const nl = nLen || 1;
-        // OWNED BY THIS FACE until one of the frame branches below hands it a
-        // shared one, which is what lets the three flips negate in place.
-        let nn = [nx / nl, ny / nl, nz / nl];
-        let nnOwn = true;
-        // ORIENT IT LIKE ub, and for a rib face use the PIECE's mean frame -
-        // the renderer's tone is one value for the whole strip.
         const pf = f.pieceId !== undefined ? pieceFrame.get(f.pieceId) : null;
         const frA = pf && pf.frames ? pf.frames[f.st] : null;
         const frB = pf && pf.frames ? pf.frames[f.st + 1] : null;
-        // A SIDE IS A SURFACE TOO. Per-station frames - the whole mechanism
-        // smooth shading rides on - were handed only to surf 0 and 1, so with
-        // smooth ON the broad faces interpolated and the two thickness bands
-        // stayed one flat tone per quad. Same defect as the 2D renderer's
-        // missing `cel` branch in paintSide, running the other way: there the
-        // sides refused to go flat, here they refuse to go smooth. Both are
-        // one routine handling the broad faces and nobody handling the bands.
-        //
-        // The outward direction is +w on the L side (surf 2) and -w on the R
-        // (surf 3), which is exactly the sign `paintSide` passes as `outward`.
-        // The shader's side branch hardcodes isTop = 1, so what it wants is
-        // the ALREADY-ORIENTED outward normal, not a normal plus a flag.
-        const sideSign = f.surf === 2 ? -1 : 1;   // see the frame comment: L is at +wa = -w
+        const sideSign = f.surf === 2 ? -1 : 1;   // L is at +wa = -w
         const isRibSide = !f.stick && (f.surf === 2 || f.surf === 3);
-        // THE SIGN TRAVELS AS AN ARGUMENT. This was a closure declared inside
-        // the loop, so it was allocated once per face in the build - and a
-        // stick face never calls it, every use being guarded on `isRibSide`.
-        // flat: the piece mean, matching what the reference quantises.
-        // ASKED ONLY WHERE IT IS READ - `nFlat` consults it under `isRibSide`
-        // - so a nucleosome's 70,362 stick faces were each building a
-        // three-element array for it and dropping it unread.
-        const wFlat = (!rowsUnused && isRibSide && pf && pf.wMean)
-            ? [sideSign * pf.wMean[0], sideSign * pf.wMean[1], sideSign * pf.wMean[2]] : null;
-        if (frA && (f.surf === 0 || f.surf === 1)) {
-            nn = frA.n; nnOwn = false;
-        } else if (isRibSide && wSigned(frA, sideSign)) {
-            nn = wSigned(frA, sideSign); nnOwn = false;
-        } else if ((f.stick || f.cap) && f.nl !== undefined) {
-            // orient it so n.L reproduces the prim's own nl
-            const rn = applyInto(RN, VR, nn);
-            if (f.cap) {
-                // for a cap the carried number is its FACING, so orient by z.
-                // THE VIEW VECTOR IS THE CAP'S ALONE and was computed above the
-                // branch, so every one of a nucleosome's 70,362 stick faces
-                // paid for a rotation and a normalise it never read.
-                const vdF = viewVecAt(apply(VR, m[0]));
-                if ((dotv(rn, vdF) < 0) !== (f.nl < 0)) nn = negOf(nn, nnOwn);
-            } else {
-                const dot = (rn[0] * LIT_L[0] + rn[1] * LIT_L[1] + rn[2] * LIT_L[2]) / LIT_LM;
-                if ((dot < 0) !== (f.nl < 0)) nn = negOf(nn, nnOwn);
-            }
-        } else if (f.oB !== undefined && f.oB !== 0) {
-            const zAtCapture = dotv(apply(VR, nn), viewVecAt(apply(VR, m[0])));
-            if ((zAtCapture < 0) !== (f.oB < 0)) nn = negOf(nn, nnOwn);
-        }
-        // OUTWARD normals, and it has to be outward or the test is noise. The
-        // silhouette rule is "one adjacent face points at the eye and the other
-        // does not", which is only meaningful if both normals point OUT of the
-        // same solid. The raw winding normal does not: the strip emits its +b
-        // and -b faces with the same corner order, so both their Newell normals
-        // point the same way, and a rail edge would find its two faces always
-        // agreeing.
-        //
-        // `nn` is already outward for sides, sticks and caps. For the two broad
-        // faces it is the +b direction for BOTH, with `top` carrying which side
-        // this one is - the same convention the shader reads - so -b is the one
-        // that needs flipping.
-        const topF = f.top === undefined ? 1 : f.top;
-        // NOT `isRibFace` - that is declared 30 lines further down and this is
-        // above it. A `const` read before its declaration is a TDZ throw, not
-        // undefined, and it takes the whole render with it.
         const broadFace = !f.stick && (f.surf === 0 || f.surf === 1);
-        // Edges are built in a SECOND pass (below), because two of the rules
-        // need to see every face first: dropping interior face pairs, and
-        // knowing a rib face's strip direction.
-        f._outN = (broadFace && topF < 0.5) ? [-nn[0], -nn[1], -nn[2]] : nn;
-        // SIDE-FACE NORMALS ARE ALREADY OUTWARD - measured, not assumed.
-        //
-        // It was argued from the winding that one of the pair must be inward:
-        //   quad = [A[k], B[k], B[k+1], A[k+1]],  nn ~ (B-A) x (chain step)
-        //   surf 2 = [Lp, Lm] and surf 3 = [Rp, Rm] both give -w, on opposite
-        //   sides, so one of them should point at the axis.
-        // Acting on that put inner lines on every loop and helix. Testing it
-        // instead - each side face's centroid against its piece's centroid,
-        // over a whole DNA structure - flipped ZERO of 228 side faces. The
-        // derivation is wrong somewhere and the normals are fine; the ink and
-        // the cull can share them.
-        f._inkN = f._outN;
-        // 🔴 AND THE SAME NORMAL, DERIVED BOTH WAYS, UNDER THE CHECK FLAG.
-        // The station rule is what lets the pieceFrames pass be skipped
-        // entirely, so it is compared against the frames it replaces rather
-        // than trusted. Reached only with the flag on, which is also what stops
-        // SM above from removing the reference.
-        if (typeof window !== 'undefined' && window.__stationNormalCheck
-            && stationCoverMesh && stationCoverMesh.faceCount === faces.length
+        const isRibFace = (f.surf === 0 || f.surf === 1);
+        let nnx, nny, nnz;
+        let gotFrameN = false;
+        if (frA && isRibFace) {
+            const fn = frA.n;
+            nnx = fn[0]; nny = fn[1]; nnz = fn[2];
+            gotFrameN = true;
+        } else if (isRibSide && frA && frA.w) {
+            const fw = wSigned(frA, sideSign);
+            nnx = fw[0]; nny = fw[1]; nnz = fw[2];
+            gotFrameN = true;
+        }
+        if (!gotFrameN) {
+            const nl = nLen || 1;
+            nnx = nx / nl; nny = ny / nl; nnz = nz / nl;
+            if ((f.stick || f.cap) && f.nl !== undefined) {
+                const rnx = VR00 * nnx + VR01 * nny + VR02 * nnz;
+                const rny = VR10 * nnx + VR11 * nny + VR12 * nnz;
+                const rnz = VR20 * nnx + VR21 * nny + VR22 * nnz;
+                if (f.cap) {
+                    MV0[0] = VR00 * ax + VR01 * ay + VR02 * az;
+                    MV0[1] = VR10 * ax + VR11 * ay + VR12 * az;
+                    MV0[2] = VR20 * ax + VR21 * ay + VR22 * az;
+                    const vdF = viewVecAt(MV0);
+                    if ((rnx * vdF[0] + rny * vdF[1] + rnz * vdF[2] < 0) !== (f.nl < 0)) {
+                        nnx = -nnx; nny = -nny; nnz = -nnz;
+                    }
+                } else {
+                    const dot = (rnx * LIT_L[0] + rny * LIT_L[1] + rnz * LIT_L[2]) / LIT_LM;
+                    if ((dot < 0) !== (f.nl < 0)) { nnx = -nnx; nny = -nny; nnz = -nnz; }
+                }
+            } else if (f.oB !== undefined && f.oB !== 0) {
+                const rnx = VR00 * nnx + VR01 * nny + VR02 * nnz;
+                const rny = VR10 * nnx + VR11 * nny + VR12 * nnz;
+                const rnz = VR20 * nnx + VR21 * nny + VR22 * nnz;
+                MV0[0] = VR00 * ax + VR01 * ay + VR02 * az;
+                MV0[1] = VR10 * ax + VR11 * ay + VR12 * az;
+                MV0[2] = VR20 * ax + VR21 * ay + VR22 * az;
+                const vdB = viewVecAt(MV0);
+                if ((rnx * vdB[0] + rny * vdB[1] + rnz * vdB[2] < 0) !== (f.oB < 0)) {
+                    nnx = -nnx; nny = -nny; nnz = -nnz;
+                }
+            }
+        }
+        const topF = f.top === undefined ? 1 : f.top;
+        const flipBroad = broadFace && topF < 0.5;
+        const fox = flipBroad ? -nnx : nnx;
+        const foy = flipBroad ? -nny : nny;
+        const foz = flipBroad ? -nnz : nnz;
+        if (wantOutline) {
+            inkN[cb] = fox; inkN[cb + 1] = foy; inkN[cb + 2] = foz;
+            hasInkN[fi] = 1;
+        }
+        if (gpuDiag) { const outArr = [fox, foy, foz]; f._outN = outArr; f._inkN = outArr; f._emitOK = 1; }
+        if (stNormalCheck && stationCoverMesh && stationCoverMesh.faceCount === faces.length
             && f.surf !== undefined && f.surf < 4) {
             const D = (window.__stationNormalDiff = window.__stationNormalDiff
                 || { faces: 0, worst: 0, at: null });
@@ -4987,410 +4717,374 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
             const tp = f.top === undefined ? 1 : f.top;
             const fl = (br && tp < 0.5) ? -1 : 1;
             D.faces += 1;
-            for (let a9 = 0; a9 < 3; a9 += 1) {
-                const v9 = (br ? s9[k9 + 4 + a9] : -s9[k9 + 8 + a9] * sg9) * fl;
-                const d9 = Math.abs(v9 - f._outN[a9]);
-                if (d9 > D.worst) {
-                    D.worst = d9;
-                    D.at = `face ${fi} surf ${f.surf} station ${k9 / 16}`;
+            const v90 = (br ? s9[k9 + 4] : -s9[k9 + 8] * sg9) * fl;
+            const v91 = (br ? s9[k9 + 5] : -s9[k9 + 9] * sg9) * fl;
+            const v92 = (br ? s9[k9 + 6] : -s9[k9 + 10] * sg9) * fl;
+            const d9 = Math.max(Math.abs(v90 - fox), Math.abs(v91 - foy), Math.abs(v92 - foz));
+            if (d9 > D.worst) {
+                D.worst = d9;
+                D.at = `face ${fi} surf ${f.surf} station ${k9 / 16}`;
+            }
+        }
+        if (!rowsUnused) {
+            let nAx = nnx, nAy = nny, nAz = nnz;
+            if (!gotFrameN) {
+                // Keep identical behavior: frA may exist for non-rib surfaces if surf wasn't checked
+                if (isRibFace && frA) { const fn = frA.n; nAx = fn[0]; nAy = fn[1]; nAz = fn[2]; }
+            }
+            let nBx = nAx, nBy = nAy, nBz = nAz;
+            if (isRibFace) {
+                if (frB) { const fnB = frB.n; nBx = fnB[0]; nBy = fnB[1]; nBz = fnB[2]; }
+            } else if (isRibSide) {
+                const fwB = wSigned(frB, sideSign);
+                if (fwB) { nBx = fwB[0]; nBy = fwB[1]; nBz = fwB[2]; }
+            }
+            let nfx = nAx, nfy = nAy, nfz = nAz;
+            if (isRibFace) {
+                if (pf && pf.nMean) { nfx = pf.nMean[0]; nfy = pf.nMean[1]; nfz = pf.nMean[2]; }
+            } else if (isRibSide) {
+                if (pf && pf.wMean) {
+                    nfx = sideSign * pf.wMean[0];
+                    nfy = sideSign * pf.wMean[1];
+                    nfz = sideSign * pf.wMean[2];
                 }
             }
-        }
-        // (`const c = f.c` stood here, read by nothing before the emit loop
-        // reads it off the face again.)
-        // The strip tangent, unprojected and unrotated the same way - ASKED
-        // ONLY WHERE IT IS READ. `tA` takes `frA.t` for a rib face or a rib
-        // side WITH a frame, which is the same condition the first branch
-        // here tests, so on all of those the normalise and its array were
-        // built and dropped.
-        let tt = null;
-        if (!(frA && (broadFace || isRibSide))) {
-            let tv;
-            if (f.tan) {
+            let tAx, tAy, tAz;
+            if (frA && (isRibFace || isRibSide)) {
+                const ftA = frA.t; tAx = ftA[0]; tAy = ftA[1]; tAz = ftA[2];
+            } else if (f.tan) {
                 TS[0] = f.tan[0] / scale; TS[1] = -f.tan[1] / scale; TS[2] = f.tan[2];
-                tv = applyInto(TV, inv, TS);
+                const tv = applyInto(TV, inv, TS);
+                const tl = len3(tv[0], tv[1], tv[2]) || 1;
+                tAx = tv[0] / tl; tAy = tv[1] / tl; tAz = tv[2] / tl;
             } else {
-                tv = TX;
+                tAx = 1; tAy = 0; tAz = 0;
             }
-            const tl = len3(tv[0], tv[1], tv[2]) || 1;
-            tt = [tv[0] / tl, tv[1] / tl, tv[2] / tl];
-        }
-        // PER-STATION NORMALS. A quad spans two stations - corners 0,1 are the
-        // near one and 3,2 the far one - and the ribbon TWISTS between them, so
-        // one normal for the whole face throws away exactly the variation the
-        // smooth path draws as a gradient. The width vector at each station
-        // gives its own frame; the shader then interpolates the shading across
-        // the face for free, which is what the 2D renderer is approximating
-        // with a two-stop gradient.
-        // the frame at each END of the quad; neighbouring faces share these,
-        // so the interpolation runs continuously along the whole strip
-        // A/B IN ONE SESSION. Reloading between variants let a dropdown reset
-        // swap the structure underneath a comparison once already: a reading of
-        // 1.4% was a four-atom fixture, not the protein it was being compared
-        // against. Switching the variant at runtime removes that whole class
-        // of mistake.
-        // A flat reference is shaded per PIECE; a smooth one per station. The
-        // frame control follows that by default and can still be forced.
-        const fm = P0.frame;
-        // SMOOTH IS NO LONGER A BUILD-TIME DECISION. Both normals are emitted -
-        // the per-station pair that a smooth face interpolates between, and the
-        // single per-face one a flat face uses - and the shader picks. It reads
-        // uCel, which is already "not smooth", so no new uniform is needed.
-        //
-        // The flat normal is not simply nA: a broad face takes its own station's
-        // frame, while a width band takes the PIECE MEAN, which is what the
-        // reference quantises. That difference is why this could not just be
-        // dropped in the shader.
-        const isRibFace = (f.surf === 0 || f.surf === 1);
-        // 🔴 THE FIVE SHADING VECTORS ARE THE ROW'S AND NOTHING ELSE'S. The
-        // edge pass reads `_inkN`, which is `_outN` above and is already set;
-        // these are read only by the emit, so where the row is never drawn
-        // they are never wanted. `nn`'s ORIENTATION still needs the frames -
-        // that is what makes `_outN` outward - so the lookups above stay.
-        if (!rowsUnused) {
-            const nA = isRibFace ? (frA ? frA.n : nn) : (isRibSide ? (wSigned(frA, sideSign) || nn) : nn);
-            const nB = isRibFace ? (frB ? frB.n : nA)
-                : (isRibSide ? (wSigned(frB, sideSign) || nA) : nA);
-            const nFlat = isRibFace ? ((pf && pf.nMean) || nA)
-                : (isRibSide ? ((wFlat || wSigned(frA, sideSign)) || nn) : nn);
-            const tA = (frA && (isRibFace || isRibSide)) ? frA.t : tt;
-            const tB = (frB && (isRibFace || isRibSide)) ? frB.t : tA;
-            f._nA = nA; f._nB = nB; f._nFlat = nFlat; f._tA = tA; f._tB = tB;
-        }
-        // THE FLAG, NOT THE ARRAY. `m` may be the shared scratch by now, so
-        // holding it on the face would give every face the last face's
-        // corners. The corners are in the flat store; this says they are.
-        f._emitOK = 1;
-    }
-
-    // THE VERTEX WELD IS GONE. It averaged the normals of every face meeting
-    // at a shared position, to hide a discontinuity that no longer exists:
-    // pieces disagreed at their shared station only because the frame was
-    // REBUILT from the projected rails, with a one-sided tangent over a
-    // two-station piece. `_frameProbe` hands over the renderer's own frame,
-    // which is continuous across pieces by construction - measured, `welded`
-    // and `station` came out identical to the pixel once it was in.
-    //
-    // Deleting it takes the smoothing-angle threshold and the surface-class
-    // keying with it, both of which existed only to stop the averaging from
-    // rounding off creases it should not have been touching in the first place.
-
-    // ITS INSTANCE INDEX IS ITS IDENTITY. The fill pass writes gl_InstanceID
-    // into an ID buffer, so a face's index in the DRAW - not in this array,
-    // which also holds faces that were skipped - is what the outline compares
-    // against.
-    mark('normals');
-    for (let fi = 0; fi < faces.length; fi++) {
-        const f = faces[fi];
-        if (!f._emitOK) continue;
-        // STRAIGHT OUT OF THE FLAT STORE, the only reader of the corners here
-        // being the twelve floats copied into the instance row below.
-        const mb = fi * 12;
-        // 🔴 THE DEPTH RANGE AND THE CORNERS' RELEASE STILL HAPPEN. Where the
-        // row is not wanted this loop is only those two things: zMin/zMax is
-        // read by the draw whichever buffer the instances come from, and `f.q`
-        // is the PRIM's arrays, which the face list would otherwise hold alive
-        // through the two most expensive passes in the build.
-        if (rowsUnused) {
-            for (let qi = 0; qi < f.q.length; qi++) {
-                const z = f.q[qi][2];
-                if (z < zMin) zMin = z;
-                if (z > zMax) zMax = z;
+            let tBx = tAx, tBy = tAy, tBz = tAz;
+            if (frB && (isRibFace || isRibSide)) {
+                const ftB = frB.t; tBx = ftB[0]; tBy = ftB[1]; tBz = ftB[2];
             }
-            f.q = null;
-            continue;
+            const c = f.c;
+            data[o] = ax; data[o + 1] = ay; data[o + 2] = az;
+            data[o + 3] = bx; data[o + 4] = by; data[o + 5] = bz;
+            data[o + 6] = cx; data[o + 7] = cy; data[o + 8] = cz;
+            data[o + 9] = dx; data[o + 10] = dy; data[o + 11] = dz;
+            data[o + 12] = nAx; data[o + 13] = nAy; data[o + 14] = nAz;
+            data[o + 15] = nBx; data[o + 16] = nBy; data[o + 17] = nBz;
+            data[o + 18] = tAx; data[o + 19] = tAy; data[o + 20] = tAz;
+            data[o + 21] = tBx; data[o + 22] = tBy; data[o + 23] = tBz;
+            data[o + 24] = fox; data[o + 25] = foy; data[o + 26] = foz;
+            data[o + 27] = nfx; data[o + 28] = nfy; data[o + 29] = nfz;
+            data[o + 30] = f.oB || 0; data[o + 31] = f.oLb || 0; data[o + 32] = f.oT || 0;
+            data[o + 33] = c.r; data[o + 34] = c.g; data[o + 35] = c.b;
+            data[o + 36] = f.kAvg || 0; data[o + 37] = topF;
+            data[o + 38] = f.iMul === undefined ? 1 : f.iMul;
+            data[o + 39] = f.stick ? 1 : 0;
+            data[o + 40] = f.side ? 1 : 0; data[o + 41] = f.cap ? 1 : 0;
+            data[o + 42] = f.sheetA ? 1 : 0; data[o + 43] = f.res || 0;
+            data[o + 44] = f.pal === undefined ? -1 : f.pal;
+            data[o + 45] = f.colMode || 0;
+            data[o + 46] = (f.two ? 1 : 0) + (f.unlit ? 2 : 0) + (f.plate ? 4 : 0) + (f.disc ? 8 : 0);
+            data[o + 47] = f.sheetB ? 1 : 0;
+            o += 48;
         }
-        const c = f.c;
-        const nA = f._nA; const nB = f._nB;
-        const tA = f._tA; const tB = f._tB;
-        // ONE INSTANCE PER FACE, 48 floats. It used to be six VERTICES of 36
-        // floats each - 216 - and of those 36 only the position and the
-        // normal/tangent pair differ between a face's corners at all. The other
-        // 21 were written six times over.
-        //
-        // On 9FOG that array was 111 MB, and filling and uploading it was 420 ms
-        // of a 894 ms build. Per face it is now 48 floats: the four corners, the
-        // two ends' frames, and one copy of everything else. The shader picks a
-        // corner off gl_VertexID, which is what the outline pass already does.
-        //
-        // `aBaseIn` went with it - it was bound and uploaded and never read.
-        const fo = f._outN || nA;              // outward normal, for culling
-        const nf = f._nFlat || nA;             // flat shading normal
-        for (let i = 0; i < 4; i++) {          // the quad's corners
-            const q = mb + i * 3;
-            data[o++] = M[q]; data[o++] = M[q + 1]; data[o++] = M[q + 2];
-        }
-        data[o++] = nA[0]; data[o++] = nA[1]; data[o++] = nA[2];
-        data[o++] = nB[0]; data[o++] = nB[1]; data[o++] = nB[2];
-        data[o++] = tA[0]; data[o++] = tA[1]; data[o++] = tA[2];
-        data[o++] = tB[0]; data[o++] = tB[1]; data[o++] = tB[2];
-        data[o++] = fo[0]; data[o++] = fo[1]; data[o++] = fo[2];
-        data[o++] = nf[0]; data[o++] = nf[1]; data[o++] = nf[2];
-        data[o++] = f.oB || 0; data[o++] = f.oLb || 0; data[o++] = f.oT || 0;
-        data[o++] = c.r; data[o++] = c.g; data[o++] = c.b;
-        // flags0: k, top, iMul, stick
-        data[o++] = f.kAvg || 0; data[o++] = f.top === undefined ? 1 : f.top;
-        data[o++] = f.iMul === undefined ? 1 : f.iMul;
-        data[o++] = f.stick ? 1 : 0;
-        // flags1: side, cap, sheet, residue
-        data[o++] = f.side ? 1 : 0; data[o++] = f.cap ? 1 : 0;
-        data[o++] = f.sheetA ? 1 : 0; data[o++] = f.res || 0;
-        // flags2: palette slot, colour mode, double-sided, coincident at the FAR station
-        data[o++] = f.pal === undefined ? -1 : f.pal;
-        data[o++] = f.colMode || 0;
-        data[o++] = (f.two ? 1 : 0) + (f.unlit ? 2 : 0) + (f.plate ? 4 : 0)
-            + (f.disc ? 8 : 0);
-        data[o++] = f.sheetB ? 1 : 0;
-        for (let qi = 0; qi < f.q.length; qi++) {
-            const z = f.q[qi][2];
-            if (z < zMin) zMin = z;
-            if (z > zMax) zMax = z;
-        }
-        // THE LAST READ OF THE VIEW-SPACE CORNERS, so let them go. They are
-        // the PRIM's own arrays - four three-element arrays a face, which the
-        // face list keeps alive long after `prims.length = 0` has been called
-        // on the assumption that dropping the list drops the geometry. On a
-        // ribosome that is 188,738 faces still holding their prim's corners
-        // through the two most expensive passes in the build.
         f.q = null;
     }
-    // NO UPLOAD HERE. This function builds ONE HALF of a mesh and the halves
-    // are concatenated before anything reaches the card - see makeResident.
+    mark('normals');
     mark('facesAndEmit');
-    // ---- EDGES, only when something is going to draw them -----------------
-    // This is 91% of a build: on 9FOG the edge table costs 519 ms and turning
-    // it into instances another 401 ms, against 93 ms for the fills. None of it
-    // is wanted unless the outline is on, and the outline is a checkbox.
-    //
-    // Skipped when it is off. `edgeCount = 0` is what drawInk sees, and the
-    // page rebuilds if the outline is switched on later - a build the user
-    // asked for by ticking the box, rather than one paid on every structure.
-    // ...and the pass runs for the strokes alone when the outline is off: a
-    // contact is not an outline and switching the outline off must not delete
-    // it. With neither, the whole 91% is skipped exactly as before.
-    const wantEdges = !!P0.ink || contactEdges.length > 0;
-    const wantOutline = !!P0.ink;
     let partEdges = 0;               // this half's outline instances
     let edUp = null;
     let edSrcUp = null;             // ...and where each of those rows came from
     window.__edgeStats = { edges: 0, faces: faces.length, skipped: !wantEdges };
     if (wantEdges) {
-        // ---- EDGES, second pass ------------------------------------------------
-        // INTERIOR FACES FIRST. Where two solids are butted together - consecutive
-        // bond boxes of a side chain, consecutive ribbon pieces - each contributes
-        // its own end cap and the two land on exactly the same four corners. Those
-        // caps are inside the joined shape, and their rims are the "extra lines
-        // between bonds" and the lines across a helix. The renderer solves the
-        // same problem by refusing to emit them ("cap rings are dropped at any atom
-        // that carries another bond"); here the faces are already built, so the
-        // equivalent is to weld - a quad that appears twice is interior, and both
-        // copies drop out along with every edge they would have contributed.
-        // A ZERO-THICKNESS PIECE IS NOT AN INTERIOR SEAM, and the weld cannot
-        // tell them apart by geometry: both are two coincident quads with
-        // opposing normals. The difference is what lies between them - solid
-        // for a seam, NOTHING for a flat ribbon, which is one surface with two
-        // sides.
-        //
-        // Richardson gives a helix RICH_TH_REL.H = 0, so this is not a corner
-        // case: welding them deleted both faces of every helix in the default
-        // preset, the rails contributed no edges, and helices came out with no
-        // outline at all while everything around them had one. What the weld
-        // must skip is exactly the faces coincident along their WHOLE length -
-        // both stations thin - which is what sheetA && sheetB marks. Splitting
-        // the old single `sheet` flag into a per-station pair once left this
-        // test reading a field that no longer existed, and every helix welded
-        // itself away again: the same failure arriving from the other side.
-        //
-        // The key is order-independent - the sum AND the xor of the corner
-        // hashes - so two quads on the same four corners agree however their
-        // windings differ, which is what the weld is asking.
-        // ---- THE CROSS EDGES NOTHING CAN EMIT ---------------------------
-        //
-        // A rib quad is [A[k], B[k], B[k+1], A[k+1]], so edges 0-1 and 2-3 run
-        // ACROSS the strip. The reference never inks across a ribbon, so a rib
-        // face registers them as GHOSTS - counted, never drawn - and they exist
-        // solely so the flat CAP at a piece end finds a second normal there.
-        //
-        // 🔴 AWAY FROM A PIECE END THAT SECOND CLAIMANT IS ANOTHER GHOST, AND
-        // AN EDGE WITH NO REAL FACE IS NEVER EMITTED. So the pair is a Map
-        // lookup, a chain walk and a dozen writes apiece to produce nothing:
-        // half of every rib face's four addEdge calls, about 30,000 of the
-        // 70,000 on 1AOI. The table is 42-46% of a ribbon build
-        // (tests/edge_phases.py), and this is the half of it that is provably
-        // wasted.
-        //
-        const flatPair = (f) => !!(f.sheetA && f.sheetB);
-        // STRAIGHT OUT OF THE FLAT STORE. It took `loadM(fi)`, which copies
-        // twelve doubles into the scratch so that four of them can be read
-        // back one at a time - once per face, on every face in the build.
-        const faceKeyAt = (fi) => {
-            let a = 0;
-            let b = 1;
-            const base = fi * 12;
-            for (let k = 0; k < 4; k++) {
-                const h = hashAt(base + k * 3);
-                a = (a + h) >>> 0; b = (b ^ h) >>> 0;
-            }
-            return a * 4294967296 + b;     // sum AND xor: order-free, collision-shy
-        };
-        // A STEP FACE BORROWS ITS NEIGHBOUR'S NORMAL. The arrow's step quad has
-        // no area, so the Newell normal computed for it above is noise - and
-        // that is why its shoulders had to be forced to draw. Forcing them is
-        // wrong in one visible way: it draws the pair on the UNDERSIDE as well,
-        // which reads as a stray line under the arrowhead.
-        //
-        // The step lies in the same plane as the quad next to it on the same
-        // surface of the same piece, so that quad's normal is the one it should
-        // have had. With a real normal the ordinary facing test applies and each
-        // side's shoulders appear only when that side is the one being looked at.
-        const normDonor = new Map();
-        for (const f of faces) {
-            if (f.gA && f.gB) continue;               // the step itself
-            if (f.pieceId === undefined || f.surf === undefined) continue;
-            // A NUMBER, NOT A STRING. `pieceId` counts up from zero and
-            // `surf` is one of four, so pieceId * 16 + surf is injective -
-            // and it allocates nothing, where the concatenation built a
-            // string for every ribbon face here and another in the walk
-            // below. The cheap test goes first, too.
-            if (!f._inkN) continue;
-            const k2 = f.pieceId * 16 + f.surf;
-            if (!normDonor.has(k2)) normDonor.set(k2, f._inkN);
-        }
-        for (const f of faces) {
-            if (!(f.gA && f.gB)) continue;
-            const d = normDonor.get(f.pieceId * 16 + f.surf);
-            if (d) f._inkN = d;
-        }
-        // ONE PASS AND ONE LOOKUP. It was a count per key and then a second walk
-        // of every face asking the map again - two `Map.get` and a `Map.set` per
-        // face on a key that is always past 2^32, so every one of them boxes a
-        // double. What the weld actually asks is "has anything else claimed
-        // these four corners", and the first claimant's index answers it: the
-        // second face to arrive marks them both.
-        //
-        // Four string keys, an array sort and a join, per face, is what this
-        // was before that. The key only has to be order-independent, so the
-        // corner hashes are added: addition commutes, which is the whole
-        // requirement.
-        let nCaps = 0; let nRibs = 0;
-        for (const f2 of faces) {
-            if (f2.surf === undefined) continue;
-            if (f2.surf >= 4) nCaps += 1; else nRibs += 1;
-        }
-        const cornerH = new Uint32Array(faces.length * 4);
-        const hasCornerH = new Uint8Array(faces.length);
-        const scProbeOn = !!window.__scProbe;
+        const E_F = 15;
+        const E_I = stationDraw ? 10 : 6;
+        const E_RES = stationDraw ? 9 : 5;
+        const EB_TWO = 1; const EB_NOINK = 2; const EB_STICK = 4;
+        const EB_FULL = 8; const EB_SEAM = 16; const EB_OUTER = 32;
+        const EB_COL = 64; const EB_N0 = 128; const EB_N1 = 256;
+        const EB_CROSS = 512;
+        const EB_ALONG = 1024;
+        const hashQ = window.__edgeQuantum || 1000;
+        const eSc = window.__scProbe ? {} : null;
+        const eOther = window.__scProbe ? {} : null;
+        let gCap = 0;
+        let gN = 0;
+        let gHead = null;
+        let gTail = null;
+        let eN = 0;
+        let eF = null;
+        let eIn = null;
+        let eHi = null;
+        let eNext = null;
         let nInterior = 0;
-        let wCap = 2048;
-        while (wCap < faces.length * 2) wCap <<= 1;
-        const wMask = wCap - 1;
-        const wHi = new Uint32Array(wCap);
-        const wLo = new Uint32Array(wCap);
-        const wVal = new Int32Array(wCap).fill(-1);
-        for (let fi = 0; wantOutline && fi < faces.length; fi++) {
-            const f = faces[fi];
-            if (!hasM[fi]) continue;
-            const base = fi * 12;
-            const hb = fi * 4;
-            const h0 = hashAt(base);
-            const h1 = hashAt(base + 3);
-            const h2 = hashAt(base + 6);
-            const h3 = hashAt(base + 9);
-            cornerH[hb] = h0; cornerH[hb + 1] = h1;
-            cornerH[hb + 2] = h2; cornerH[hb + 3] = h3;
-            hasCornerH[fi] = 1;
-            if (flatPair(f)) continue;
-            const a = (h0 + h1 + h2 + h3) >>> 0;
-            const b = (1 ^ h0 ^ h1 ^ h2 ^ h3) >>> 0;
-            if (scProbeOn) f._fkey = a * 4294967296 + b;
-            let s = (Math.imul(a ^ (b >>> 16), 0x85ebca6b) ^ Math.imul(b ^ (a >>> 16), 0xc2b2ae35)) >>> 0;
-            s &= wMask;
-            for (;;) {
-                const prev = wVal[s];
-                if (prev < 0) { wHi[s] = a; wLo[s] = b; wVal[s] = fi; break; }
-                if (wHi[s] === a && wLo[s] === b) {
-                    const p = faces[prev];
-                    if (!p._interior) { p._interior = 1; nInterior++; }
-                    if (!f._interior) { f._interior = 1; nInterior++; }
-                    break;
+
+        if (wantOutline) {
+            // Patch step quads only when present (avoid 40k-entry Map otherwise).
+            if (stepFaces.length > 0) {
+                const stepKeys = new Map();
+                let needDonors = 0;
+                for (let si2 = 0; si2 < stepFaces.length; si2++) {
+                    const sf = faces[stepFaces[si2]];
+                    if (sf.pieceId !== undefined && sf.surf !== undefined) {
+                        const k2 = sf.pieceId * 16 + sf.surf;
+                        if (!stepKeys.has(k2)) { stepKeys.set(k2, -1); needDonors++; }
+                    }
                 }
-                s = (s + 1) & wMask;
+                if (needDonors > 0) {
+                    let found = 0;
+                    for (let fi = 0; fi < faces.length && found < needDonors; fi++) {
+                        const f = faces[fi];
+                        if ((f.gA && f.gB) || f.pieceId === undefined || f.surf === undefined || !hasInkN[fi]) continue;
+                        const k2 = f.pieceId * 16 + f.surf;
+                        if (stepKeys.get(k2) === -1) { stepKeys.set(k2, fi); found++; }
+                    }
+                    for (let si2 = 0; si2 < stepFaces.length; si2++) {
+                        const sfi = stepFaces[si2];
+                        const sf = faces[sfi];
+                        if (sf.pieceId === undefined || sf.surf === undefined) continue;
+                        const dfi = stepKeys.get(sf.pieceId * 16 + sf.surf);
+                        if (dfi !== undefined && dfi >= 0) {
+                            const sb = sfi * 3; const db = dfi * 3;
+                            inkN[sb] = inkN[db]; inkN[sb + 1] = inkN[db + 1]; inkN[sb + 2] = inkN[db + 2];
+                            hasInkN[sfi] = 1;
+                            if (gpuDiag) sf._inkN = [inkN[sb], inkN[sb + 1], inkN[sb + 2]];
+                        }
+                    }
+                }
             }
-        }
-        // THE EDGES PHASE IS 78-81% OF A RIBBON BUILD, so it is split three
-        // ways here: the interior weld, the table, and turning the table into
-        // instances. Stage 2 of the edge plan cheapened the KEY and measured
-        // as noise - see tests/PERF_NOTES.md - and a phase this large deserves
-        // to be profiled rather than guessed at a second time.
-        mark('weld');
-        if (window.__scProbe) {
-            // THE SAME QUESTION THE RIBBON/STICK SPLIT HAD TO ANSWER, asked of
-            // the second cut: does the weld ever pair a side-chain face with
-            // one of the others?
-            const kinds = new Map();
-            for (const f of faces) {
-                if (f._fkey === undefined || !f._fkey) continue;
-                let e = kinds.get(f._fkey);
-                if (!e) kinds.set(f._fkey, e = {a: 0, b: 0});
-                if (f.sc) e.a++; else e.b++;
-            }
-            let welds = 0; let mixed = 0;
-            for (const e of kinds.values()) {
-                if (e.a + e.b < 2) continue;
-                welds++;
-                if (e.a && e.b) mixed++;
-            }
-            const P = window.__scProbe;
-            P.welds = (P.welds || 0) + welds;
-            P.mixedWelds = (P.mixedWelds || 0) + mixed;
-            P.scFaces = (P.scFaces || 0) + faces.filter((f) => f.sc).length;
-            P.stickFaces = (P.stickFaces || 0) + faces.filter((f) => f.stick).length;
-            P.faces = (P.faces || 0) + faces.length;
-        }
-        const ownA = new Uint32Array(4);
-        const ownB = new Uint32Array(4);
-        for (let fi = 0; wantOutline && fi < faces.length; fi++) {
-            const f = faces[fi];
-            if (!hasM[fi] || f._interior) continue;
-            const stepQuad = !!(f.gA && f.gB);
-            const mBase = fi * 12;
-            if ((f.surf === undefined || f.surf >= 2) && nLenOf[fi] < 1e-6) continue;
-            let ownN = 0;
-            const alongOnly = !f.stick && f.surf !== undefined && f.surf < 4 && !f.fullOutline;
-            const fInkN = f._inkN; const fStick = !!f.stick;
-            const fPal = f.palInk === undefined ? f.pal : f.palInk;
-            const fTwo = !!f.two; const fNoInk = !!f.noInk; const fCol = f.c || null;
-            const fFull = !!f.fullOutline; const fOuter = !!f.outerOnly;
-            const fSc = !!f.sc;
-            let h0, h1, h2, h3;
-            if (hasCornerH[fi]) {
+
+            const cornerH = new Uint32Array(faces.length * 4);
+            const hasCornerH = new Uint8Array(faces.length);
+            const scProbeOn = !!window.__scProbe;
+            let wCap = 2048;
+            while (wCap < faces.length * 2) wCap <<= 1;
+            const wMask = wCap - 1;
+            const wHi = new Uint32Array(wCap);
+            const wLo = new Uint32Array(wCap);
+            const wVal = new Int32Array(wCap).fill(-1);
+            const q0M = 73856093;
+            const q1M = 19349663;
+            const q2M = 83492791;
+            for (let fi = 0; fi < faces.length; fi++) {
+                const f = faces[fi];
+                if (!hasM[fi]) continue;
+                const base = fi * 12;
                 const hb = fi * 4;
-                h0 = cornerH[hb]; h1 = cornerH[hb + 1]; h2 = cornerH[hb + 2]; h3 = cornerH[hb + 3];
-            } else {
-                h0 = hashAt(mBase); h1 = hashAt(mBase + 3); h2 = hashAt(mBase + 6); h3 = hashAt(mBase + 9);
-            }
-            for (let i2 = 0; i2 < 4; i2++) {
-                if (stepQuad && (i2 === 0 || i2 === 2)) continue;
-                const seamCross = (i2 === 0 && f.gA) || (i2 === 2 && f.gB);
-                const ghost = alongOnly && (i2 === 0 || i2 === 2);
-                const oa = mBase + i2 * 3;
-                const ob = mBase + ((i2 + 1) & 3) * 3;
-                const ka = i2 === 0 ? h0 : i2 === 1 ? h1 : i2 === 2 ? h2 : h3;
-                const kb = i2 === 0 ? h1 : i2 === 1 ? h2 : i2 === 2 ? h3 : h0;
-                const loK = ka < kb ? ka : kb;
-                const hiK = ka < kb ? kb : ka;
-                let dup = false;
-                for (let k2 = 0; k2 < ownN; k2++) {
-                    if (ownA[k2] === loK && ownB[k2] === hiK) { dup = true; break; }
+                const h0 = ((Math.round(M[base] * hashQ) * q0M) ^ (Math.round(M[base + 1] * hashQ) * q1M) ^ (Math.round(M[base + 2] * hashQ) * q2M)) >>> 0;
+                const h1 = ((Math.round(M[base + 3] * hashQ) * q0M) ^ (Math.round(M[base + 4] * hashQ) * q1M) ^ (Math.round(M[base + 5] * hashQ) * q2M)) >>> 0;
+                const h2 = ((Math.round(M[base + 6] * hashQ) * q0M) ^ (Math.round(M[base + 7] * hashQ) * q1M) ^ (Math.round(M[base + 8] * hashQ) * q2M)) >>> 0;
+                const h3 = ((Math.round(M[base + 9] * hashQ) * q0M) ^ (Math.round(M[base + 10] * hashQ) * q1M) ^ (Math.round(M[base + 11] * hashQ) * q2M)) >>> 0;
+                cornerH[hb] = h0; cornerH[hb + 1] = h1;
+                cornerH[hb + 2] = h2; cornerH[hb + 3] = h3;
+                hasCornerH[fi] = 1;
+                if (f.sheetA && f.sheetB) continue;
+                const a = (h0 + h1 + h2 + h3) >>> 0;
+                const b = (1 ^ h0 ^ h1 ^ h2 ^ h3) >>> 0;
+                if (scProbeOn) f._fkey = a * 4294967296 + b;
+                let s = (Math.imul(a ^ (b >>> 16), 0x85ebca6b) ^ Math.imul(b ^ (a >>> 16), 0xc2b2ae35)) >>> 0;
+                s &= wMask;
+                for (;;) {
+                    const prev = wVal[s];
+                    if (prev < 0) { wHi[s] = a; wLo[s] = b; wVal[s] = fi; break; }
+                    if (wHi[s] === a && wLo[s] === b) {
+                        if (!interior[prev]) { interior[prev] = 1; nInterior++; if (gpuDiag) faces[prev]._interior = 1; }
+                        if (!interior[fi]) { interior[fi] = 1; nInterior++; if (gpuDiag) f._interior = 1; }
+                        break;
+                    }
+                    s = (s + 1) & wMask;
                 }
-                if (dup) continue;
-                if (ownN < 4) { ownA[ownN] = loK; ownB[ownN] = hiK; ownN++; }
-                const crossEdge = !f.stick && P0.rich && (i2 === 0 || i2 === 2)
-                    && f.surf !== undefined && f.surf < 4;
-                addEdge(oa, ob, ka, kb, fInkN, fStick, fPal, ghost,
-                    fTwo, fNoInk, fCol, fFull, seamCross, fOuter, fSc, crossEdge,
-                    f.res || 0);
             }
+            mark('weld');
+            if (window.__scProbe) {
+                const kinds = new Map();
+                for (const f of faces) {
+                    if (f._fkey === undefined || !f._fkey) continue;
+                    let e = kinds.get(f._fkey);
+                    if (!e) kinds.set(f._fkey, e = { a: 0, b: 0 });
+                    if (f.sc) e.a++; else e.b++;
+                }
+                let welds = 0; let mixed = 0;
+                for (const e of kinds.values()) {
+                    if (e.a + e.b < 2) continue;
+                    welds++;
+                    if (e.a && e.b) mixed++;
+                }
+                const P = window.__scProbe;
+                P.welds = (P.welds || 0) + welds;
+                P.mixedWelds = (P.mixedWelds || 0) + mixed;
+                P.scFaces = (P.scFaces || 0) + faces.filter((f) => f.sc).length;
+                P.stickFaces = (P.stickFaces || 0) + faces.filter((f) => f.stick).length;
+                P.faces = (P.faces || 0) + faces.length;
+            }
+
+            gCap = Math.max(1024, (faces.length * 2.5) | 0);
+            let hCap = 2048;
+            while (hCap < gCap * 2) hCap <<= 1;
+            let hMask = hCap - 1;
+            let gMapK = new Uint32Array(hCap);
+            let gMapV = new Int32Array(hCap).fill(-1);
+            const hRehash = () => {
+                const oldK = gMapK; const oldV = gMapV; const oldCap = hCap;
+                hCap <<= 1;
+                hMask = hCap - 1;
+                gMapK = new Uint32Array(hCap);
+                gMapV = new Int32Array(hCap).fill(-1);
+                for (let i = 0; i < oldCap; i++) {
+                    const v = oldV[i];
+                    if (v < 0) continue;
+                    const lo = oldK[i];
+                    let s = (Math.imul(lo ^ (lo >>> 16), 0x85ebca6b) >>> 0) & hMask;
+                    while (gMapV[s] >= 0) s = (s + 1) & hMask;
+                    gMapK[s] = lo; gMapV[s] = v;
+                }
+            };
+            gHead = new Int32Array(gCap);
+            gTail = new Int32Array(gCap);
+            const gGrow = () => {
+                if (typeof window !== 'undefined') window.__gGrow = (window.__gGrow || 0) + 1;
+                gCap *= 2;
+                const h2 = new Int32Array(gCap); h2.set(gHead); gHead = h2;
+                const t2 = new Int32Array(gCap); t2.set(gTail); gTail = t2;
+            };
+            let eCap = gCap;
+            eF = new Float32Array(eCap * E_F);
+            eIn = new Int32Array(eCap * E_I);
+            eHi = new Uint32Array(eCap);
+            eNext = new Int32Array(eCap);
+            const eGrow = () => {
+                if (typeof window !== 'undefined') window.__eGrow = (window.__eGrow || 0) + 1;
+                eCap *= 2;
+                const f2 = new Float32Array(eCap * E_F); f2.set(eF); eF = f2;
+                const i2 = new Int32Array(eCap * E_I); i2.set(eIn); eIn = i2;
+                const h2 = new Uint32Array(eCap); h2.set(eHi); eHi = h2;
+                const n2 = new Int32Array(eCap); n2.set(eNext); eNext = n2;
+            };
+
+            const ownA = new Uint32Array(4);
+            const ownB = new Uint32Array(4);
+            const richEnabled = !!P0.rich;
+            for (let fi = 0; fi < faces.length; fi++) {
+                const f = faces[fi];
+                if (!hasM[fi] || interior[fi]) continue;
+                const stepQuad = !!(f.gA && f.gB);
+                const mBase = fi * 12;
+                if ((f.surf === undefined || f.surf >= 2) && nLenOf[fi] < 1e-6) continue;
+                let ownN = 0;
+                const isRibEdgeSurf = !f.stick && f.surf !== undefined && f.surf < 4;
+                const alongOnly = isRibEdgeSurf && !f.fullOutline;
+                const canCrossEdge = isRibEdgeSurf && richEnabled;
+                const fStick = !!f.stick;
+                const fPal = f.palInk === undefined ? f.pal : f.palInk;
+                const fTwo = !!f.two; const fNoInk = !!f.noInk; const fCol = f.c || null;
+                const fFull = !!f.fullOutline; const fOuter = !!f.outerOnly;
+                const fSc = !!f.sc;
+                const fRes = f.res || 0;
+                const ghostFaceBits = (fStick ? EB_STICK : 0) | (fNoInk ? EB_NOINK : 0);
+                const realFaceBits = ghostFaceBits | (fTwo ? EB_TWO : 0) | (fFull ? EB_FULL : 0) | (fOuter ? EB_OUTER : 0);
+                const fHasInkN = hasInkN[fi];
+                const fIb = fi * 3;
+                const inx = fHasInkN ? inkN[fIb] : 0;
+                const iny = fHasInkN ? inkN[fIb + 1] : 0;
+                const inz = fHasInkN ? inkN[fIb + 2] : 0;
+
+                const hb = fi * 4;
+                const h0 = hasCornerH[fi] ? cornerH[hb] : (((Math.round(M[mBase] * hashQ) * q0M) ^ (Math.round(M[mBase + 1] * hashQ) * q1M) ^ (Math.round(M[mBase + 2] * hashQ) * q2M)) >>> 0);
+                const h1 = hasCornerH[fi] ? cornerH[hb + 1] : (((Math.round(M[mBase + 3] * hashQ) * q0M) ^ (Math.round(M[mBase + 4] * hashQ) * q1M) ^ (Math.round(M[mBase + 5] * hashQ) * q2M)) >>> 0);
+                const h2 = hasCornerH[fi] ? cornerH[hb + 2] : (((Math.round(M[mBase + 6] * hashQ) * q0M) ^ (Math.round(M[mBase + 7] * hashQ) * q1M) ^ (Math.round(M[mBase + 8] * hashQ) * q2M)) >>> 0);
+                const h3 = hasCornerH[fi] ? cornerH[hb + 3] : (((Math.round(M[mBase + 9] * hashQ) * q0M) ^ (Math.round(M[mBase + 10] * hashQ) * q1M) ^ (Math.round(M[mBase + 11] * hashQ) * q2M)) >>> 0);
+
+                for (let i2 = 0; i2 < 4; i2++) {
+                    if (stepQuad && (i2 === 0 || i2 === 2)) continue;
+                    const ka = i2 === 0 ? h0 : i2 === 1 ? h1 : i2 === 2 ? h2 : h3;
+                    const kb = i2 === 0 ? h1 : i2 === 1 ? h2 : i2 === 2 ? h3 : h0;
+                    const loK = ka < kb ? ka : kb;
+                    const hiK = ka < kb ? kb : ka;
+                    let dup = false;
+                    for (let k2 = 0; k2 < ownN; k2++) {
+                        if (ownA[k2] === loK && ownB[k2] === hiK) { dup = true; break; }
+                    }
+                    if (dup) continue;
+                    if (ownN < 4) { ownA[ownN] = loK; ownB[ownN] = hiK; ownN++; }
+                    if (ka === kb) continue;
+                    const oa = mBase + i2 * 3;
+                    const ob = mBase + ((i2 + 1) & 3) * 3;
+                    const seamCross = (i2 === 0 && f.gA) || (i2 === 2 && f.gB);
+                    const ghost = alongOnly && (i2 === 0 || i2 === 2);
+                    const crossEdge = canCrossEdge && (i2 === 0 || i2 === 2);
+                    const addBits = (ghost ? ghostFaceBits : realFaceBits)
+                        | (seamCross ? EB_SEAM : 0)
+                        | (crossEdge ? EB_CROSS : EB_ALONG);
+
+                    let s = (Math.imul(loK ^ (loK >>> 16), 0x85ebca6b) >>> 0) & hMask;
+                    let g;
+                    for (;;) {
+                        const gv = gMapV[s];
+                        if (gv < 0) {
+                            g = gN++;
+                            if (gN > gCap) gGrow();
+                            gHead[g] = -1; gTail[g] = -1;
+                            gMapK[s] = loK; gMapV[s] = g;
+                            if ((gN << 1) >= hCap) hRehash();
+                            break;
+                        }
+                        if (gMapK[s] === loK) { g = gv; break; }
+                        s = (s + 1) & hMask;
+                    }
+                    let e;
+                    for (let x = gHead[g]; x >= 0; x = eNext[x]) {
+                        if (eHi[x] === hiK) { e = x; break; }
+                    }
+                    if (e === undefined) {
+                        e = eN++;
+                        if (eN > eCap) eGrow();
+                        const f0 = e * E_F;
+                        eF[f0] = M[oa]; eF[f0 + 1] = M[oa + 1]; eF[f0 + 2] = M[oa + 2];
+                        eF[f0 + 3] = M[ob]; eF[f0 + 4] = M[ob + 1]; eF[f0 + 5] = M[ob + 2];
+                        const i0 = e * E_I;
+                        eIn[i0] = 0; eIn[i0 + 1] = 0; eIn[i0 + 2] = 0;
+                        eIn[i0 + 3] = -1; eIn[i0 + 4] = 0;
+                        eIn[i0 + E_RES] = fRes;
+                        if (stationDraw) {
+                            eIn[i0 + 5] = oa; eIn[i0 + 6] = ob;
+                            eIn[i0 + 7] = -1; eIn[i0 + 8] = -1;
+                        }
+                        eHi[e] = hiK; eNext[e] = -1;
+                        if (gTail[g] < 0) gHead[g] = e; else eNext[gTail[g]] = e;
+                        gTail[g] = e;
+                    }
+                    const eb = e * E_I;
+                    const ef = e * E_F;
+                    let bits = eIn[eb + 4] | addBits;
+                    if (!ghost) eIn[eb]++;
+                    if (eSc) { if (fSc) eSc[e] = 1; else eOther[e] = 1; }
+                    if (eIn[eb + 3] < 0 && fPal !== undefined && fPal >= 0) eIn[eb + 3] = fPal;
+                    if (!(bits & EB_COL) && fCol && !ghost) {
+                        bits |= EB_COL;
+                        eF[ef + 12] = fCol.r; eF[ef + 13] = fCol.g; eF[ef + 14] = fCol.b;
+                    }
+                    eIn[eb + 1]++;
+                    const nc = eIn[eb + 2];
+                    if (nc === 0) {
+                        if (fHasInkN) {
+                            eF[ef + 6] = inx; eF[ef + 7] = iny; eF[ef + 8] = inz;
+                            bits |= EB_N0;
+                        }
+                        if (stationDraw) eIn[eb + 7] = (oa / 12) | 0;
+                        eIn[eb + 2] = 1;
+                    } else if (nc === 1) {
+                        if (fHasInkN) {
+                            eF[ef + 9] = inx; eF[ef + 10] = iny; eF[ef + 11] = inz;
+                            bits |= EB_N1;
+                        }
+                        if (stationDraw) eIn[eb + 8] = (oa / 12) | 0;
+                        eIn[eb + 2] = 2;
+                    }
+                    eIn[eb + 4] = bits;
+                }
+            }
+        } else {
+            mark('weld');
         }
 
         mark('table');
@@ -5667,17 +5361,7 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
     //
     // REUSE THE CORNERS ALREADY UNPROJECTED, rather than unprojecting every one
     // a second time just to find the model radius.
-    let rad = 0;
-    for (let fi = 0; fi < faces.length; fi++) {
-        if (!hasM[fi]) continue;
-        const b = fi * 12;
-        for (let k = 0; k < 4; k++) {
-            const o = b + k * 3;
-            const d = M[o] * M[o] + M[o + 1] * M[o + 1] + M[o + 2] * M[o + 2];
-            if (d > rad) rad = d;          // compare squared, root once
-        }
-    }
-    rad = Math.sqrt(rad);
+    let rad = Math.sqrt(rad2);
     // ...AND A PLUGIN'S STROKES, which have no faces to be counted among. This
     // radius is what the depth range (resident.zMin/zMax, uZRange) is built
     // from, and it reaches the ribbon's own shading too - see installParts and
@@ -5690,21 +5374,6 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset) {
     // Nothing read it. Set window.__gpuDiag before a rebuild to get it back.
     if (window.__gpuDiag) window.__faces = faces;
     mark('buffers');
-    // MODEL-SPACE FACE CENTROIDS, for the shading range above. Kept as a flat
-    // Float32Array rather than an array of triples: the per-frame loop over it
-    // is the only thing in the draw path that is O(faces).
-    const cen = new Float32Array(faces.length * 3);
-    let ci2 = 0;
-    for (let fi = 0; fi < faces.length; fi++) {
-        if (!hasM[fi]) { ci2 += 3; continue; }
-        const b = fi * 12;
-        let ax = 0; let ay = 0; let az = 0;
-        for (let k = 0; k < 4; k++) {
-            const o = b + k * 3;
-            ax += M[o]; ay += M[o + 1]; az += M[o + 2];
-        }
-        cen[ci2++] = ax * 0.25; cen[ci2++] = ay * 0.25; cen[ci2++] = az * 0.25;
-    }
     // the last stage needs an end as much as the others need a start
     mark('end');
     return { count: faces.length, rad, scale, centroids: cen,
@@ -5797,6 +5466,8 @@ function ribbonHashOf(faces, scale, prm) {
     const dMz = currentCapCentre[2] - currentModelCenter[2];
     const fl = focalLength();
     const persp = isPersp();
+    const invScale = 1 / scale;
+    const invScaleFl = 1 / (scale * fl);
     const w2 = capW / 2;
     const h2 = capH / 2;
     // ...the inner loop, written out: no closure call, one multiply a number.
@@ -5807,19 +5478,17 @@ function ribbonHashOf(faces, scale, prm) {
         const p2 = q[2] || p0;
 
         const z0 = p0[2];
-        const pe0 = persp ? fl / Math.max(0.1, fl - z0) : 1;
-        const k0 = scale * pe0;
-        const x0 = (p0[0] - w2) / k0;
-        const y0 = (h2 - p0[1]) / k0;
+        const invK0 = persp ? Math.max(0.1, fl - z0) * invScaleFl : invScale;
+        const x0 = (p0[0] - w2) * invK0;
+        const y0 = (h2 - p0[1]) * invK0;
         const m0x = i00 * x0 + i01 * y0 + i02 * z0 + dMx;
         const m0y = i10 * x0 + i11 * y0 + i12 * z0 + dMy;
         const m0z = i20 * x0 + i21 * y0 + i22 * z0 + dMz;
 
         const z2 = p2[2];
-        const pe2 = persp ? fl / Math.max(0.1, fl - z2) : 1;
-        const k2 = scale * pe2;
-        const x2 = (p2[0] - w2) / k2;
-        const y2 = (h2 - p2[1]) / k2;
+        const invK2 = persp ? Math.max(0.1, fl - z2) * invScaleFl : invScale;
+        const x2 = (p2[0] - w2) * invK2;
+        const y2 = (h2 - p2[1]) * invK2;
         const m2x = i00 * x2 + i01 * y2 + i02 * z2 + dMx;
         const m2y = i10 * x2 + i11 * y2 + i12 * z2 + dMy;
 
