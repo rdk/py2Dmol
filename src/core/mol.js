@@ -27,7 +27,17 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
 
     function isVisibleForTick(v) {
         const cv = v && v.canvas;
-        return !cv || (cv.isConnected && (!cv.getClientRects || cv.getClientRects().length > 0));
+        if (!cv) return true;
+        if (!cv.isConnected || (cv.getClientRects && cv.getClientRects().length === 0)) return false;
+        if (typeof window !== 'undefined' && typeof cv.getBoundingClientRect === 'function') {
+            const r = cv.getBoundingClientRect();
+            const vw = window.innerWidth || 0;
+            const vh = window.innerHeight || 0;
+            if (vw > 0 && vh > 0 && (r.width <= 0 || r.height <= 0 || r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     function needsTick(v) {
@@ -64,6 +74,17 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
         for (const v of viewers) {
             if (needsTick(v)) { schedule(); break; }
         }
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        const wakeVisible = () => {
+            if (rafId || viewers.size === 0) return;
+            for (const v of viewers) {
+                if (needsTick(v)) { schedule(); break; }
+            }
+        };
+        window.addEventListener('scroll', wakeVisible, { passive: true });
+        window.addEventListener('resize', wakeVisible, { passive: true });
     }
 
     return {

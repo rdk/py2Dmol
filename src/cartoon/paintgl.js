@@ -2691,7 +2691,7 @@ let lastEdges = null;            // ...and its outline, when there is one
 // commonest page there is - one structure in a notebook cell - a full rebuild
 // on every toggle.
 let keepArrays = false;
-let meshCacheMaxEntries = 16;
+let meshCacheMaxEntries = 64;
 let meshCacheMaxBytes = 256 * 1024 * 1024;
 let lastFillBytes = 0;
 let lastEdgeBytes = 0;
@@ -2876,6 +2876,8 @@ let composeKeepFrame = false;   // do not clear: something is already drawn
 let composeZ = null;            // the shared depth range, in view space
 let tubeLive = null;            // the value currently in bufTube
 let spareTube = null;           // ...and the one an eye can come back to
+const tubeCache = new Map();    // multi-owner LRU cache of tube geometries + GL buffers
+let tubeCacheMaxEntries = 64;
 let tubeTouch = null;           // per-position count of drawn segments, reused
 let tubeClaim = null;           // ...and which segment owns each joint's cap
 let tubeData = null;            // the instance staging array, reused
@@ -8502,10 +8504,22 @@ function shadowUniforms(g) {
     g.__py2dmolShadow = true;
     // a location is a fresh object per lookup and does not say whose it is
     const owner = new WeakMap();
+    const locCache = new WeakMap();
     const getLoc = g.getUniformLocation.bind(g);
+    const origLink = g.linkProgram.bind(g);
+    g.linkProgram = (p) => {
+        locCache.delete(p);
+        return origLink(p);
+    };
     g.getUniformLocation = (p, name) => {
-        const loc = getLoc(p, name);
-        if (loc) owner.set(loc, [p, String(name).replace(/\[0\]$/, '')]);
+        let pm = locCache.get(p);
+        if (!pm) locCache.set(p, pm = new Map());
+        let loc = pm.get(name);
+        if (loc === undefined) {
+            loc = getLoc(p, name);
+            pm.set(name, loc);
+            if (loc) owner.set(loc, [p, String(name).replace(/\[0\]$/, '')]);
+        }
         return loc;
     };
     for (const k of UNIFORM_SETTERS) {
@@ -11344,15 +11358,39 @@ function captureTube(sig) {
     return Object.assign({}, tubeLive, { sig });
 }
 
+function evictTubeCache(protectedSig) {
+    let totalBytes = 0;
+    for (const e of tubeCache.values()) {
+        if (e) totalBytes += e.bytes || 0;
+    }
+    const maxN = Math.max(meshCacheMaxEntries, tubeCacheMaxEntries);
+    if (tubeCache.size <= maxN && totalBytes <= meshCacheMaxBytes) return;
+    for (const [k, e] of tubeCache.entries()) {
+        if (tubeCache.size <= maxN && totalBytes <= meshCacheMaxBytes) break;
+        if (k === protectedSig || k === tubeSig) continue;
+        totalBytes -= (e && e.bytes) || 0;
+        tubeCache.delete(k);
+        if (spareTube === e) spareTube = null;
+        if (gl && e && e.glBuf && e.glBuf !== bufTube) gl.deleteBuffer(e.glBuf);
+    }
+}
+
 function activateTube(m) {
-    if (!m || !gl || !bufTube) return false;
+    if (!m || !gl) return false;
     tubeLive = m;
     tubeCount = m.count;
     tubeCentre = m.centre;
     tubeRange = m.range;
     tubeDensity = m.density;
-    gl.bindBuffer(gl.ARRAY_BUFFER, bufTube);
-    gl.bufferData(gl.ARRAY_BUFFER, m.data, gl.DYNAMIC_DRAW);
+    if (m.glBuf) {
+        bufTube = m.glBuf;
+    } else {
+        const b = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, b);
+        gl.bufferData(gl.ARRAY_BUFFER, m.data, gl.STATIC_DRAW);
+        m.glBuf = b;
+        bufTube = b;
+    }
     return m.count > 0;
 }
 
@@ -11362,6 +11400,17 @@ function activateTube(m) {
 function keepTube(sig) {
     const m = captureTube(sig);
     spareTube = (m && sig && m.bytes <= meshCacheMaxBytes) ? m : null;
+    if (spareTube && sig) {
+        if (tubeCache.has(sig)) {
+            const old = tubeCache.get(sig);
+            if (old !== spareTube && gl && old && old.glBuf && old.glBuf !== spareTube.glBuf && old.glBuf !== bufTube) {
+                gl.deleteBuffer(old.glBuf);
+            }
+            tubeCache.delete(sig);
+        }
+        tubeCache.set(sig, spareTube);
+        evictTubeCache(sig);
+    }
     if (typeof window !== 'undefined') {
         window.__spareTube = spareTube
             ? { sig: spareTube.sig, bytes: spareTube.bytes } : null;
@@ -11369,9 +11418,14 @@ function keepTube(sig) {
 }
 
 function restoreTube(sig) {
-    if (!spareTube || spareTube.sig !== sig) return false;
-    const m = spareTube;
-    keepTube(tubeSig);
+    let m = (spareTube && spareTube.sig === sig) ? spareTube : null;
+    if (!m && sig && tubeCache.has(sig)) {
+        m = tubeCache.get(sig);
+        tubeCache.delete(sig);
+        tubeCache.set(sig, m);
+    }
+    if (!m) return false;
+    if (tubeSig && tubeSig !== sig) keepTube(tubeSig);
     return activateTube(m);
 }
 
@@ -12057,11 +12111,7 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
         const key = tubeKeyOf(renderer, S);
         if (key === tubeTriKey) return false;
         if (key !== tubeSig || !tubeCount) {
-            // the way back to a picture already built is an upload; only worth
-            // holding one where an eye can switch something off and on again
-            if (Object.keys(renderer.objectsData || {}).length > 1) {
-                if (!restoreTube(key)) { keepTube(tubeSig); }
-            } else { spareTube = null; }
+            if (!restoreTube(key)) { if (tubeSig) keepTube(tubeSig); }
             if (!tubeLive || tubeLive.sig !== key) {
                 // THE PLUGINS, as capsules - unless this tube is one half of a
                 // composed frame, whose cartoon half draws them. A plugin that
@@ -12752,6 +12802,7 @@ function clearResident() { resident = null; }
 function hasGL() { return !!gl; }
 function clearGL() {
     gl = null; spareMesh = null; meshCache.clear();
+    tubeLive = null; spareTube = null; tubeCache.clear(); tubeSig = null; bufTube = null;
     lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false; visStamp = ''; visStateStamp = '';
     ownerHandoffTimes = []; directSuppressUntil = 0; lastRenderOwner = null; directRadius = '';
     occTexW = 0; occTexH = 0; activeVX = 0; activeVY = 0; activeW = 0; activeH = 0; maxBackingCache = 0;
