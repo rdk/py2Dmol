@@ -86,6 +86,7 @@ MODULES = [
     # so it precedes both.
     Mod('bonds',      'src/io/bonds.js',                         ['web']),
     Mod('parse',      'src/io/parse.js',                         ['web']),
+    Mod('workerpool', 'src/io/worker_pool.js',                   ['web']),
     Mod('gif',        'src/io/gif.js',                           ['web']),
     Mod('svg',        'src/core/svg.js',        ['web']),
     Mod('objstate',   'src/core/objstate.js',   ['web']),
@@ -195,7 +196,7 @@ BUNDLES = {
     # And a notebook that mixes the two stops paying twice: one gpu=True viewer
     # and one gpu=False used to carry 429 + 384 KB of two different libraries,
     # neither of which could serve the other.
-    'web': ['math', 'sidechains', 'bonds', 'parse', 'gif', 'svg', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
+    'web': ['math', 'sidechains', 'bonds', 'parse', 'workerpool', 'gif', 'svg', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
             'mol-sidechains', 'capture', 'savepanel', 'mol-align', 'multi', 'panel', 'selpanel', 'orient', 'slots', 'ui', 'plugins', 'mol',
             'geom', 'paint2d', 'paintgl', 'heatmap', 'plddt', 'scatter', 'seq', 'msa',
             'app', 'app-objects', 'app-fetch', 'app-scatter',
@@ -247,7 +248,7 @@ BUNDLES = {
     # a capability in the bundle no interface reaches.
     # 15 KB minified, 6 KB gzipped over the wire, and it registers a global and
     # does nothing at all until a host page provides #heatmapContainer.
-    'embed': ['math', 'sidechains', 'bonds', 'parse', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
+    'embed': ['math', 'sidechains', 'bonds', 'parse', 'workerpool', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
               'mol-sidechains', 'capture', 'savepanel', 'multi', 'panel', 'selpanel',
               'orient', 'slots', 'ui', 'embed', 'plugins', 'mol', 'geom', 'paintgl', 'heatmap', 'plddt'],
     # ...and the same embed drawn on the CPU. THE SECOND ARTEFACT THAT EARNS ITS
@@ -260,7 +261,7 @@ BUNDLES = {
     #
     # NOT A FALLBACK. Neither bundle has anything behind it; parts/embed.js asks
     # which painter is present and refuses a request for the other one.
-    'embed.cpu': ['math', 'sidechains', 'bonds', 'parse', 'objstate', 'svg', 'viewport', 'shadow',
+    'embed.cpu': ['math', 'sidechains', 'bonds', 'parse', 'workerpool', 'objstate', 'svg', 'viewport', 'shadow',
                   'clip', 'focus', 'mol-sidechains', 'capture', 'savepanel', 'multi',
                   'panel', 'selpanel', 'orient', 'slots', 'ui', 'embed', 'plugins', 'mol', 'geom', 'paint2d',
                   'heatmap', 'plddt'],
@@ -304,7 +305,7 @@ BUNDLES = {
     # method mol-align adds throws until that second script is loaded. This is
     # the one bundle whose page needs two <script> tags, and it is the same two
     # index.html has.
-    'full': ['math', 'sidechains', 'bonds', 'parse', 'gif', 'svg', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
+    'full': ['math', 'sidechains', 'bonds', 'parse', 'workerpool', 'gif', 'svg', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
              'mol-sidechains', 'capture', 'savepanel', 'mol-align', 'multi', 'panel', 'selpanel', 'orient', 'slots', 'ui', 'embed', 'plugins', 'mol',
              'geom', 'paint2d', 'paintgl', 'heatmap', 'plddt', 'scatter', 'seq', 'msa',
              'app', 'app-objects', 'app-fetch', 'app-scatter',

@@ -93,7 +93,7 @@ const src = files.map((f) => f.text).join('\n');
 // has to learn about a split, and it is the third time (math.js, then
 // sidechains.js, now bonds.js).
 const UTILS = ['src/io/math.js', 'src/io/sidechains.js', 'src/io/bonds.js',
-               'src/io/parse.js', 'src/io/gif.js'];
+               'src/io/parse.js', 'src/io/worker_pool.js', 'src/io/gif.js'];
 // ...and the cartoon renderer, likewise split: cartoon/geom.js builds the
 // primitive list and cartoon/paint2d.js paints it. A scan for a drawing call
 // has to read both, and loading the pair in THIS order is what a page does -

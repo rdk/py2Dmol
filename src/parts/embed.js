@@ -77,18 +77,67 @@ function show(target, text, options) {
         throw new Error('py2Dmol.show: needs the text of a PDB or mmCIF file');
     }
     const opts = options || {};
+    if (opts.async) return showAsync(el, text, opts);
 
     const id = el.id || ('py2dmol_embed_' + (++seq));
     el.id = id;
-    // THE CANVAS IS OURS TO MAKE, and it is looked up by id inside the
-    // container - so a second embed on the same page would find the first
-    // one's canvas if the id were global. It is scoped by querySelector on
-    // the container, which is why the id can repeat.
-    // PARSED BEFORE ANYTHING IS BUILT, because how many frames there are
-    // decides what to build. Once, not twice: the frames go on to load()
-    // rather than the text being read again.
     const frames = framesFromText(text, opts);
+    return _mountFrames(el, id, frames, opts);
+}
 
+async function showAsync(target, text, options) {
+    const el = typeof target === 'string' ? document.getElementById(target) : target;
+    if (!el) throw new Error('py2Dmol.showAsync: no such element: ' + target);
+    if (typeof text !== 'string' || !text.trim()) {
+        throw new Error('py2Dmol.showAsync: needs the text of a PDB or mmCIF file');
+    }
+    const opts = options || {};
+    const id = el.id || ('py2dmol_embed_' + (++seq));
+    el.id = id;
+    const frames = await framesFromTextAsync(text, opts);
+    return _mountFrames(el, id, frames, opts);
+}
+
+async function mountGridAsync(items, options) {
+    const list = Array.isArray(items) ? items : [];
+    const globalOpts = options || {};
+    const sliceBudgetMs = Math.max(2, globalOpts.sliceBudgetMs || 8);
+    if (typeof window !== 'undefined' && window.py2dmolWorkers && globalOpts.prewarm !== false) {
+        window.py2dmolWorkers.prewarm(Math.min(list.length || 4, 8));
+    }
+    const parsedTasks = list.map((item) => {
+        const merged = Object.assign({}, globalOpts, item.options || {});
+        return framesFromTextAsync(item.text, merged).then((frames) => ({ item, frames, merged }));
+    });
+    const resolved = new Array(list.length);
+    const pending = parsedTasks.map((p, idx) => p.then((val) => { resolved[idx] = val; }));
+    await Promise.all(pending);
+
+    const renderers = new Array(list.length);
+    let idx = 0;
+    const nextFrameYield = () => new Promise((r) => {
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => r());
+        else setTimeout(r, 0);
+    });
+    while (idx < resolved.length) {
+        const tStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        do {
+            const entry = resolved[idx];
+            const tgt = typeof entry.item.target === 'string'
+                ? document.getElementById(entry.item.target) : entry.item.target;
+            if (!tgt) throw new Error('py2Dmol.mountGridAsync: missing target at index ' + idx);
+            const id = tgt.id || ('py2dmol_embed_' + (++seq));
+            tgt.id = id;
+            renderers[idx] = _mountFrames(tgt, id, entry.frames, entry.merged);
+            idx++;
+        } while (idx < resolved.length
+            && (((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - tStart) < sliceBudgetMs);
+        if (idx < resolved.length) await nextFrameYield();
+    }
+    return renderers;
+}
+
+function _mountFrames(el, id, frames, opts) {
     // ...with chrome, that means the notebook's own markup and wiring; without
     // it, a bare canvas and nothing else.
     //
@@ -928,6 +977,27 @@ function frameFromText(text) {
     return framesFromText(text)[0];
 }
 
+/** Async Web Worker Pool parse + convert returning Transferable-backed frames, with CSP/main fallback. */
+async function framesFromTextAsync(text, opts) {
+    if (typeof window !== 'undefined' && window.py2dmolWorkers) {
+        return window.py2dmolWorkers.parseTextAsync(text, opts, framesFromText);
+    }
+    if (typeof py2dmolWorkers !== 'undefined' && py2dmolWorkers) {
+        return py2dmolWorkers.parseTextAsync(text, opts, framesFromText);
+    }
+    return framesFromText(text, opts);
+}
+
+function prewarmWorkers(count) {
+    const wp = (typeof window !== 'undefined' && window.py2dmolWorkers) || (typeof py2dmolWorkers !== 'undefined' ? py2dmolWorkers : null);
+    return wp ? wp.prewarm(count) : 0;
+}
+
+function workerStats() {
+    const wp = (typeof window !== 'undefined' && window.py2dmolWorkers) || (typeof py2dmolWorkers !== 'undefined' ? py2dmolWorkers : null);
+    return wp ? wp.getStats() : null;
+}
+
 /**
  * A structure by id, as text. `1UBQ` from the PDB, anything else from
  * AlphaFold.
@@ -1082,8 +1152,12 @@ function configure(opts) {
     return null;
 }
 
-window.py2Dmol = { show, configure, fetch: fetchStructure, frameFromText, framesFromText, superpose, paeFromJSON,
-    version: 1 };
+window.py2Dmol = {
+    show, showAsync, mountGridAsync, configure, fetch: fetchStructure,
+    frameFromText, framesFromText, framesFromTextAsync,
+    prewarmWorkers, workerStats, superpose, paeFromJSON,
+    version: 1,
+};
 
 // A GETTER, BECAUSE THIS FILE LOADS BEFORE core/mol.js. HYDROPHOBICITY_BANDS
 // is a module-scope `const` there, so at the moment this line runs it is in

@@ -8566,6 +8566,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             if (this._invalidateSegmentCache) this._invalidateSegmentCache();
             return {
                 ...data,
+                coordsFlat: null,
                 coords, position_types: types, chains,
                 position_names: names, residue_numbers: numbers, bonds: bondsOut,
                 position_elements: atomEls.length ? atomEls : data.position_elements,
@@ -8574,17 +8575,28 @@ function initializePy2DmolViewer(containerElement, viewerId) {
         }
 
         _loadDataIntoRenderer(data, skipRender = false) {
-            if (data && data.coords && data.coords.length > 0) {
+            if (data && ((data.coordsFlat && data.coordsFlat.length > 0) || (data.coords && data.coords.length > 0))) {
                 // The side table itself is kept as-is; _materialiseSidechains
                 // turns the switched-on part of it into real positions.
                 this.sidechains = data.sidechains || null;
                 data = this._materialiseSidechains(data);
-                const srcCoords = data.coords;
-                const cLen = srcCoords.length;
-                const coords = new Array(cLen);
-                for (let ci = 0; ci < cLen; ci++) {
-                    const c = srcCoords[ci];
-                    coords[ci] = new Vec3(c[0], c[1], c[2]);
+                let coords;
+                if (data.coordsFlat && data.coordsFlat.length > 0) {
+                    const cf = data.coordsFlat;
+                    const cLen = (cf.length / 3) | 0;
+                    coords = new Array(cLen);
+                    for (let ci = 0; ci < cLen; ci++) {
+                        const o3 = ci * 3;
+                        coords[ci] = new Vec3(cf[o3], cf[o3 + 1], cf[o3 + 2]);
+                    }
+                } else {
+                    const srcCoords = data.coords;
+                    const cLen = srcCoords.length;
+                    coords = new Array(cLen);
+                    for (let ci = 0; ci < cLen; ci++) {
+                        const c = srcCoords[ci];
+                        coords[ci] = new Vec3(c[0], c[1], c[2]);
+                    }
                 }
                 // Pass other data fields directly, allowing them to be undefined
                 this.setCoords(
