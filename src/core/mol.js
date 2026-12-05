@@ -2147,6 +2147,12 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             if (this._unseenRO) { this._unseenRO.disconnect(); this._unseenRO = null; }
             this.setDirectGroup(null);
             py2dmolScheduler.unregister(this);
+            const gpu = (typeof window !== 'undefined') ? window.py2dmolCartoonGPU : null;
+            if (gpu && typeof gpu.releaseOwner === 'function') gpu.releaseOwner(this);
+            if (typeof window !== 'undefined' && window.py2dmol_viewers && this.viewerId) {
+                const reg = window.py2dmol_viewers[this.viewerId];
+                if (reg && reg.renderer === this) delete window.py2dmol_viewers[this.viewerId];
+            }
         }
 
         setClearColor(isTransparent) {

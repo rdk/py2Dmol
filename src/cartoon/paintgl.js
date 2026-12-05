@@ -13153,6 +13153,9 @@ function leaveViewportOverlay(renderer) {
     voSlots.delete(renderer);
     voDrew.delete(renderer);
     voGeomDirty = true;
+    if (voRO && renderer && renderer.canvas) {
+        try { voRO.unobserve(renderer.canvas); } catch (_) {}
+    }
     restoreVoViewerCss(renderer);
     if (viewportOverlayShown) voNeedsClear = true;
 }
