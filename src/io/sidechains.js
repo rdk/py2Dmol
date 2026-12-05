@@ -322,7 +322,13 @@ const _scPool = {
     linkCap: 64,
     link: new Int32Array(64),
     kindAt: new Uint8Array(0),
-    fr: [0, 0, 0, 0, 0, 0, 0, 0, 0],
+    fr: new Float64Array(9),
+    sPos: new Int32Array(0),
+    sFrameOf: new Int32Array(0),
+    sCoef: new Float32Array(0),
+    sOnBackbone: new Uint8Array(0),
+    sBonds: new Int32Array(0),
+    sToBackbone: new Int32Array(0),
 };
 
 function _scEnsureScratch(need) {
@@ -370,16 +376,18 @@ function _scFilterAndSortGroup(atoms, anchorName, keepBB, backboneOf, pool) {
         gOrigName[gn] = rawNm;
         group[gn++] = a;
     }
-    for (let k = 1; k < gn; k++) {
-        if (gname[k] !== anchorName) continue;
-        const ca0 = group[k], cn0 = gname[k], co0 = gOrigName[k];
-        for (let m = k; m > 0; m--) {
-            group[m] = group[m - 1];
-            gname[m] = gname[m - 1];
-            gOrigName[m] = gOrigName[m - 1];
+    if (gn > 1 && gname[0] !== anchorName) {
+        for (let k = 1; k < gn; k++) {
+            if (gname[k] !== anchorName) continue;
+            const ca0 = group[k], cn0 = gname[k], co0 = gOrigName[k];
+            for (let m = k; m > 0; m--) {
+                group[m] = group[m - 1];
+                gname[m] = gname[m - 1];
+                gOrigName[m] = gOrigName[m - 1];
+            }
+            group[0] = ca0; gname[0] = cn0; gOrigName[0] = co0;
+            break;
         }
-        group[0] = ca0; gname[0] = cn0; gOrigName[0] = co0;
-        break;
     }
     return gn;
 }
@@ -483,16 +491,35 @@ function buildSidechainTable(coords, entries) {
 
     const fr = _scPool.fr;
 
-    // Written into typed arrays directly; slice copies at end release excess scratch capacity.
+    // Reuse _scPool scratch typed arrays up to 32k rows; slice copies exact bounds on return.
     let rowCap = Math.max(1024, eLen * 6);
     let bondCap = Math.max(1024, eLen * 10);
     let backCap = Math.max(1024, eLen * 2);
-    let pos = new Int32Array(rowCap);
-    let frameOf = new Int32Array(rowCap);
-    let coef = new Float32Array(rowCap * 3);
-    let onBackbone = new Uint8Array(rowCap);
-    let bonds = new Int32Array(bondCap);
-    let toBackbone = new Int32Array(backCap);
+    let pos, frameOf, coef, onBackbone, bonds, toBackbone;
+    if (_scPool.sPos.length >= rowCap) {
+        pos = _scPool.sPos; frameOf = _scPool.sFrameOf; coef = _scPool.sCoef; onBackbone = _scPool.sOnBackbone;
+        rowCap = pos.length;
+    } else {
+        pos = new Int32Array(rowCap);
+        frameOf = new Int32Array(rowCap);
+        coef = new Float32Array(rowCap * 3);
+        onBackbone = new Uint8Array(rowCap);
+        if (rowCap <= 32768) {
+            _scPool.sPos = pos; _scPool.sFrameOf = frameOf; _scPool.sCoef = coef; _scPool.sOnBackbone = onBackbone;
+        }
+    }
+    if (_scPool.sBonds.length >= bondCap) {
+        bonds = _scPool.sBonds; bondCap = bonds.length;
+    } else {
+        bonds = new Int32Array(bondCap);
+        if (bondCap <= 65536) _scPool.sBonds = bonds;
+    }
+    if (_scPool.sToBackbone.length >= backCap) {
+        toBackbone = _scPool.sToBackbone; backCap = toBackbone.length;
+    } else {
+        toBackbone = new Int32Array(backCap);
+        if (backCap <= 16384) _scPool.sToBackbone = toBackbone;
+    }
     let rowN = 0; let bondN = 0; let backN = 0;
     const names = []; const elements = [];
 
