@@ -10858,29 +10858,15 @@ function initializePy2DmolViewer(containerElement, viewerId) {
          * the same frame, from the same projection, and cannot disagree.
          */
         _paintOverlays(ctx, pxScale = 1, fromRender = false) {
-            // THE CLEAN FRAME, taken here because here is the only moment it
-            // exists: the molecule is finished and nothing has been drawn on
-            // top of it yet. Hover marks and the drag preview then repaint by
-            // blitting it back, which costs the same on a hexapeptide and a
-            // ribosome. Snapshotting lazily at the START of a gesture (what
-            // beginSelectionPreview did on its own) catches the canvas WITH the
-            // last frame's overlays already on it, and bakes them in.
-            if (fromRender) this._snapshotCleanFrame(ctx);
-            // ONE BAND, ONE COLOUR, for the selection and whatever is hovered.
-            // Two marks in two styles asked the reader to learn which yellow
-            // meant what; the same band for both says "this is the thing you
-            // mean" whichever way you pointed at it. Drawn as a UNION rather
-            // than one over the other: the colour is translucent, so anything
-            // stroked twice comes out darker, and hovering a residue that is
-            // already selected would stain it.
-            //
-            // NOT IN AN EXPORT, the hover half. The selection is something the
-            // user asked to have marked and belongs in a saved image; where the
-            // pointer happens to be does not - and an export renders from its
-            // own context, with nobody to move the pointer off first.
             const sel = this._selectionPreview
                 || (this.selectionInk ? this.selectionInk() : this.residueSelection);
             const hov = this._exportPxScale ? null : this.hoverSet();
+            const hasHoverText = !this._exportPxScale && !!(this.hoverInfo && this.hoverInfo.text);
+            if ((!sel || !sel.size) && (!hov || !hov.size) && !hasHoverText) {
+                if (fromRender && !this._voBound) this._snapshotCleanFrame(ctx);
+                return;
+            }
+            if (fromRender) this._snapshotCleanFrame(ctx);
             let band = sel;
             if (hov && hov.size) {
                 band = new Set(hov);
@@ -12607,6 +12593,9 @@ function initializePy2DmolViewer(containerElement, viewerId) {
          * so that everything downstream still has one to fall back on.
          */
         _drawStyle() {
+            if (!this.shownObjects || !this.shownObjects.size) {
+                return this.styleForObject(this.currentObjectName);
+            }
             const groups = this.drawnStyleGroups();
             if (groups.size === 1) return groups.keys().next().value;
             return this.style;
@@ -13135,6 +13124,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
          * have never reported a cost.
          */
         smoothAnimationOk() {
+            if (this._gpuWillDraw()) return !this._frameOverBudget();
             let visible = this.segmentIndices ? this.segmentIndices.length : 0;
             if (this.visiblePositions && this.segmentIndices) {
                 visible = 0;
@@ -13146,21 +13136,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                     }
                 }
             }
-            // THE SEGMENT FLOOR IS A COST MODEL FOR THE 2D PATH, and it stops
-            // being true the moment the GPU is drawing. A thousand segments is
-            // roughly where a canvas repaint stops keeping up; the GPU draws
-            // 3431 of them in ~3 ms, so the count says nothing about whether
-            // this structure can hold a frame rate. Left in, the floor vetoed
-            // inertia and turned the orient fly-to into a jump on anything past
-            // the cutoff - and switching side chains on is enough to cross it,
-            // which is exactly what "acceleration is disabled during
-            // interactions" looked like from the outside.
-            //
-            // The MEASURED test below still applies, to both backends. That one
-            // is honest: it asks what frames actually cost on this machine at
-            // this canvas size, which is the question, and it will veto a GPU
-            // frame too if the GPU turns out to be slow here.
-            if (!this._gpuWillDraw() && visible > this.LARGE_MOLECULE_CUTOFF) return false;
+            if (visible > this.LARGE_MOLECULE_CUTOFF) return false;
             return !this._frameOverBudget();
         }
 
@@ -13946,9 +13922,12 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             }
 
             const c = this._computeViewCentre(object);
-            const groups = this.drawnStyleGroups();
-            const drawStyle = (groups.size === 1)
-                ? groups.keys().next().value : this.style;
+            const multiShown = !!(this.shownObjects && this.shownObjects.size > 1);
+            const groups = multiShown ? this.drawnStyleGroups() : null;
+            const drawStyle = groups
+                ? ((groups.size === 1) ? groups.keys().next().value : this.style)
+                : ((this.shownObjects && this.shownObjects.size === 1)
+                    ? this._drawStyle() : this.styleForObject(this.currentObjectName));
             const deferRot = this._gpuWillTake(ctx, drawStyle);
             if (ctx === this.ctx && deferRot) this._overlay2dDirty = false;
             let bgCleared = !deferRot || !!this.isTransparent;
@@ -14001,7 +13980,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             // or declines, and declining means the picture is drawn in
             // whatever style `this.style` says, as it always was.
             if (deferRot) {
-                if (groups.size > 1
+                if (groups && groups.size > 1
                     && this._mixedGPUFrame(ctx, displayWidth, displayHeight,
                         colors, object, groups)) {
                     this.gpuDrewLastFrame = true;
@@ -14661,36 +14640,32 @@ function initializePy2DmolViewer(containerElement, viewerId) {
 
             // 1. Handle inertia/spin - disabled during recording, large molecules, or active drag
             if (!this.isRecording && !this.isDragging) {
-                // ONE RULE FOR INERTIA, and this is not where it lives. This
-                // counted visible segments against the cutoff itself - the same
-                // arithmetic as smoothAnimationOk() but WITHOUT its measured
-                // cost test, so the two could and did disagree: _inertiaAllowed
-                // was documented as the rule while this copy quietly decided it.
-                // Asking the rule means the GPU exemption applies here too.
-                const enableInertia = this._inertiaAllowed();
+                const INERTIA_THRESHOLD = 0.0001; // Stop when velocity is below this
+                if (Math.abs(this.spinVelocityX) > INERTIA_THRESHOLD
+                    || Math.abs(this.spinVelocityY) > INERTIA_THRESHOLD) {
+                    if (this._inertiaAllowed()) {
+                        if (Math.abs(this.spinVelocityX) > INERTIA_THRESHOLD) {
+                            const rot = rotationMatrixY(this.spinVelocityX * 0.005);
+                            this.viewerState.rotation = multiplyMatrices(rot, this.viewerState.rotation);
+                            this.spinVelocityX *= 0.95; // Damping
+                            needsRender = true;
+                        } else {
+                            this.spinVelocityX = 0;
+                        }
 
-                if (enableInertia) {
-                    const INERTIA_THRESHOLD = 0.0001; // Stop when velocity is below this
-
-                    if (Math.abs(this.spinVelocityX) > INERTIA_THRESHOLD) {
-                        const rot = rotationMatrixY(this.spinVelocityX * 0.005);
-                        this.viewerState.rotation = multiplyMatrices(rot, this.viewerState.rotation);
-                        this.spinVelocityX *= 0.95; // Damping
-                        needsRender = true;
+                        if (Math.abs(this.spinVelocityY) > INERTIA_THRESHOLD) {
+                            const rot = rotationMatrixX(this.spinVelocityY * 0.005);
+                            this.viewerState.rotation = multiplyMatrices(rot, this.viewerState.rotation);
+                            this.spinVelocityY *= 0.95; // Damping
+                            needsRender = true;
+                        } else {
+                            this.spinVelocityY = 0;
+                        }
                     } else {
                         this.spinVelocityX = 0;
-                    }
-
-                    if (Math.abs(this.spinVelocityY) > INERTIA_THRESHOLD) {
-                        const rot = rotationMatrixX(this.spinVelocityY * 0.005);
-                        this.viewerState.rotation = multiplyMatrices(rot, this.viewerState.rotation);
-                        this.spinVelocityY *= 0.95; // Damping
-                        needsRender = true;
-                    } else {
                         this.spinVelocityY = 0;
                     }
                 } else {
-                    // Disable inertia for large objects
                     this.spinVelocityX = 0;
                     this.spinVelocityY = 0;
                 }

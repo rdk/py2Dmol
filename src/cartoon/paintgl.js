@@ -4004,6 +4004,7 @@ function ensureVisTexture(n) {
     if (visTex && !shared && visW === w && visH === h) return;
     visW = w; visH = h;
     visData = makeDefaultVisData(w * h, 255);
+    visData._isDefaultSolid = true;
     visStamp = '';
     visStateStamp = '';
     if (!visTex || shared) visTex = trackGL(gl.createTexture());
@@ -4024,6 +4025,7 @@ function setResidueCover(idx, v) {
     if (!visData || idx < 0 || idx >= texels) return;
     if (visData[idx * 2] === v) return;
     detachCachedVisTex(true);
+    visData._isDefaultSolid = false;
     visData[idx * 2] = v;
     gl.bindTexture(gl.TEXTURE_2D, visTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -4039,6 +4041,7 @@ function setAllResiduesOpacity(alpha) {
 function setAllResiduesCover(v) {
     if (!visData) return;
     detachCachedVisTex(false);
+    visData._isDefaultSolid = false;
     const texels = visData.length >> 1;
     for (let i = 0; i < texels; i++) visData[i * 2] = v;
     gl.bindTexture(gl.TEXTURE_2D, visTex);
@@ -4051,23 +4054,29 @@ let visStateStamp = '';
 let visStateUploads = 0;
 function applyResidueOpacity(renderer) {
     if (!gl || !visData || !visTex) return;
+    const ver = (renderer && renderer._opacityVersion) || 0;
+    const sVer = (renderer && renderer._highlightStateVersion) || 0;
+    const hs = (renderer && renderer._highlightState) || null;
     const map = (renderer && typeof renderer.drawnOpacity === 'function')
         ? renderer.drawnOpacity() : null;
-    const ver = (renderer && renderer._opacityVersion) || 0;
-    const hs = (renderer && renderer._highlightState) || null;
-    const sVer = (renderer && renderer._highlightStateVersion) || 0;
-    // Separate viewers can share a default object name (e.g. 'structure') on the same visTex.
+    const mapSz = map ? map.size : 0;
+    const useState = !!(hs && (hs.dimUnmarked || hs.dimmed || hs.selected || hs.hovered));
+    if (visData._isDefaultSolid && ver === 0 && mapSz === 0 && !useState) {
+        return;
+    }
     const vid = (renderer && renderer.viewerId) || '';
     const obj = (renderer && renderer.currentObjectName) || '';
-    const stamp = ver + '|' + visW + 'x' + visH + '|' + (map ? map.size : 0)
-        + '|' + vid + '|' + obj;
-    const stateStamp = sVer + '|' + visW + 'x' + visH + '|' + vid + '|' + obj;
-    if (stamp === visStamp && stateStamp === visStateStamp) return;
+    const meta = visData._stampMeta;
+    if (meta && meta.ver === ver && meta.sVer === sVer && meta.w === visW
+        && meta.h === visH && meta.mapSz === mapSz && meta.vid === vid && meta.obj === obj) {
+        return;
+    }
     detachCachedVisTex(true);
-    visStamp = stamp;
-    visStateStamp = stateStamp;
+    visData._isDefaultSolid = false;
+    visData._stampMeta = { ver, sVer, w: visW, h: visH, mapSz, vid, obj };
+    visStamp = 'v';
+    visStateStamp = 's';
     const texels = visData.length >> 1;
-    const useState = !!(hs && (hs.dimUnmarked || hs.dimmed || hs.selected || hs.hovered));
     const dimUnmarked = !!(useState && hs.dimUnmarked);
     const dimCover = (useState && typeof hs.dimCover === 'number')
         ? Math.round(Math.max(0, Math.min(1, hs.dimCover)) * 255)
