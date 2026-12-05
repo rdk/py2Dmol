@@ -1119,6 +1119,7 @@ if (detailSlider) {
     detailSlider.value = renderer.cartoonDetail !== undefined
         ? renderer.cartoonDetail : 4;
     detailSlider.addEventListener('input', (e) => {
+        renderer._cartoonDetailExplicit = true;
         renderer.cartoonDetail = parseInt(e.target.value, 10);
         renderer.renderSoon('detailSlider');
     });

@@ -911,12 +911,28 @@ vec3 shadeCol(vec3 rgb, float near, float extra, float lum) {
 }
 
 void main() {
-  float aK = aFlags0.x, aTop = aFlags0.y, aIMul = aFlags0.z, aStick = aFlags0.w;
-  float aSide = aFlags1.x, aCap = aFlags1.y, aRes = aFlags1.w;
-  // aFlags2.z packs four flags: 1 = double-sided, 2 = unlit, 4 = base plate,
-  // 8 = a lone atom's disc.
-  // All per-face booleans, bit-packed into the one spare slot.
-  float aPal = aFlags2.x, aColMode = aFlags2.y;
+  float aTop = aFlags0.y, aStick = aFlags0.w;
+  float aCap = aFlags1.y, aRes = aFlags1.w;
+  float show = aStick > 0.5 ? uShowSticks : uShowRibbon;
+  if (show < 0.5) {
+    vCull = 0.0; vZv = 0.0; vFade = 1.0; vDisc = vec2(0.0); vIsDisc = 0.0; vCol = vec3(0.0);
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return;
+  }
+  float aTwo = mod(aFlags2.z, 2.0) > 0.5 ? 1.0 : 0.0;
+  float aDisc = mod(floor(aFlags2.z / 8.0), 2.0) > 0.5 ? 1.0 : 0.0;
+  // Early-reject quads culled uniformly in orthographic view before corner/lighting/palette work.
+  if (uPersp < 0.5 && aDisc < 0.5) {
+    if (((aStick > 0.5 && aTwo < 0.5) || aCap > 0.5)
+        && normalize(uRot * aFlatN).z < -0.02) {
+      vCull = 1.0; vZv = 0.0; vFade = 1.0; vDisc = vec2(0.0); vIsDisc = 0.0; vCol = vec3(0.0);
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return;
+    }
+    if (uFlatCull < 0.5 && min(aFlags1.z, aFlags2.w) > 0.5
+        && ((aTop > 0.5) != ((uRot * aFlatShade).z > 0.0))) {
+      vCull = 1.0; vZv = 0.0; vFade = 1.0; vDisc = vec2(0.0); vIsDisc = 0.0; vCol = vec3(0.0);
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return;
+    }
+  }
   float resCover = 1.0;
   int resState = 0;
   if (uVisW > 0.5 && aRes >= 0.0) {
@@ -924,9 +940,19 @@ void main() {
     int w = int(uVisW);
     vec2 vs = texelFetch(uVis, ivec2(ri % w, ri / w), 0).rg;
     resCover = vs.r;
+    if (resCover <= 0.0) {
+      vCull = 0.0; vZv = 0.0; vFade = 1.0; vDisc = vec2(0.0); vIsDisc = 0.0; vCol = vec3(0.0);
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return;
+    }
     if (uStateOn > 0.5) resState = int(floor(vs.g * 255.0 + 0.5));
   }
-  // 🔴 THE TWO-TONE, DECIDED HERE AND NOT BAKED. aColMode 3 marks a face that
+  float aK = aFlags0.x, aIMul = aFlags0.z;
+  float aSide = aFlags1.x;
+  // aFlags2.z packs four flags: 1 = double-sided, 2 = unlit, 4 = base plate,
+  // 8 = a lone atom's disc.
+  // All per-face booleans, bit-packed into the one spare slot.
+  float aPal = aFlags2.x, aColMode = aFlags2.y;
+  // THE TWO-TONE, DECIDED HERE AND NOT BAKED. aColMode 3 marks a face that
   // CAN take the pale inner tint - a broad face of an uncoloured Richardson
   // helix - and this is where it finds out whether it does. aK is the piece's
   // concavity, and on the station path it is refetched from the piece texture
@@ -954,9 +980,7 @@ void main() {
   // the shadow eases off by exactly as much as the hue came on, so the two
   // cannot double-count a face that is only partly tinted
   float aIMulE = aColMode > 2.5 ? (1.0 - (1.0 - 0.3) * twoNow) : aIMul;
-  float aTwo = mod(aFlags2.z, 2.0) > 0.5 ? 1.0 : 0.0;
   float aPlate = mod(floor(aFlags2.z / 4.0), 2.0) > 0.5 ? 1.0 : 0.0;
-  float aDisc = mod(floor(aFlags2.z / 8.0), 2.0) > 0.5 ? 1.0 : 0.0;
   // BIT 2, not ">= 2". This read the whole field as a magnitude, which was
   // right while it held only bits 1 and 2 (z was 0..3, so z >= 2 meant bit 2).
   // Adding the plate bit made z = 4 for every base plate and the test then
@@ -1048,10 +1072,8 @@ void main() {
     nSrc = uCel > 0.5 ? (fnA + fnB) * 0.5 : ((corner == 0 || corner == 1) ? fnA : fnB);
   }
   vec3 ub = normalize(uRot * nSrc);
-  // The per-station frame, interpolated. The SHADING reads it; the cull does
-  // not - see the piece mean at the aSheet test below.
-  vec3 ubTrue = normalize(uRot * aNormal);
-  vec3 tg = normalize(uRot * aTangent);         // along the strip
+  vec3 tg = (aStick < 0.5 && aCap < 0.5 && aPlate < 0.5 && uExact < 0.5)
+      ? normalize(uRot * aTangent) : vec3(0.0);         // along the strip
   // THE VIEW VECTOR, which under perspective is per point rather than (0,0,1).
   // Everything the renderer calls a facing term is this dotted with a frame
   // vector, so making it a variable is the whole of the perspective port.
@@ -1174,27 +1196,8 @@ void main() {
   // place, neither covered the seam, and paper showed through - a pale band
   // across the ribbon at a residue boundary.
   vec3 fn = normalize(uRot * aFlatN);
-  // SHOW/HIDE IS A UNIFORM, not a rebuild. The mesh holds every face already,
-  // so hiding a class is a clip at the vertex stage - no capture, no upload,
-  // and no fragment work for what is hidden.
-  float show = aStick > 0.5 ? uShowSticks : uShowRibbon;
-  // PER-RESIDUE VISIBILITY, read from a texture rather than baked into the
-  // mesh. Adding or removing one residue's side chain is then a single texel
-  // write - the geometry is already there, it was only being masked.
-  // 🔴 THE TEXEL IS A COVERAGE AND NOT A FLAG. It was read as one - anything
-  // under a half hid the residue - and every value between is a per-residue
-  // OPACITY now, carried to the fragment stage and dropped through the same
-  // ordered dither the clip slab already fades with. Zero still hides, which
-  // is what every caller of it meant, and 1 still draws solid; nothing about
-  // the mesh changes for any value in between, because the geometry was
-  // always there and was only ever being masked.
-  vFade = 1.0;
-  // A NEGATIVE RESIDUE BELONGS TO NO RESIDUE - a plugin's ball or triangle -
-  // and no residue's visibility hides it, as the edge shader already reads -1.
-  if (show >= 0.5 && uVisW > 0.5 && aRes >= 0.0) {
-    if (resCover <= 0.0) show = 0.0; else vFade = resCover;
-  }
-  if (show < 0.5) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+  // Hidden class / faded residues were already clipped before lighting.
+  vFade = resCover;
   // ...and a double-sided face is never culled: there is no back of it to be on.
   vCull = (((aStick > 0.5 && aTwo < 0.5) || aCap > 0.5)
       && dot(fn, vd) < -0.02) ? 1.0 : 0.0;
@@ -1655,6 +1658,15 @@ void main() {
   // ...and so does this: a varying the fragment reads and a path leaves unset
   // is whatever was in the register.
   vFade = 1.0;
+  if (aAlways < -0.5) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  float aStickBit = mod(aEdgeStick, 2.0) > 0.5 ? 1.0 : 0.0;
+  if ((aStickBit > 0.5 ? uShowSticks : uShowRibbon) < 0.5) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);   // hidden class: no outline either
+    return;
+  }
   if (uVisW > 0.5 && aEdgeRes >= 0.0) {
     int w = int(uVisW);
     int ri = clamp(int(aEdgeRes + 0.5), 0, int(uVisN) - 1);
@@ -1662,117 +1674,53 @@ void main() {
     if (cover <= 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
     vFade = cover;
   }
-  float aStickBit = mod(aEdgeStick, 2.0) > 0.5 ? 1.0 : 0.0;
   float aOuter = mod(floor(aEdgeStick / 2.0), 2.0) > 0.5 ? 1.0 : 0.0;
-  if ((aStickBit > 0.5 ? uShowSticks : uShowRibbon) < 0.5) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);   // hidden class: no outline either
-    return;
-  }
-  vec3 v0 = uRot * (aP0 + uShift);
-  vec3 v1 = uRot * (aP1 + uShift);
-  // THE SILHOUETTE, AND NOTHING ELSE - the renderer's own words for the same
-  // rule (cartoon/geom.js, the stick ink block). An edge is drawn iff exactly
-  // one of the two faces meeting along it points at the eye. Orthographic, so
-  // "points at the eye" is just z > 0.
-  //
-  // AN INTERIOR CREASE FAILS THIS BY CONSTRUCTION - both its faces are visible -
-  // and that is the whole point: it is what guarantees no line is ever drawn
-  // across a face. The first cut of this pass had a crease rule that force-drew
-  // any edge whose faces disagreed by more than 40 degrees, which marked 3608
-  // of 4677 edges always-draw and inked every internal seam between connecting
-  // polygons. That is not a heavier outline, it is a different drawing.
-  //
-  // aAlways: 0 = test the pair, 2 = open boundary edge (one adjacent face, so
-  // nothing to disagree with) drawn while that face is turned toward the eye,
-  // 5 = the same edge on a DOUBLE-SIDED face, which the renderer orients at the
-  // eye and so is never turned away from it; 3 = the bright CORE of a contact,
-  // 4 = a contact's ink BORDER, which takes the ordinary ink colour.
-  //
-  // 5 AND NOT 3, WHICH IS WHAT IT WAS. The double-sided case was added so a
-  // flat side chain would keep its outline as the model turns, and it reused
-  // the contact core's value - the comment below even recorded both meanings on
-  // one line and asserted nothing else reached the pass with it set. So every
-  // flat side-chain edge was read as a contact: it took its own colour at full
-  // strength, which is precisely the branch written to keep the INK CONTROL
-  // away from contacts, so side-chain outlines ignored Ink while the backbone
-  // obeyed it. They also skipped the depth fade and lost their corner
-  // overshoot. Three symptoms, one overloaded number.
-  // The 2D pass strokes a contact twice - g.w + paintInkW in ink, then g.w in
-  // the bright colour over it - and without the first one a contact reads as a
-  // flat bar rather than a drawn one.
   vec3 r0 = uRot * aN0;
   vec3 r1 = uRot * aN1;
-  // Both faces tested at the edge's own midpoint: under perspective the view
-  // vector varies over the model, and testing an edge's two faces at two
-  // different points would let a straight edge disagree with itself.
-  vec3 mid = (v0 + v1) * 0.5;
-  bool f0 = faces(r0, mid);
-  bool f1 = faces(r1, mid);
-  // EITHER FACE, NOT THE FIRST ONE. aAlways = 2 means "this edge is drawn while
-  // its surface is turned toward the eye", and with one adjacent face - an open
-  // boundary - f0 IS that surface and f1 is a copy of it, so the two readings
-  // agree. With TWO faces, which is every crease, testing f0 alone makes the
-  // answer depend on which face happened to reach addEdge first.
-  //
-  // That is not academic: it is why a richardson strand had a line where its
-  // top face meets the side and none where the BOTTOM face meets the same side.
-  // Both rails exist in the buffer and both are creases at 90 degrees; the top
-  // one recorded the +b face first, which faces you, and the bottom one
-  // recorded the -b face first, which does not. Same edge kind, opposite
-  // outcome, decided by insertion order.
-  //
-  // A crease is visible when either of the surfaces meeting along it is.
-  // THE 2D'S RULE, ported. It keeps the corners whose projection is extreme
-  // ACROSS the chain; a corner sits at +/-hw*w +/-ht*b from the centre, so the
-  // extreme one is the corner whose two adjacent faces both lean the SAME way
-  // along that across-chain direction. Both normals are already here, so the
-  // test is their screen-space cross products against the edge sharing a sign -
-  // no extra geometry, and it reproduces "interior crease corners are never
-  // extreme" exactly, which the facing test cannot.
-  vec3 eDir = v1 - v0;
-  float c0 = eDir.x * r0.y - eDir.y * r0.x;
-  float c1 = eDir.x * r1.y - eDir.y * r1.x;
-  // ...AND A HANDOFF COUNTS AS EXTREME. The reference tests each corner at BOTH
-  // stations and keeps it if it is extreme at either -
-  //     v0[c] >= hi0 || v1[c] >= hi1 || v0[c] <= lo0 || v1[c] <= lo1
-  // - which is why its own comment says it "normally keeps 2 corners and keeps
-  // 3 across a handoff", where the outer edge passes from one corner to
-  // another along a twisting piece.
-  //
-  // One test for the whole edge cannot see that: it keeps 2 and never 3, so
-  // every rail that hands off mid-piece was dropped. A rung twists on its way
-  // out of the backbone, so most of them do - measured, the GPU drew 0.81x the
-  // reference's ink on 1BNA, missing 6336 pixels of outline.
-  //
-  // A handoff is exactly where one of the two cross products passes through
-  // zero, so a near-zero term is the per-edge shadow of "extreme at one end".
-  float m0 = abs(c0), m1 = abs(c1);
-  bool handoff = min(m0, m1) <= uHandoff * max(m0, m1);
-  // THE EXTREME TEST NEEDS BOTH NORMALS TO HAVE SCREEN EXTENT.
-  //
-  // c is |eDir| * |r.xy| * sin(angle), so it collapses when a normal projects
-  // to nothing - which is precisely what a face pointing AT THE VIEWER does.
-  // A base plate seen broadside puts its broad face there, so c for that face
-  // is ~0 at all four corners and its SIGN is numerical noise. The product test
-  // then decides the outline by coin toss and draws creases: the inner lines.
-  //
-  // Where the test is meaningless, fall back to the facing rule, which answers
-  // this case correctly - visible broad + visible side is a crease and stays
-  // unlit; visible side + hidden broad is the silhouette and draws.
-  float eL = length(eDir.xy);
-  bool usable = min(m0, m1) > 0.15 * max(1e-6, eL);
-  bool pairDraw = aOuter > 0.5
-      ? (usable ? ((c0 * c1 > 0.0) || handoff) : (f0 != f1))
-      : (f0 != f1);
-  // aAlways < 0 is a row the LETTER has turned off for this frame - a strip's
-  // cross edge whose piece is not a Richardson strand. The row exists so that a
-  // residue becoming a strand does not change the edge set; this is what keeps
-  // it from drawing until it does. Clipped before any fragment.
-  bool draw = (aAlways < -0.5) ? false
-      : ((aAlways > 2.5) ? true : ((aAlways > 1.5) ? (f0 || f1) : pairDraw));
-  if (!draw) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);   // clipped, no fragments at all
-    return;
+  vec3 v0, v1, mid;
+  bool draw = true;
+  if (uPersp < 0.5 && aAlways <= 1.5 && aOuter < 0.5) {
+    if ((r0.z > 0.0) == (r1.z > 0.0)) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+    v0 = uRot * (aP0 + uShift);
+    v1 = uRot * (aP1 + uShift);
+    mid = (v0 + v1) * 0.5;
+  } else if (uPersp < 0.5 && aAlways > 1.5 && aAlways <= 2.5) {
+    if (!(r0.z > 0.0 || r1.z > 0.0)) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+    v0 = uRot * (aP0 + uShift);
+    v1 = uRot * (aP1 + uShift);
+    mid = (v0 + v1) * 0.5;
+  } else {
+    v0 = uRot * (aP0 + uShift);
+    v1 = uRot * (aP1 + uShift);
+    mid = (v0 + v1) * 0.5;
+    if (aAlways <= 1.5) {
+      bool f0 = faces(r0, mid);
+      bool f1 = faces(r1, mid);
+      if (aOuter > 0.5) {
+        vec3 eDir = v1 - v0;
+        float c0 = eDir.x * r0.y - eDir.y * r0.x;
+        float c1 = eDir.x * r1.y - eDir.y * r1.x;
+        float m0 = abs(c0), m1 = abs(c1);
+        bool handoff = min(m0, m1) <= uHandoff * max(m0, m1);
+        float eL = length(eDir.xy);
+        bool usable = min(m0, m1) > 0.15 * max(1e-6, eL);
+        draw = usable ? ((c0 * c1 > 0.0) || handoff) : (f0 != f1);
+      } else {
+        draw = (f0 != f1);
+      }
+    } else if (aAlways <= 2.5) {
+      draw = faces(r0, mid) || faces(r1, mid);
+    }
+    if (!draw) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);   // clipped, no fragments at all
+      return;
+    }
   }
   vec2 s0 = toPx(v0);
   vec2 s1 = toPx(v1);
@@ -1858,7 +1806,8 @@ void main() {
   // between black and the colour, it is the colour scaled by 0.7 * tint. At
   // 0.5 an outline is a dark version of its own element rather than a grey.
   vec3 elem = aEdgeCol;
-  if (uPalW > 0.5 && aEdgePal >= 0.0) {
+  bool core = aAlways > 2.5 && aAlways < 3.5;
+  if (!core && uInkTint > 0.0 && uPalW > 0.5 && aEdgePal >= 0.0) {
     int pi = int(aEdgePal + 0.5);
     int pw = int(uPalW);
     elem = texelFetch(uPal, ivec2(pi % pw, pi / pw), 0).rgb * 255.0;
@@ -1869,7 +1818,6 @@ void main() {
       / max(1e-6, uShadeRange.y - uShadeRange.x);
   // a contact's bright core takes its own colour at full strength; its border,
   // and every ordinary outline, fades toward the paper with depth
-  bool core = aAlways > 2.5 && aAlways < 3.5;
   float f = core ? 1.0 : (uInkFloor + (1.0 - uInkFloor) * tShade);
   // A CONTACT IS NOT AN OUTLINE, so the Ink control does not reach it: it is a
   // bright annotation stroke in its own colour, and tinting it toward black -
@@ -3882,9 +3830,21 @@ function initGL(cv, opts) {
     const wantAA = (opts && typeof opts.antialias === 'boolean')
         ? opts.antialias : !(softwareGL && cv === appCv);
     gl = cv.getContext('webgl2', { antialias: wantAA, preserveDrawingBuffer: true });
-    // No page to report to from a shipping module: the caller gets false and
-    // decides what to say about it.
     if (!gl) return false;
+    if (cv === appCv && !softwareGLChecked) {
+        detectSoftwareGL(gl);
+        if (softwareGL && !swAaDropped && (!opts || typeof opts.antialias !== 'boolean')) {
+            swAaDropped = true;
+            try {
+                const ext = gl.getExtension('WEBGL_lose_context');
+                if (ext) ext.loseContext();
+            } catch (_) {}
+            if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
+            gl = null;
+            appCv = createAppCanvas();
+            return initGL(appCv, { antialias: false });
+        }
+    }
     availCache = true;
     liveGLHandles.clear();
     bufVaoMap.clear();
@@ -3900,6 +3860,7 @@ function initGL(cv, opts) {
     // nothing. Clearing the handles is what makes initGL safe to call twice.
     visTex = null; visW = 0; visH = 0; visData = null; visStamp = ''; visStateStamp = '';
     palTex = null; palW = 0; palH = 0;
+    paperTex = null;
     spareMesh = null; meshCacheClear(); lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false;
     spareTube = null; tubeCacheClear(); tubeLive = null; tubeSig = null; tubeOwner = null;
     edgeCount = 0;
@@ -9165,7 +9126,6 @@ function drawResident(cv, prm, prmAO) {
     const ul = getPDrawULocs(P);
     const activeVbo = useStations ? residentStations.buf : buf3;
     let activeVao = null;
-    let p3Locs = null;
     if (useStations) {
         activeVao = getOrCreateVAO(P, activeVbo, () => {
             const bindVaoAttr = (name, size, off) => {
@@ -9180,15 +9140,16 @@ function drawResident(cv, prm, prmAO) {
             bindVaoAttr('aFlags0', 4, 24); bindVaoAttr('aFlags1', 4, 40); bindVaoAttr('aFlags2', 4, 56);
         });
     } else {
-        p3Locs = getP3AttrLocs(P);
-        gl.bindBuffer(gl.ARRAY_BUFFER, activeVbo);
-        for (let i = 0; i < 15; i++) {
-            const l = p3Locs[i];
-            if (l < 0) continue;
-            gl.enableVertexAttribArray(l);
-            gl.vertexAttribPointer(l, P3_ATTR_SIZES[i], gl.FLOAT, false, stride, P3_ATTR_OFFS[i]);
-            gl.vertexAttribDivisor(l, 1);
-        }
+        activeVao = getOrCreateVAO(P, activeVbo, () => {
+            const locs = getP3AttrLocs(P);
+            for (let i = 0; i < 15; i++) {
+                const l = locs[i];
+                if (l < 0) continue;
+                gl.enableVertexAttribArray(l);
+                gl.vertexAttribPointer(l, P3_ATTR_SIZES[i], gl.FLOAT, false, stride, P3_ATTR_OFFS[i]);
+                gl.vertexAttribDivisor(l, 1);
+            }
+        });
     }
     if (useStations) {
         gl.activeTexture(gl.TEXTURE4);
@@ -9323,11 +9284,6 @@ function drawResident(cv, prm, prmAO) {
         gl.useProgram(P);
     } else if (activeVao) {
         gl.bindVertexArray(null);
-    } else if (p3Locs) {
-        for (let i = 0; i < 15; i++) {
-            const l = p3Locs[i];
-            if (l >= 0) gl.vertexAttribDivisor(l, 0);
-        }
     }
     if (sp.ink || residentHasContacts) drawInk(cv, sp);
     if (prog) gl.useProgram(prog);
@@ -10812,10 +10768,9 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
     if (ctx.canvas.__viewportProvisional && !compose) return false;
     try {
         let hadGl = !!gl;
-        if (!appCv) appCv = createAppCanvas();
+        if (!ensureAppCanvasAndGL()) { availCache = false; return false; }
         let targetInfo = prepareRenderTarget(renderer, ctx, w, h, compose);
         if (!targetInfo) return false;
-        if (!ensureAppCanvasAndGL()) { availCache = false; return false; }
         const swTarget = checkDeferredSoftwareGL(renderer, ctx, w, h, compose);
         if (swTarget === false) return false;
         if (swTarget) { targetInfo = swTarget; hadGl = false; }
@@ -12589,10 +12544,9 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
     if (!(w > 0 && h > 0)) return false;
     try {
         let hadGl = !!gl;
-        if (!appCv) appCv = createAppCanvas();
+        if (!ensureAppCanvasAndGL()) { availCache = false; return false; }
         let targetInfo = prepareRenderTarget(renderer, ctx, w, h, compose);
         if (!targetInfo) return false;
-        if (!ensureAppCanvasAndGL()) { availCache = false; return false; }
         const swTarget = checkDeferredSoftwareGL(renderer, ctx, w, h, compose);
         if (swTarget === false) return false;
         if (swTarget) { targetInfo = swTarget; hadGl = false; }
@@ -13937,7 +13891,7 @@ function clearGL() {
     liveGLHandles.clear();
     bufVaoMap.clear();
     clearGpuFences();
-    gl = null; spareMesh = null; meshCacheClear();
+    gl = null; paperTex = null; spareMesh = null; meshCacheClear();
     prog = null; prog3 = null; progStations = null; progInk = null; progTube = null; progAO = null; progBlur = null; progCopy = null;
     stationLinkError = null; stationProgAttempted = false; occExtChecked = false; occOk = false;
     spareTube = null; tubeCacheClear(); tubeLive = null; tubeSig = null; tubeOwner = null; tubeCount = 0;

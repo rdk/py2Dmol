@@ -1402,6 +1402,8 @@ function normalizeConfig(rawConfig = {}) {
         rendering: {
             style: _styleName.style,
             detail: cfg.rendering?.detail ?? cfg.detail ?? DEFAULT_CONFIG.rendering.detail,
+            _detailExplicit: (cfg.rendering?.detail ?? cfg.detail) !== undefined
+                && (cfg.rendering?.detail ?? cfg.detail) !== null,
             gpuDirect: cfg.rendering?.gpuDirect ?? cfg.gpuDirect ?? DEFAULT_CONFIG.rendering.gpuDirect,
             gpuDirectGroup: cfg.rendering?.gpuDirectGroup ?? cfg.gpuDirectGroup ?? null,
             gpuDirectMode: cfg.rendering?.gpuDirectMode ?? cfg.gpuDirectMode ?? 'auto',
@@ -1737,6 +1739,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             // Cartoon sampling density; 0.5 = tuned default, lower = faceted
             // (and cheaper). Clamped again inside cartoon/geom.js.
             // integer 2-8: subdivisions per helix residue at the floor
+            this._cartoonDetailExplicit = Boolean(config.rendering?._detailExplicit);
             this.cartoonDetail = Math.min(8, Math.max(2, Math.round(
                 _pick(config.rendering?.detail, 'detail', 4) || 4)));
             // depth fade toward the paper (the Fade slider); off by default

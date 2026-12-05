@@ -5817,8 +5817,15 @@ const emitSlabInk = (Lp, Lm, Rp, Rm, oN, oB, oK, col, selFlag, gs0In,
     // slider tops out here too, so the control spans the range that
     // actually differs.
     const dRaw = Number(renderer.cartoonDetail);
-    const dN = Number.isFinite(dRaw) && dRaw > 0
-        ? Math.min(DETAIL_MAX_N, Math.max(DETAIL_MIN_N, Math.round(dRaw)))
+    const G = (typeof window !== 'undefined') ? window.py2dmolCartoonGPU : null;
+    const softConstrained = !!(G && typeof G.isConstrained === 'function' && G.isConstrained());
+    let dUse = dRaw;
+    if (softConstrained && !renderer._cartoonDetailExplicit && (!Number.isFinite(dRaw) || dRaw === 4)) {
+        const nResEst = renderer.coords ? renderer.coords.length : 0;
+        dUse = nResEst >= 220 ? 2 : 3;
+    }
+    const dN = Number.isFinite(dUse) && dUse > 0
+        ? Math.min(DETAIL_MAX_N, Math.max(DETAIL_MIN_N, Math.round(dUse)))
         : DETAIL_DEFAULT_N;
     detailCur = dN / 8;
     // LOOP STYLE. 'tube' (default) is the original stroked round tube.
