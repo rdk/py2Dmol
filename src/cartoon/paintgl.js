@@ -3447,9 +3447,22 @@ function initGL(cv) {
     gl = cv.getContext('webgl2', { antialias: true, preserveDrawingBuffer: true });
     // No page to report to from a shipping module: the caller gets false and
     // decides what to say about it.
-    if (!gl) return false;
-    isSoftwareGL = !!softGLCache;
+    if (!gl) { availCache = false; return false; }
     shadowUniforms(gl);
+    if (!softGLChecked) {
+        softGLChecked = true;
+        try {
+            const ren0 = String(gl.getParameter(gl.RENDERER) || '');
+            let isSw = /swiftshader|subzero|llvmpipe|softpipe/i.test(ren0);
+            if (!isSw) {
+                const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+                const glRen = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+                isSw = /swiftshader|subzero|llvmpipe|softpipe/i.test(glRen);
+            }
+            softGLCache = isSw;
+        } catch (_) { softGLCache = false; }
+    }
+    isSoftwareGL = !!softGLCache;
     const pending = [];
     const mk = (type, src) => {
         const s = gl.createShader(type);
@@ -13437,20 +13450,16 @@ function getEdgeCount() { return edgeCount; }
 // checkbox quietly disappearing from the panel after a few reloads.
 let availCache = null;
 let softGLCache = false;
+let softGLChecked = false;
 function available() {
     if (availCache !== null) return availCache;
-    if (typeof document === 'undefined') { availCache = false; return false; }
+    if (typeof document === 'undefined' || typeof WebGL2RenderingContext === 'undefined') {
+        availCache = false;
+        return false;
+    }
     try {
         const c = document.createElement('canvas');
-        const g = c.getContext('webgl2');
-        if (g) {
-            const dbg = g.getExtension('WEBGL_debug_renderer_info');
-            const glRen = dbg ? String(g.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
-            softGLCache = /swiftshader|subzero|llvmpipe|softpipe/i.test(glRen);
-            const ext = g.getExtension('WEBGL_lose_context');
-            if (ext) ext.loseContext();
-        }
-        availCache = !!g;
+        availCache = typeof c.getContext === 'function';
     } catch (e) { availCache = false; }
     return availCache;
 }
