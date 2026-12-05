@@ -254,6 +254,211 @@ function _scLocalFrame(coords, n, i, out, stepMin, stepMax) {
     return true;
 }
 
+function _scIsHydrogen(a) {
+    return a.element
+        ? (a.element === 'H' || a.element === 'D')
+        : /^[0-9]?[HD]/.test(a.atomName || '');
+}
+
+function _scFramedNear(coords, kindAt, n, p, fr, protMin, protMax, stepMin, stepMax) {
+    let k = kindAt[p];
+    if (k && _scLocalFrame(coords, n, p, fr, k === 2 ? stepMin : protMin, k === 2 ? stepMax : protMax)) {
+        return p;
+    }
+    for (let d = 1; d <= 3; d++) {
+        const pm = p - d;
+        if (pm >= 0) {
+            k = kindAt[pm];
+            if (k && _scLocalFrame(coords, n, pm, fr, k === 2 ? stepMin : protMin, k === 2 ? stepMax : protMax)) {
+                return pm;
+            }
+        }
+        const pp = p + d;
+        if (pp < n) {
+            k = kindAt[pp];
+            if (k && _scLocalFrame(coords, n, pp, fr, k === 2 ? stepMin : protMin, k === 2 ? stepMax : protMax)) {
+                return pp;
+            }
+        }
+    }
+    return -1;
+}
+
+function _scRowIdx(rowName, gn, nm) {
+    for (let i = gn - 1; i >= 0; i--) if (rowName[i] === nm) return i;
+    return -1;
+}
+
+function _scGrowReach(from, adjN, adj, cap, reach, stack) {
+    let sp = 0;
+    let added = 0;
+    stack[sp++] = from;
+    while (sp) {
+        const at0 = stack[--sp];
+        const deg = adjN[at0];
+        const row = at0 * cap;
+        for (let k = 0; k < deg; k++) {
+            const nb = adj[row + k];
+            if (reach[nb]) continue;
+            reach[nb] = 1;
+            added++;
+            stack[sp++] = nb;
+        }
+    }
+    return added;
+}
+
+const _scPool = {
+    cap: 32,
+    group: new Array(32),
+    gname: new Array(32),
+    gOrigName: new Array(32),
+    rowName: new Array(32),
+    adjN: new Uint8Array(32),
+    adj: new Int16Array(32 * 32),
+    reach: new Uint8Array(32),
+    stack: new Int16Array(32),
+    rowOf: new Int32Array(32),
+    linkCap: 64,
+    link: new Int32Array(64),
+    kindAt: new Uint8Array(0),
+    fr: [0, 0, 0, 0, 0, 0, 0, 0, 0],
+};
+
+function _scEnsureScratch(need) {
+    let cap = _scPool.cap;
+    while (cap < need) cap *= 2;
+    _scPool.cap = cap;
+    _scPool.group = new Array(cap);
+    _scPool.gname = new Array(cap);
+    _scPool.gOrigName = new Array(cap);
+    _scPool.rowName = new Array(cap);
+    _scPool.adjN = new Uint8Array(cap);
+    _scPool.adj = new Int16Array(cap * cap);
+    _scPool.reach = new Uint8Array(cap);
+    _scPool.stack = new Int16Array(cap);
+    _scPool.rowOf = new Int32Array(cap);
+}
+
+function _scGrowLinkPool() {
+    const nc = _scPool.linkCap * 2;
+    const l2 = new Int32Array(nc);
+    l2.set(_scPool.link);
+    _scPool.linkCap = nc;
+    _scPool.link = l2;
+    return l2;
+}
+
+function _scFilterAndSortGroup(atoms, anchorName, keepBB, backboneOf, pool) {
+    const aLen = atoms.length;
+    if (aLen > pool.cap) _scEnsureScratch(aLen);
+    const gname = pool.gname, gOrigName = pool.gOrigName, group = pool.group;
+    let gn = 0;
+    for (let ai = 0; ai < aLen; ai++) {
+        const a = atoms[ai];
+        const el = a.element;
+        if (el ? (el === 'H' || el === 'D') : _scIsHydrogen(a)) continue;
+        const rawNm = a.atomName;
+        const nm0 = (rawNm && rawNm.indexOf('*') >= 0) ? primed(rawNm) : rawNm;
+        if (nm0 !== anchorName && nm0 !== keepBB && backboneOf.has(rawNm)) continue;
+        let dup = false;
+        for (let k = 0; k < gn; k++) {
+            if (gOrigName[k] === rawNm) { dup = true; break; }
+        }
+        if (dup) continue;
+        gname[gn] = nm0;
+        gOrigName[gn] = rawNm;
+        group[gn++] = a;
+    }
+    for (let k = 1; k < gn; k++) {
+        if (gname[k] !== anchorName) continue;
+        const ca0 = group[k], cn0 = gname[k], co0 = gOrigName[k];
+        for (let m = k; m > 0; m--) {
+            group[m] = group[m - 1];
+            gname[m] = gname[m - 1];
+            gOrigName[m] = gOrigName[m - 1];
+        }
+        group[0] = ca0; gname[0] = cn0; gOrigName[0] = co0;
+        break;
+    }
+    return gn;
+}
+
+function _scConnectAndReach(gn, rn, isNucleic, pool) {
+    const { cap, group, gname, gOrigName, rowName, adjN, adj, reach, stack } = pool;
+    let link = pool.link, linkCap = pool.linkCap;
+    let linkN = 0;
+    for (let k = 0; k < gn; k++) adjN[k] = 0;
+    const known = isNucleic
+        ? (NUCLEIC_SIDECHAIN_BONDS[rn] || NUCLEIC_SIDECHAIN_BONDS[(rn || '').trim().toUpperCase()])
+        : PROTEIN_SIDECHAIN_BONDS[rn];
+    if (known) {
+        const alias = isNucleic ? NUCLEIC_ATOM_ALIASES : SIDECHAIN_ATOM_ALIASES[rn];
+        let lookupNames = gOrigName;
+        if (isNucleic || alias) {
+            for (let i = 0; i < gn; i++) {
+                const n0 = isNucleic ? gname[i] : gOrigName[i];
+                rowName[i] = (alias && alias[n0]) || n0;
+            }
+            lookupNames = rowName;
+        }
+        for (let bi = 0; bi < known.length; bi++) {
+            const bp = known[bi];
+            const i = _scRowIdx(lookupNames, gn, bp[0]);
+            if (i < 0) continue;
+            const j = _scRowIdx(lookupNames, gn, bp[1]);
+            if (j >= 0) {
+                if (linkN + 2 > linkCap) { link = _scGrowLinkPool(); linkCap = pool.linkCap; }
+                link[linkN++] = i; link[linkN++] = j;
+                adj[i * cap + adjN[i]++] = j;
+                adj[j * cap + adjN[j]++] = i;
+            }
+        }
+    } else {
+        for (let i = 0; i < gn; i++) {
+            const a = group[i];
+            const ax = a.x, ay = a.y, az = a.z;
+            for (let j = i + 1; j < gn; j++) {
+                const b = group[j];
+                const dx = ax - b.x, dy = ay - b.y, dz = az - b.z;
+                if (dx * dx + dy * dy + dz * dz < SIDECHAIN_BOND_MAX_SQ) {
+                    if (linkN + 2 > linkCap) { link = _scGrowLinkPool(); linkCap = pool.linkCap; }
+                    link[linkN++] = i; link[linkN++] = j;
+                    adj[i * cap + adjN[i]++] = j;
+                    adj[j * cap + adjN[j]++] = i;
+                }
+            }
+        }
+    }
+    for (let k = 0; k < gn; k++) reach[k] = 0;
+    reach[0] = 1;
+    let reachN = 1 + _scGrowReach(0, adjN, adj, cap, reach, stack);
+    while (!known) {
+        let bd = SIDECHAIN_LINK_MAX_SQ; let bi = -1; let bj = -1;
+        for (let i = 0; i < gn; i++) {
+            if (!reach[i]) continue;
+            const a = group[i];
+            const ax = a.x, ay = a.y, az = a.z;
+            for (let j = 0; j < gn; j++) {
+                if (reach[j]) continue;
+                const b = group[j];
+                const dx = ax - b.x, dy = ay - b.y, dz = az - b.z;
+                const d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < bd) { bd = d2; bi = i; bj = j; }
+            }
+        }
+        if (bi < 0) break;
+        if (linkN + 2 > linkCap) { link = _scGrowLinkPool(); linkCap = pool.linkCap; }
+        link[linkN++] = bi; link[linkN++] = bj;
+        adj[bi * cap + adjN[bi]++] = bj;
+        adj[bj * cap + adjN[bj]++] = bi;
+        reach[bj] = 1; reachN++;
+        reachN += _scGrowReach(bj, adjN, adj, cap, reach, stack);
+    }
+    pool.lastReachN = reachN;
+    return linkN;
+}
+
 function buildSidechainTable(coords, entries) {
     const C = (typeof window !== 'undefined') ? window.py2dmolCartoon : null;
     if (!C || !C.localFrame || !entries.length) return null;
@@ -263,45 +468,25 @@ function buildSidechainTable(coords, entries) {
     const protMax = C.CO_BOND_MAX !== undefined ? C.CO_BOND_MAX : 4.5;
 
     const n = coords.length;
-    const kindAt = new Uint8Array(n);
-    for (let ei = 0; ei < entries.length; ei++) {
+    let kindAt = _scPool.kindAt;
+    if (kindAt.length < n) {
+        kindAt = new Uint8Array(n);
+        _scPool.kindAt = kindAt;
+    } else {
+        kindAt.fill(0, 0, n);
+    }
+    const eLen = entries.length;
+    for (let ei = 0; ei < eLen; ei++) {
         const e = entries[ei];
         kindAt[e.pos] = e.nucleic ? 2 : 1;
     }
 
-    const fr = [0, 0, 0, 0, 0, 0, 0, 0, 0];
-    const frameAt = (pos) => {
-        const k = kindAt[pos];
-        if (!k) return false;
-        return k === 2
-            ? _scLocalFrame(coords, n, pos, fr, stepMin, stepMax)
-            : _scLocalFrame(coords, n, pos, fr, protMin, protMax);
-    };
-    const framedNear = (pos) => {
-        if (frameAt(pos)) return pos;
-        for (let d = 1; d <= 3; d++) {
-            if (pos - d >= 0 && frameAt(pos - d)) return pos - d;
-            if (pos + d < n && frameAt(pos + d)) return pos + d;
-        }
-        return -1;
-    };
+    const fr = _scPool.fr;
 
-    // 🔴 WRITTEN INTO TYPED ARRAYS, NOT PUSHED INTO JS ONES AND COPIED. These
-    // used to be plain arrays, filled by push and then handed to
-    // `new Int32Array(pos)` and friends at the end - so every row was built
-    // twice and the first copy thrown away. On 1M4X that is 8,033,760 rows:
-    // `coef` alone reached 24,101,280 numbers in a JS array, about 190 MB of
-    // backing store, copied into a 96 MB Float32Array and discarded. The pass
-    // is 2.04 s of an 11.8 s load and the garbage collector is 13.8% of it.
-    //
-    // The row count is not known in advance - it depends on which atoms each
-    // residue actually modelled - so they double, starting from a guess of six
-    // rows a residue. Doubling copies about as much again as the final size,
-    // ONCE, against a JS array that does the same and then copies a second time
-    // into the typed array it should have been all along.
-    let rowCap = Math.max(1024, entries.length * 6);
-    let bondCap = 1024;
-    let backCap = 1024;
+    // Written into typed arrays directly; slice copies at end release excess scratch capacity.
+    let rowCap = Math.max(1024, eLen * 6);
+    let bondCap = Math.max(1024, eLen * 10);
+    let backCap = Math.max(1024, eLen * 2);
     let pos = new Int32Array(rowCap);
     let frameOf = new Int32Array(rowCap);
     let coef = new Float32Array(rowCap * 3);
@@ -309,292 +494,60 @@ function buildSidechainTable(coords, entries) {
     let bonds = new Int32Array(bondCap);
     let toBackbone = new Int32Array(backCap);
     let rowN = 0; let bondN = 0; let backN = 0;
-    const growRows = () => {
-        rowCap *= 2;
-        const p2 = new Int32Array(rowCap); p2.set(pos); pos = p2;
-        const f2 = new Int32Array(rowCap); f2.set(frameOf); frameOf = f2;
-        const c2 = new Float32Array(rowCap * 3); c2.set(coef); coef = c2;
-        const b2 = new Uint8Array(rowCap); b2.set(onBackbone); onBackbone = b2;
-    };
-    const growBonds = () => {
-        bondCap *= 2;
-        const b2 = new Int32Array(bondCap); b2.set(bonds); bonds = b2;
-    };
-    const growBack = () => {
-        backCap *= 2;
-        const b2 = new Int32Array(backCap); b2.set(toBackbone); toBackbone = b2;
-    };
     const names = []; const elements = [];
-    // (WHICH ROWS ARE BACKBONE ATOMS KEPT ON PURPOSE - proline's ring-closing N,
-    // and nothing else today - is `onBackbone` above. The drawing needs to
-    // know: that atom is inside the ribbon, which draws the backbone as a
-    // solid, so the arm that closes the ring has to meet the SURFACE rather
-    // than disappear into it. `toBackbone` is the rows bonded to their
-    // residue's own backbone position rather than to another row.)
 
-    // SCRATCH, REUSED BY EVERY RESIDUE. A side chain is at most a couple of
-    // dozen heavy atoms, and the loop below used to allocate ten containers to
-    // hold them - two Sets, a Map, an array per atom for the adjacency, and a
-    // stack per walk - once per residue. A 313,000-residue capsid pays for
-    // three million short-lived objects to describe side chains that never
-    // exceed fourteen atoms. These grow to the largest residue seen and are
-    // then cleared, not rebuilt; `cap` tracks how much of each is live.
-    let cap = 32;
-    let group = new Array(cap);
-    let adjN = new Uint8Array(cap);            // degree of each group index
-    let adj = new Int16Array(cap * cap);       // neighbours, row-major by cap
-    let reach = new Uint8Array(cap);           // 1 once walked to from the CA
-    let stack = new Int16Array(cap);
-    let rowOf = new Int32Array(cap);
-    // ...and each group member's name with its PDB v2 asterisks normalised,
-    // which the filter below works out anyway. It used to be worked out again
-    // for the CA reorder and a third time per emitted row - three calls an atom
-    // over 8,033,760 rows on a capsid, and `primed` is 137 ms of the load.
-    let gname = new Array(cap);
-    // Raw un-primed atomName cache alongside group[] so duplicate checks never dereference group[k].atomName.
-    let gOrigName = new Array(cap);
-    // ...and the names the bond table is looked up under, which are gname with
-    // this residue's aliases applied.
-    let rowName = new Array(cap);
-    // THE BONDS THIS RESIDUE MADE, as flat pairs. A JS array pushed into and
-    // thrown away once per residue is 313,000 arrays on a capsid; this is one,
-    // reused, holding at most one pair per bond a residue can have.
-    let linkCap = 64;
-    let link = new Int32Array(linkCap);
-    let linkN = 0;
-    const growLink = () => {
-        linkCap *= 2;
-        const l2 = new Int32Array(linkCap); l2.set(link); link = l2;
-    };
-    const growScratch = (need) => {
-        while (cap < need) cap *= 2;
-        group = new Array(cap);
-        gname = new Array(cap);
-        gOrigName = new Array(cap);
-        rowName = new Array(cap);
-        adjN = new Uint8Array(cap);
-        adj = new Int16Array(cap * cap);
-        reach = new Uint8Array(cap);
-        stack = new Int16Array(cap);
-        rowOf = new Int32Array(cap);
-    };
-
-    const isHydrogen = (a) => (a.element
-        ? (a.element === 'H' || a.element === 'D')
-        : /^[0-9]?[HD]/.test(a.atomName || ''));
-
-    // 🔴 THE HELPERS ARE DECLARED ONCE, NOT ONCE PER RESIDUE. `join`, `grow`
-    // and `rowIdx` were written inside the loop, which builds three closure
-    // objects for every residue in the file - 939,000 of them on a capsid, to
-    // describe side chains of at most fourteen atoms. The state they close
-    // over lives out here with them; nothing else reads it.
-    let gn = 0;
-    let reachN = 0;
-    const join = (i, j) => {
-        if (linkN + 2 > linkCap) growLink();
-        link[linkN++] = i; link[linkN++] = j;
-        adj[i * cap + adjN[i]++] = j;
-        adj[j * cap + adjN[j]++] = i;
-    };
-    // 🔴 AND A MAP IS SLOWER THAN THIS SCAN, MEASURED. `rowIdx` is 113 ms of a
-    // capsid load and looks like the obvious hashing candidate: the bond table
-    // is walked twice a bond, so this is up to fourteen string compares an
-    // endpoint. Replacing it with one reused Map, cleared and refilled per
-    // residue, cost 1161 / 1245 / 1246 ms against 1017 / 1058 / 1070 - hashing
-    // fourteen strings to save scanning them does not pay at fourteen. The
-    // group filter above says the same thing about its own scan, and it was
-    // right.
-    const rowIdx = (nm) => {
-        // last match wins, as Map.set did when two atoms alias to one name
-        for (let i = gn - 1; i >= 0; i--) if (rowName[i] === nm) return i;
-        return undefined;
-    };
-    const grow = (from) => {
-        let sp = 0;
-        stack[sp++] = from;
-        while (sp) {
-            const at0 = stack[--sp];
-            const deg = adjN[at0]; const row = at0 * cap;
-            for (let k = 0; k < deg; k++) {
-                const nb = adj[row + k];
-                if (reach[nb]) continue;
-                reach[nb] = 1; reachN++; stack[sp++] = nb;
-            }
-        }
-    };
-
-    for (let ei = 0; ei < entries.length; ei++) {
+    for (let ei = 0; ei < eLen; ei++) {
         const e = entries[ei];
-        // WHICH ATOM THE GROUP HANGS OFF, and what counts as backbone around
-        // it. A protein's is the CA; a nucleotide's is the C4' its position
-        // was taken from. Everything else in here is generic.
-        const anchorName = e.nucleic ? "C4'" : 'CA';
-        const backboneOf = e.nucleic ? NUCLEIC_BACKBONE_ATOMS : PROTEIN_BACKBONE_ATOMS;
-        // ...and the cache is a convenience, not a guarantee: c4Atom is only
-        // set where the parser saw the name it was looking for
-        const ca = e.nucleic
+        const isNuc = !!e.nucleic;
+        const anchorName = isNuc ? "C4'" : 'CA';
+        const backboneOf = isNuc ? NUCLEIC_BACKBONE_ATOMS : PROTEIN_BACKBONE_ATOMS;
+        const ca = isNuc
             ? (e.residue.c4Atom
                 || e.residue.atoms.find((a) => primed(a.atomName) === "C4'"))
             : e.residue.caAtom;
         if (!ca) continue;
-        // ...and `fr` is already the anchor's frame - framedNear left it there.
-        const anchor = framedNear(e.pos);
-        if (anchor < 0) continue;                 // too short to frame: skip
+        const ePos = e.pos;
+        const ek = kindAt[ePos];
+        const anchor = (ek && _scLocalFrame(coords, n, ePos, fr, ek === 2 ? stepMin : protMin, ek === 2 ? stepMax : protMax))
+            ? ePos
+            : _scFramedNear(coords, kindAt, n, ePos, fr, protMin, protMax, stepMin, stepMax);
+        if (anchor < 0) continue;
         const oArr = coords[anchor];
         const ox = oArr[0], oy = oArr[1], oz = oArr[2];
 
-        // ONE CONFORMER, THE FIRST. A residue modelled in two positions writes
-        // each of its atoms twice - alt A and alt B - and taking both gives a
-        // side chain with two of every atom, bonded to each other by the
-        // distance rule below into a tangle that is not any real conformer.
-        // First-wins by atom NAME rather than by reading the alt-loc column:
-        // it needs nothing from the parser, and it matches what the BACKBONE
-        // already does - residue.caAtom is the first CA seen - so the side
-        // chain comes from the same conformer as the position it hangs off
-        // rather than mixing alt B's CB onto alt A's CA.
-        // HYDROGEN, EVEN WITHOUT AN ELEMENT COLUMN. Columns 77-78 of a PDB
-        // ATOM record are optional and older files leave them blank, so the
-        // element test alone lets hydrogens through. A residue in the
-        // connectivity table shrugs that off - the table never names a
-        // hydrogen, so it attaches to nothing and the reachability pass drops
-        // it - but the distance FALLBACK bonds it to its parent and draws it.
-        // Measured on a hydrogen-bearing file with no element column: standard
-        // residues came out clean, a non-standard one kept HB2, HG and 1HB.
-        //
-        // So the name decides it when the column is silent: PDB names
-        // hydrogens H..., and v2 puts the count first (1HB, 2HB). Only
-        // consulted when `element` is empty, so a ligand atom that really is
-        // mercury keeps its element, and only inside a residue already
-        // classified as protein, where an H-name cannot be anything else.
-        const atoms = e.residue.atoms;
-        if (atoms.length > cap) growScratch(atoms.length);
-        // ONE BACKBONE ATOM A RESIDUE MAY KEEP - proline's ring-closing N, and
-        // nothing else today. It is a property of the residue, so it is read
-        // once here rather than once per atom and again per emitted row.
-        const keepBB = SIDECHAIN_KEEP_BACKBONE[e.residue.resName];
-        gn = 0;
-        for (let ai = 0; ai < atoms.length; ai++) {
-            const a = atoms[ai];
-            const el = a.element;
-            if (el ? (el === 'H' || el === 'D') : isHydrogen(a)) continue;
-            const rawNm = a.atomName;
-            const nm0 = rawNm && rawNm.indexOf('*') >= 0 ? primed(rawNm) : rawNm;
-            if (nm0 !== anchorName && nm0 !== keepBB && backboneOf.has(rawNm)) continue;
-            // first-wins by name, over a handful of entries - a linear scan
-            // beats hashing at this size, and there is nothing to allocate
-            let dup = false;
-            for (let k = 0; k < gn; k++) {
-                if (gOrigName[k] === rawNm) { dup = true; break; }
-            }
-            if (dup) continue;
-            gname[gn] = nm0;
-            gOrigName[gn] = rawNm;
-            group[gn++] = a;
-        }
-        // CA first, so index 0 of every group is the anchor. Moved rather than
-        // swapped: the rows are emitted in group order, so the atoms after it
-        // have to keep the order the file gave them.
-        for (let k = 1; k < gn; k++) {
-            if (gname[k] !== anchorName) continue;
-            const ca0 = group[k]; const cn0 = gname[k];
-            for (let m = k; m > 0; m--) { group[m] = group[m - 1]; gname[m] = gname[m - 1]; }
-            group[0] = ca0; gname[0] = cn0;
-            break;
-        }
-        if (gn < 2) continue;                     // glycine: nothing to draw
-        const base = rowN;
-        // CONNECTIVITY. From the residue's chemistry where we recognise it,
-        // and only otherwise from distances.
-        linkN = 0;
-        for (let k = 0; k < gn; k++) adjN[k] = 0;
-        // ...from the right table. A base has its own, and a modified one that
-        // is in neither falls to the distance rule.
         const rn = e.residue.resName;
-        const known = e.nucleic
-            ? (NUCLEIC_SIDECHAIN_BONDS[rn] || NUCLEIC_SIDECHAIN_BONDS[(rn || '').trim().toUpperCase()])
-            : PROTEIN_SIDECHAIN_BONDS[rn];
-        if (known) {
-            const alias = e.nucleic
-                ? NUCLEIC_ATOM_ALIASES : SIDECHAIN_ATOM_ALIASES[e.residue.resName];
-            for (let i = 0; i < gn; i++) {
-                // primes normalised for a base, so a file written with
-                // asterisks matches the table's C1'
-                const n0 = e.nucleic ? gname[i] : group[i].atomName;
-                rowName[i] = (alias && alias[n0]) || n0;
-            }
-            for (let bi = 0; bi < known.length; bi++) {
-                const bp = known[bi];
-                const i = rowIdx(bp[0]); const j = rowIdx(bp[1]);
-                // an atom the file never modelled simply has no bond to make
-                if (i !== undefined && j !== undefined) join(i, j);
-            }
-        } else {
-            for (let i = 0; i < gn; i++) {
-                for (let j = i + 1; j < gn; j++) {
-                    const a = group[i], b = group[j];
-                    const dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
-                    if (dx * dx + dy * dy + dz * dz < SIDECHAIN_BOND_MAX_SQ) {
-                        join(i, j);
-                    }
-                }
-            }
-        }
-        // ONLY WHAT HANGS OFF THE CA. A side chain is a tree rooted at its CA,
-        // so an atom the cutoff could not reach from there is not attached to
-        // anything we are drawing - it is a fragment left by missing density,
-        // a residue whose CG was never modelled while its CD was. Drawn anyway
-        // it appears as a sphere floating beside a gap, which reads as a broken
-        // bond rather than as the absent atom it really is. Dropping it says
-        // the honest thing: nothing is drawn where nothing was measured.
-        for (let k = 0; k < gn; k++) reach[k] = 0;
-        reach[0] = 1;                        // index 0 is the CA anchor
-        reachN = 1;
-        grow(0);
-        // REPAIR, FALLBACK RESIDUES ONLY. Where the chemistry is known a
-        // detached fragment means an atom the file never modelled, and guessing
-        // a bond across the hole would draw one that does not exist. Only the
-        // distance rule needs rescuing from itself: there a fragment is either
-        // a bond the tight threshold missed or an atom whose neighbour was
-        // never modelled, and the two look completely different - the first
-        // sits a little past the threshold, the second past any bond length at
-        // all. So each detached fragment is offered ONE link, its shortest, and
-        // joined if that link is short enough to be a bond. A single link per
-        // fragment cannot over-coordinate anything, which is why it may reach
-        // further than the threshold does.
-        while (!known) {
-            let bd = SIDECHAIN_LINK_MAX_SQ; let bi = -1; let bj = -1;
-            for (let i = 0; i < gn; i++) {
-                if (!reach[i]) continue;
-                for (let j = 0; j < gn; j++) {
-                    if (reach[j]) continue;
-                    const a = group[i], b = group[j];
-                    const dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
-                    const d2 = dx * dx + dy * dy + dz * dz;
-                    if (d2 < bd) { bd = d2; bi = i; bj = j; }
-                }
-            }
-            if (bi < 0) break;
-            join(bi, bj);
-            reach[bj] = 1; reachN++;
-            grow(bj);
-        }
-        // Whatever is STILL detached is dropped, for the reason above.
-        if (reachN < 2) continue;            // nothing reached the CA at all
-        // renumber the survivors, since the rows are written in group order.
-        // The CA (group index 0) is the backbone position, so it is not emitted.
+        const keepBB = SIDECHAIN_KEEP_BACKBONE[rn];
+        const gn = _scFilterAndSortGroup(e.residue.atoms, anchorName, keepBB, backboneOf, _scPool);
+        if (gn < 2) continue;
+
+        const base = rowN;
+        const linkN = _scConnectAndReach(gn, rn, isNuc, _scPool);
+        if (_scPool.lastReachN < 2) continue;
+
+        const reach = _scPool.reach, rowOf = _scPool.rowOf;
+        const group = _scPool.group, gname = _scPool.gname, link = _scPool.link;
         let emitN = 0;
         for (let i = 1; i < gn; i++) if (reach[i]) rowOf[i] = base + emitN++;
+        const fr0 = fr[0], fr1 = fr[1], fr2 = fr[2];
+        const fr3 = fr[3], fr4 = fr[4], fr5 = fr[5];
+        const fr6 = fr[6], fr7 = fr[7], fr8 = fr[8];
         for (let i = 1; i < gn; i++) {
             if (!reach[i]) continue;
             const a = group[i];
             const dx = a.x - ox, dy = a.y - oy, dz = a.z - oz;
-            if (rowN >= rowCap) growRows();
+            if (rowN >= rowCap) {
+                rowCap *= 2;
+                const p2 = new Int32Array(rowCap); p2.set(pos); pos = p2;
+                const f2 = new Int32Array(rowCap); f2.set(frameOf); frameOf = f2;
+                const c2 = new Float32Array(rowCap * 3); c2.set(coef); coef = c2;
+                const b2 = new Uint8Array(rowCap); b2.set(onBackbone); onBackbone = b2;
+            }
             const c0 = rowN * 3;
-            pos[rowN] = e.pos;
+            pos[rowN] = ePos;
             frameOf[rowN] = anchor;
-            coef[c0] = dx * fr[0] + dy * fr[1] + dz * fr[2];
-            coef[c0 + 1] = dx * fr[3] + dy * fr[4] + dz * fr[5];
-            coef[c0 + 2] = dx * fr[6] + dy * fr[7] + dz * fr[8];
+            coef[c0] = dx * fr0 + dy * fr1 + dz * fr2;
+            coef[c0 + 1] = dx * fr3 + dy * fr4 + dz * fr5;
+            coef[c0 + 2] = dx * fr6 + dy * fr7 + dz * fr8;
             onBackbone[rowN] = (keepBB !== undefined && gname[i] === keepBB) ? 1 : 0;
             rowN += 1;
             names.push(a.atomName);
@@ -602,28 +555,27 @@ function buildSidechainTable(coords, entries) {
         }
         for (let k = 0; k + 1 < linkN; k += 2) {
             const p1 = link[k]; const p2 = link[k + 1];
-            // a bond touching the CA becomes a bond to the OWNING POSITION,
-            // recorded separately because it crosses out of the table
             if (p1 === 0 || p2 === 0) {
-                // rowOf holds stale entries from earlier residues, so a row
-                // number only counts when this residue actually reached it
                 const o = p1 === 0 ? p2 : p1;
                 if (o !== 0 && reach[o]) {
-                    if (backN >= backCap) growBack();
+                    if (backN >= backCap) {
+                        backCap *= 2;
+                        const bk2 = new Int32Array(backCap); bk2.set(toBackbone); toBackbone = bk2;
+                    }
                     toBackbone[backN++] = rowOf[o];
                 }
                 continue;
             }
             if (reach[p1] && reach[p2]) {
-                if (bondN + 2 > bondCap) growBonds();
+                if (bondN + 2 > bondCap) {
+                    bondCap *= 2;
+                    const bd2 = new Int32Array(bondCap); bd2.set(bonds); bonds = bd2;
+                }
                 bonds[bondN++] = rowOf[p1]; bonds[bondN++] = rowOf[p2];
             }
         }
     }
     if (!rowN) return null;
-    // ...and the views are COPIES, not subarrays: the scratch above is up to
-    // twice the size it needed to be, and a subarray would hold all of it alive
-    // for the life of the structure.
     return {
         pos: pos.slice(0, rowN),
         frameOf: frameOf.slice(0, rowN),
