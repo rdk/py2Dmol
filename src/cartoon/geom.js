@@ -26,8 +26,8 @@
 // answers differ 37.5% of the time, by at most 4.4e-16 relative - and ZERO of
 // those differences survive `Math.fround`, which is the precision every one
 // of these numbers is stored and drawn at.
-const len3 = (x, y, z) => Math.sqrt(x * x + y * y + z * z);
-const len2 = (x, y) => Math.sqrt(x * x + y * y);
+function len3(x, y, z) { return Math.sqrt(x * x + y * y + z * z); }
+function len2(x, y) { return Math.sqrt(x * x + y * y); }
 
 // ------------------------------------------------------------------------
 // Thresholds for the C-alpha-only secondary-structure assignment.
@@ -5644,6 +5644,211 @@ function _rdFlattenSheets(sheetFlat, sec, basePos, rotated, n, positionTypes, ru
 // style === 'cartoon'. `colors` is the per-segment color array the main
 // pipeline already computed (respects the full 5-level color hierarchy).
 // ------------------------------------------------------------------------
+function _rdPaceAnim(anim, rotated, n) {
+    const sm = new Float64Array(n * 3);
+    for (let i = 0; i < n; i++) {
+        let sx = 0, sy = 0, sz = 0, cnt = 0;
+        for (let j = i - PACE_SMOOTH; j <= i + PACE_SMOOTH; j++) {
+            const q = rotated[j < 0 ? 0 : (j >= n ? n - 1 : j)];
+            if (!q) continue;
+            sx += q.x; sy += q.y; sz += q.z; cnt++;
+        }
+        if (!cnt) cnt = 1;
+        sm[i * 3] = sx / cnt; sm[i * 3 + 1] = sy / cnt; sm[i * 3 + 2] = sz / cnt;
+    }
+    const cum = new Float64Array(n);
+    let acc = 0;
+    for (let i = 0; i < n; i++) {
+        let ang = 0;
+        if (i > 0 && i + 1 < n) {
+            const ux = sm[i * 3] - sm[(i - 1) * 3];
+            const uy = sm[i * 3 + 1] - sm[(i - 1) * 3 + 1];
+            const uz = sm[i * 3 + 2] - sm[(i - 1) * 3 + 2];
+            const vx = sm[(i + 1) * 3] - sm[i * 3];
+            const vy = sm[(i + 1) * 3 + 1] - sm[i * 3 + 1];
+            const vz = sm[(i + 1) * 3 + 2] - sm[i * 3 + 2];
+            const lu = Math.sqrt(ux * ux + uy * uy + uz * uz);
+            const lv = Math.sqrt(vx * vx + vy * vy + vz * vz);
+            if (lu > 0.05 && lv > 0.05 && lu < PACE_BREAK_A && lv < PACE_BREAK_A) {
+                const d = (ux * vx + uy * vy + uz * vz) / (lu * lv);
+                ang = Math.acos(Math.max(-1, Math.min(1, d)));
+            }
+        }
+        acc += PACE_FLOOR + PACE_CURVE * (ang / Math.PI);
+        cum[i] = acc;
+    }
+    const paceU = (f) => {
+        if (!(f > 0)) return 0;
+        if (f >= 1 || acc <= 0 || n < 2) return 1;
+        const want = f * acc;
+        let lo = 0, hi = n - 1;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (cum[mid] < want) lo = mid + 1; else hi = mid;
+        }
+        const prev = lo > 0 ? cum[lo - 1] : 0;
+        const frac = cum[lo] > prev ? (want - prev) / (cum[lo] - prev) : 0;
+        return Math.min(1, (lo + frac) / (n - 1));
+    };
+    return { sketch: paceU(anim.sketch), wash: paceU(anim.wash) };
+}
+
+const _hx = new Float64Array(8);
+const _hy = new Float64Array(8);
+const _idx8 = [0, 1, 2, 3, 4, 5, 6, 7];
+const _hull = [];
+const _v0 = new Float64Array(4);
+const _v1 = new Float64Array(4);
+
+function _rdEmitSlabInk(inkCurves, pxScale, Lp, Lm, Rp, Rm, oN, oB, oK, col, selFlag, gs0In, outerOnly, isBackbone) {
+    const nsF = Lp.length;
+    const curves = [Lp, Lm, Rp, Rm];
+    const visC = [[], [], [], []];
+    const hx = _hx, hy = _hy;
+    const TOL2 = (1.5 * pxScale) * (1.5 * pxScale);
+    for (let s = 0; s + 1 < nsF; s++) {
+        for (let c = 0; c < 4; c++) {
+            hx[c * 2] = curves[c][s][0];
+            hy[c * 2] = curves[c][s][1];
+            hx[c * 2 + 1] = curves[c][s + 1][0];
+            hy[c * 2 + 1] = curves[c][s + 1][1];
+            visC[c].push(false);
+        }
+        const idx = _idx8;
+        for (let i = 1; i < 8; i++) {
+            const key = idx[i], kx = hx[key], ky = hy[key];
+            let j = i - 1;
+            while (j >= 0) {
+                const ik = idx[j], dx = hx[ik] - kx;
+                if (dx > 0 || (dx === 0 && hy[ik] > ky)) { idx[j + 1] = ik; j--; }
+                else break;
+            }
+            idx[j + 1] = key;
+        }
+        const hull = _hull;
+        hull.length = 0;
+        for (let ii = 0; ii < 8; ii++) {
+            const iP = idx[ii];
+            while (hull.length >= 2) {
+                const a = hull[hull.length - 2], b = hull[hull.length - 1];
+                if ((hx[b] - hx[a]) * (hy[iP] - hy[a]) - (hy[b] - hy[a]) * (hx[iP] - hx[a]) <= 0) hull.pop();
+                else break;
+            }
+            hull.push(iP);
+        }
+        const lower = hull.length + 1;
+        for (let k = 6; k >= 0; k--) {
+            const iP = idx[k];
+            while (hull.length >= lower) {
+                const a = hull[hull.length - 2], b = hull[hull.length - 1];
+                if ((hx[b] - hx[a]) * (hy[iP] - hy[a]) - (hy[b] - hy[a]) * (hx[iP] - hx[a]) <= 0) hull.pop();
+                else break;
+            }
+            hull.push(iP);
+        }
+        hull.pop();
+        const hLen = hull.length;
+        for (let c8 = 0; c8 < 8; c8++) {
+            let on = false;
+            for (let h = 0; h < hLen && !on; h++) {
+                const a = hull[h];
+                if (a === c8) { on = true; break; }
+                const b = hull[(h + 1) % hLen];
+                const abx = hx[b] - hx[a], aby = hy[b] - hy[a];
+                const L2 = abx * abx + aby * aby;
+                let t = L2 > 1e-9 ? ((hx[c8] - hx[a]) * abx + (hy[c8] - hy[a]) * aby) / L2 : 0;
+                if (t < 0) t = 0; else if (t > 1) t = 1;
+                const ex = hx[a] + t * abx - hx[c8], ey = hy[a] + t * aby - hy[c8];
+                if (ex * ex + ey * ey <= TOL2) on = true;
+            }
+            if (on) visC[c8 >> 1][s] = true;
+        }
+        const nMid = (oN[s] + oN[s + 1]) / 2;
+        const bMid2 = (oB[s] + oB[s + 1]) / 2;
+        const kMid = (oK[s] + oK[s + 1]) / 2;
+        const CE = 0.25;
+        const topOuter = bMid2 > CE && kMid <= 0.15;
+        const botOuter = bMid2 < -CE && kMid >= -0.15;
+        if (nMid > CE || topOuter) visC[0][s] = true;
+        if (nMid > CE || botOuter) visC[1][s] = true;
+        if (nMid < -CE || topOuter) visC[2][s] = true;
+        if (nMid < -CE || botOuter) visC[3][s] = true;
+        if (outerOnly) {
+            let mx0 = 0, my0 = 0, mx1 = 0, my1 = 0;
+            for (let c = 0; c < 4; c++) {
+                mx0 += curves[c][s][0]; my0 += curves[c][s][1];
+                mx1 += curves[c][s + 1][0]; my1 += curves[c][s + 1][1];
+            }
+            const perpX = (my0 - my1) / 4, perpY = (mx1 - mx0) / 4;
+            if (perpX * perpX + perpY * perpY > 1e-4) {
+                const v0 = _v0, v1 = _v1;
+                let hi0 = -Infinity, lo0 = Infinity, hi1 = -Infinity, lo1 = Infinity;
+                for (let c = 0; c < 4; c++) {
+                    const a = curves[c][s][0] * perpX + curves[c][s][1] * perpY;
+                    const b = curves[c][s + 1][0] * perpX + curves[c][s + 1][1] * perpY;
+                    v0[c] = a; v1[c] = b;
+                    if (a > hi0) hi0 = a; if (a < lo0) lo0 = a;
+                    if (b > hi1) hi1 = b; if (b < lo1) lo1 = b;
+                }
+                for (let c = 0; c < 4; c++) {
+                    if (!(v0[c] >= hi0 || v1[c] >= hi1 || v0[c] <= lo0 || v1[c] <= lo1)) visC[c][s] = false;
+                }
+            }
+        }
+    }
+    for (let c = 0; c < 4; c++) {
+        let any = false;
+        for (let s = 0; s < visC[c].length; s++) if (visC[c][s]) { any = true; break; }
+        if (any) {
+            inkCurves.push({
+                id: inkCurves.length,
+                pts: curves[c],
+                vis: visC[c],
+                sel: selFlag,
+                gs0: gs0In,
+                gsStep: 1 / Math.max(1, nsF - 1),
+                bb: isBackbone ? 1 : 0,
+                c: col,
+            });
+        }
+    }
+}
+
+function _rdOneSided(naPos, j, dir) {
+    const p0 = naPos[j], pa = naPos[j + dir], pb = naPos[j + 2 * dir], pc = naPos[j + 3 * dir];
+    const dpx0 = pa.x - p0.x, dpx1 = pb.x - p0.x, dpx2 = pc.x - p0.x;
+    const dpy0 = pa.y - p0.y, dpy1 = pb.y - p0.y, dpy2 = pc.y - p0.y;
+    const dpz0 = pa.z - p0.z, dpz1 = pb.z - p0.z, dpz2 = pc.z - p0.z;
+    const tx = dir * (HT1_A * dpx0 + HT1_B * dpx1 + HT1_C * dpx2);
+    const ty = dir * (HT1_A * dpy0 + HT1_B * dpy1 + HT1_C * dpy2);
+    const tz = dir * (HT1_A * dpz0 + HT1_B * dpz1 + HT1_C * dpz2);
+    const kx = HK1_A * dpx0 + HK1_B * dpx1 + HK1_C * dpx2;
+    const ky = HK1_A * dpy0 + HK1_B * dpy1 + HK1_C * dpy2;
+    const kz = HK1_A * dpz0 + HK1_B * dpz1 + HK1_C * dpz2;
+    const sx = ty * kz - tz * ky;
+    const sy = tz * kx - tx * kz;
+    const sz = tx * ky - ty * kx;
+    const m = Math.sqrt(sx * sx + sy * sy + sz * sz);
+    if (m < 1e-9) return null;
+    return [sx / m, sy / m, sz / m];
+}
+
+function _rdSideOf(naPos, i, lo, hi, cyc) {
+    if (!cyc && i - 1 < lo && i + 3 <= hi) return _rdOneSided(naPos, i, 1);
+    if (!cyc && i + 1 > hi && i - 3 >= lo) return _rdOneSided(naPos, i, -1);
+    const a = naPos[i - 1 < lo ? (cyc ? hi : lo) : i - 1];
+    const b = naPos[i];
+    const c = naPos[i + 1 > hi ? (cyc ? lo : hi) : i + 1];
+    const tx = c.x - a.x, ty = c.y - a.y, tz = c.z - a.z;
+    const kx = a.x + c.x - 2 * b.x, ky = a.y + c.y - 2 * b.y, kz = a.z + c.z - 2 * b.z;
+    const sx = ty * kz - tz * ky;
+    const sy = tz * kx - tx * kz;
+    const sz = tx * ky - ty * kx;
+    const m = Math.sqrt(sx * sx + sy * sy + sz * sz);
+    if (m < 1e-9) return null;
+    return [sx / m, sy / m, sz / m];
+}
+
 function render(renderer, ctx, displayWidth, displayHeight, colors) {
     const _t0 = (typeof performance !== 'undefined' && performance.now)
         ? performance.now() : Date.now();
@@ -5783,81 +5988,7 @@ function render(renderer, ctx, displayWidth, displayHeight, colors) {
     // Chain position rather than depth or screen position is what makes it
     // read as drawing rather than as a wipe: the hand follows the molecule.
     let anim = renderer._drawAnim || null;
-    if (anim) {
-        // A HAND DOES NOT MOVE AT A CONSTANT RATE. It runs along a straight
-        // stretch and slows right down through a tight turn, because a turn
-        // is where the line can go wrong. So the layers' progress values
-        // arrive here as fractions of TIME and are converted to positions
-        // along the chain through the local curvature - which is why this
-        // lives in the renderer and not in the animation driver: the driver
-        // knows how long the run is, and nothing at all about the shape.
-        //
-        // Cost per residue is 1 + PACE_CURVE x (turn angle / pi), summed
-        // along the chain; the hand is at the point where the running cost
-        // reaches its share of the total. Chain breaks are skipped rather
-        // than read as an infinitely tight corner - two chains a long way
-        // apart in space are not a turn of the pen.
-        // Curvature of the SMOOTHED trace, not of the raw CA zigzag. The
-        // pen follows the drawn ribbon, which is a spline through the
-        // trace, and on the raw trace a helix turns about 89 degrees at
-        // EVERY residue - so measuring it directly makes every helix a
-        // tight corner and the whole structure uniformly slow. Averaged
-        // over a few residues the helix becomes what it looks like on the
-        // page, a long smooth sweep, and what stands out as a real corner
-        // is a turn between elements.
-        const sm = new Float64Array(n * 3);
-        for (let i = 0; i < n; i++) {
-            let sx = 0; let sy = 0; let sz = 0; let cnt = 0;
-            for (let j = i - PACE_SMOOTH; j <= i + PACE_SMOOTH; j++) {
-                const q = rotated[j < 0 ? 0 : (j >= n ? n - 1 : j)];
-                if (!q) continue;
-                sx += q.x; sy += q.y; sz += q.z; cnt++;
-            }
-            if (!cnt) cnt = 1;
-            sm[i * 3] = sx / cnt; sm[i * 3 + 1] = sy / cnt; sm[i * 3 + 2] = sz / cnt;
-        }
-        const cum = new Float64Array(n);
-        let acc = 0;
-        for (let i = 0; i < n; i++) {
-            let ang = 0;
-            if (i > 0 && i + 1 < n) {
-                const ux = sm[i * 3] - sm[(i - 1) * 3];
-                const uy = sm[i * 3 + 1] - sm[(i - 1) * 3 + 1];
-                const uz = sm[i * 3 + 2] - sm[(i - 1) * 3 + 2];
-                const vx = sm[(i + 1) * 3] - sm[i * 3];
-                const vy = sm[(i + 1) * 3 + 1] - sm[i * 3 + 1];
-                const vz = sm[(i + 1) * 3 + 2] - sm[i * 3 + 2];
-                const lu = Math.sqrt(ux * ux + uy * uy + uz * uz);
-                const lv = Math.sqrt(vx * vx + vy * vy + vz * vz);
-                if (lu > 0.05 && lv > 0.05
-                    && lu < PACE_BREAK_A && lv < PACE_BREAK_A) {
-                    const d = (ux * vx + uy * vy + uz * vz) / (lu * lv);
-                    ang = Math.acos(Math.max(-1, Math.min(1, d)));
-                }
-            }
-            acc += PACE_FLOOR + PACE_CURVE * (ang / Math.PI);
-            cum[i] = acc;
-        }
-        // time fraction -> position along the chain, by binary search on
-        // the running cost
-        const paceU = (f) => {
-            if (!(f > 0)) return 0;
-            if (f >= 1 || acc <= 0 || n < 2) return 1;
-            const want = f * acc;
-            let lo = 0;
-            let hi = n - 1;
-            while (lo < hi) {
-                const mid = (lo + hi) >> 1;
-                if (cum[mid] < want) lo = mid + 1; else hi = mid;
-            }
-            const prev = lo > 0 ? cum[lo - 1] : 0;
-            const frac = cum[lo] > prev ? (want - prev) / (cum[lo] - prev) : 0;
-            return Math.min(1, (lo + frac) / (n - 1));
-        };
-        // A copy: the driver's object is the timeline, this is the same
-        // timeline read through the shape of this particular molecule.
-        anim = { sketch: paceU(anim.sketch), wash: paceU(anim.wash) };
-    }
+    if (anim) anim = _rdPaceAnim(anim, rotated, n);
     // Where a piece sits along the chain, 0..1. Only ribbons and ink curves
     // carry a chain coordinate; ligands, base plates and lone atoms do not,
     // and 1 puts them at the END, which is where the details of a drawing
@@ -6041,223 +6172,8 @@ function render(renderer, ctx, displayWidth, displayHeight, colors) {
 // (fullOutline = rich && ss === 'E'); the other presets keep their
 // interiors clean. Passing `squareLoop || !rich` here is what makes the two
 // renderers agree about that.
-const _hx = new Float64Array(8);
-const _hy = new Float64Array(8);
-const _idx8 = [0, 1, 2, 3, 4, 5, 6, 7];
-const _hull = [];
-const _v0 = new Float64Array(4);
-const _v1 = new Float64Array(4);
-const emitSlabInk = (Lp, Lm, Rp, Rm, oN, oB, oK, col, selFlag, gs0In,
-    outerOnly, isBackbone) => {
-                    const nsF = Lp.length;
-                    const curves = [Lp, Lm, Rp, Rm];
-                    const visC = [[], [], [], []];
-                    // SILHOUETTE BY CONVEX HULL: per segment, project the
-                    // eight corner points (4 corners x 2 stations); a
-                    // corner is silhouette iff one of its points lies on
-                    // (or within ~1px of) the hull of those eight. This
-                    // is orientation-free - a single-axis extreme test
-                    // (perpendicular to the chain direction) misses the
-                    // boundary on TWISTING DIVES, where the silhouette
-                    // wraps around the piece; the hull cannot. Interior
-                    // crease corners are never on the hull, so no inner
-                    // line.
-                    const hx = _hx;
-                    const hy = _hy;
-                    const cross = (ox, oy, ax, ay, bx, by) =>
-                        (ax - ox) * (by - oy) - (ay - oy) * (bx - ox);
-                    const TOL2 = (1.5 * pxScale) * (1.5 * pxScale);
-                    for (let s = 0; s + 1 < nsF; s++) {
-                        for (let c = 0; c < 4; c++) {
-                            hx[c * 2] = curves[c][s][0];
-                            hy[c * 2] = curves[c][s][1];
-                            hx[c * 2 + 1] = curves[c][s + 1][0];
-                            hy[c * 2 + 1] = curves[c][s + 1][1];
-                            visC[c].push(false);
-                        }
-                        // monotone chain on 8 points (indices sorted)
-                        const idx = _idx8;
-                        for (let i = 1; i < 8; i++) {
-                            const key = idx[i];
-                            const kx = hx[key];
-                            const ky = hy[key];
-                            let j = i - 1;
-                            while (j >= 0) {
-                                const ik = idx[j];
-                                const dx = hx[ik] - kx;
-                                if (dx > 0 || (dx === 0 && hy[ik] > ky)) {
-                                    idx[j + 1] = ik;
-                                    j--;
-                                } else {
-                                    break;
-                                }
-                            }
-                            idx[j + 1] = key;
-                        }
-                        const hull = _hull;
-                        hull.length = 0;
-                        for (let ii = 0; ii < 8; ii++) {
-                            const iP = idx[ii];
-                            while (hull.length >= 2 && cross(
-                                hx[hull[hull.length - 2]], hy[hull[hull.length - 2]],
-                                hx[hull[hull.length - 1]], hy[hull[hull.length - 1]],
-                                hx[iP], hy[iP]) <= 0) hull.pop();
-                            hull.push(iP);
-                        }
-                        const lower = hull.length + 1;
-                        for (let k = 6; k >= 0; k--) {
-                            const iP = idx[k];
-                            while (hull.length >= lower && cross(
-                                hx[hull[hull.length - 2]], hy[hull[hull.length - 2]],
-                                hx[hull[hull.length - 1]], hy[hull[hull.length - 1]],
-                                hx[iP], hy[iP]) <= 0) hull.pop();
-                            hull.push(iP);
-                        }
-                        hull.pop();
-                        const hLen = hull.length;
-                        // mark corners whose points are on or near the
-                        // hull boundary (near-tie: coincident twins)
-                        for (let c8 = 0; c8 < 8; c8++) {
-                            let on = false;
-                            for (let h = 0; h < hLen && !on; h++) {
-                                const a = hull[h];
-                                if (a === c8) { on = true; break; }
-                                const b = hull[(h + 1) % hLen];
-                                const abx = hx[b] - hx[a];
-                                const aby = hy[b] - hy[a];
-                                const L2 = abx * abx + aby * aby;
-                                let t = L2 > 1e-9
-                                    ? ((hx[c8] - hx[a]) * abx + (hy[c8] - hy[a]) * aby) / L2
-                                    : 0;
-                                if (t < 0) t = 0;
-                                else if (t > 1) t = 1;
-                                const ex = hx[a] + t * abx - hx[c8];
-                                const ey = hy[a] + t * aby - hy[c8];
-                                if (ex * ex + ey * ey <= TOL2) on = true;
-                            }
-                            if (on) visC[c8 >> 1][s] = true;
-                        }
-                        // CREASE EDGES: an edge whose adjacent SIDE
-                        // face clearly faces the viewer (the up/down
-                        // thickness band at a helix flank) or whose
-                        // OUTER face does (concavity-gated so the inner
-                        // face's rim does not add hook noise). These sit
-                        // exposed on the side of the ribbon - they were
-                        // never candidates in the hull-only build.
-                        const nMid = (oN[s] + oN[s + 1]) / 2;
-                        const bMid2 = (oB[s] + oB[s + 1]) / 2;
-                        const kMid = (oK[s] + oK[s + 1]) / 2;
-                        const CE = 0.25;
-                        const topOuter = bMid2 > CE && kMid <= 0.15;
-                        const botOuter = bMid2 < -CE && kMid >= -0.15;
-                        if (nMid > CE || topOuter) visC[0][s] = true;
-                        if (nMid > CE || botOuter) visC[1][s] = true;
-                        if (nMid < -CE || topOuter) visC[2][s] = true;
-                        if (nMid < -CE || botOuter) visC[3][s] = true;
-                        // LOOPS: OUTER LINES ONLY. A slab seen at an angle
-                        // puts three lines on screen - the two silhouette
-                        // edges, plus the crease where the visible wide
-                        // face meets the visible side face. On a helix or
-                        // strand that crease is worth drawing: it is what
-                        // separates a wide face from its thin edge. On a
-                        // loop it is not. The section is square at the
-                        // defaults (0.35 A half-side either way), so the
-                        // crease runs a hair inside the silhouette and
-                        // reads as a doubled line rather than as structure.
-                        // Keeping only the corners that are EXTREME across
-                        // the chain leaves the silhouette exact and the
-                        // crease unlined, carried by shading alone.
-                        //
-                        // Gated on squareLoop rather than on ssCls: a
-                        // transition interval is BUILT as a loop but is
-                        // classed 'H' next to a helix (see ssCls - the
-                        // helix wins its transitions so the spiral is not
-                        // cut a residue early), and the question here is
-                        // geometric, not what colour the interval takes.
-                        //
-                        // Extremes are taken at EACH station and unioned,
-                        // which normally keeps 2 corners and keeps 3 across
-                        // a handoff - where the outer edge passes from the
-                        // top corner to the bottom one. A single winner per
-                        // segment unlines the incoming curve for exactly
-                        // the segment in which it becomes the silhouette,
-                        // which shows as a nick in the outer line at every
-                        // turn. No tolerance on the comparison: a handoff
-                        // mid-step already reads as two different winners
-                        // at the two ends, so a tolerance adds nothing but
-                        // corners a pixel inside the edge, and those stroke
-                        // as the second line this is here to remove.
-                        if (outerOnly) {
-                            // Across-chain direction: the segment's mean
-                            // step, turned 90 degrees. Unnormalised - only
-                            // the ORDER of the projections matters.
-                            let mx0 = 0; let my0 = 0; let mx1 = 0; let my1 = 0;
-                            for (let c = 0; c < 4; c++) {
-                                mx0 += curves[c][s][0]; my0 += curves[c][s][1];
-                                mx1 += curves[c][s + 1][0]; my1 += curves[c][s + 1][1];
-                            }
-                            const perpX = (my0 - my1) / 4;
-                            const perpY = (mx1 - mx0) / 4;
-                            // Chain running at the viewer: the step projects
-                            // to under a hundredth of a pixel and "across"
-                            // is undefined, so leave the hull's answer -
-                            // which needs no chain direction - in place.
-                            if (perpX * perpX + perpY * perpY > 1e-4) {
-                                const v0 = _v0;   // offset at s
-                                const v1 = _v1;   // offset at s+1
-                                let hi0 = -Infinity; let lo0 = Infinity;
-                                let hi1 = -Infinity; let lo1 = Infinity;
-                                for (let c = 0; c < 4; c++) {
-                                    const a = curves[c][s][0] * perpX
-                                        + curves[c][s][1] * perpY;
-                                    const b = curves[c][s + 1][0] * perpX
-                                        + curves[c][s + 1][1] * perpY;
-                                    v0[c] = a; v1[c] = b;
-                                    if (a > hi0) hi0 = a;
-                                    if (a < lo0) lo0 = a;
-                                    if (b > hi1) hi1 = b;
-                                    if (b < lo1) lo1 = b;
-                                }
-                                for (let c = 0; c < 4; c++) {
-                                    // >= and <=, so exact ties keep both
-                                    const keep = v0[c] >= hi0 || v1[c] >= hi1
-                                        || v0[c] <= lo0 || v1[c] <= lo1;
-                                    if (!keep) visC[c][s] = false;
-                                }
-                            }
-                        }
-                    }
-
-                    for (let c = 0; c < 4; c++) {
-                        let any = false;
-                        for (let s = 0; s < visC[c].length; s++) {
-                            if (visC[c][s]) { any = true; break; }
-                        }
-                        if (any) {
-                            inkCurves.push({
-                                // stable identity for the pencil's wobble,
-                                // so its wander does not reshuffle between
-                                // frames of the same view
-                                id: inkCurves.length,
-                                pts: curves[c],
-                                vis: visC[c],
-                                sel: selFlag,
-                                gs0: gs0In,
-                                gsStep: 1 / Math.max(1, nsF - 1),
-                                // WHOSE OUTLINE THIS IS. The ink curves are
-                                // collected here, nowhere near the prim list
-                                // the backbone switch filters, so without
-                                // this hiding the backbone left its outline
-                                // drawn over empty paper - the same shape of
-                                // bug the clip had. A nucleic RUNG comes
-                                // through the same emitter and is not
-                                // backbone: it is that residue's side chain.
-                                bb: isBackbone ? 1 : 0,
-                                c: col,
-                            });
-                        }
-                    }
-};
+const emitSlabInk = (Lp, Lm, Rp, Rm, oN, oB, oK, col, selFlag, gs0In, outerOnly, isBackbone) =>
+    _rdEmitSlabInk(inkCurves, pxScale, Lp, Lm, Rp, Rm, oN, oB, oK, col, selFlag, gs0In, outerOnly, isBackbone);
 
     // The Shade slider sets how much directional shading is applied:
     // 0 = flat colour, 1 = full modelling. It replaced an on/off switch,
@@ -6598,13 +6514,14 @@ const emitSlabInk = (Lp, Lm, Rp, Rm, oN, oB, oK, col, selFlag, gs0In,
     // Base frames, predicted from the C4' trace - see predictBaseFrames.
     // Nothing per-nucleotide is stored or shipped: the trace is the input.
     const naNames = renderer.positionNames || [];
-    const isNucleotide = (i) => positionTypes[i] === 'D' || positionTypes[i] === 'R';
-    const isPurine = (i) => _rdIsPurine(naNames, i);
-    const isDna = (i) => positionTypes[i] === 'D';
     let hasNA = false;
     for (let i = 0; i < n; i++) {
-        if (isNucleotide(i)) { hasNA = true; break; }
+        const pt = positionTypes[i];
+        if (pt === 'D' || pt === 'R') { hasNA = true; break; }
     }
+    const isNucleotide = hasNA ? (i) => positionTypes[i] === 'D' || positionTypes[i] === 'R' : null;
+    const isPurine = hasNA ? (i) => _rdIsPurine(naNames, i) : null;
+    const isDna = hasNA ? (i) => positionTypes[i] === 'D' : null;
     const naSmoothOn = hasNA && renderer.naSmooth !== false;
     const naPos = naSmoothOn
         ? smoothNucleicTrace(rotated, n, positionTypes, runs, renderer.sidechainMap)
@@ -6746,47 +6663,7 @@ const emitSlabInk = (Lp, Lm, Rp, Rm, oN, oB, oK, col, selFlag, gs0In,
     // the honest source for which way a strand faces. Taking the frame from
     // the raw coordinates separates the two cleanly and leaves every
     // unflattened style bit-identical.
-    const sideOf = (i, lo, hi, cyc) => {
-        // At run ends the centered tangent/curvature degenerate (their
-        // cross vanishes and the side used to be COPIED from the
-        // neighbour, losing the ~100 deg/residue rotation - visible as
-        // a twisted terminal interval). One-sided helix-exact stencils
-        // for both derivatives give the true end side.
-        const oneSided = (j, dir) => {
-            const p0 = atRaw(j);
-            const pa = atRaw(j + dir);
-            const pb = atRaw(j + 2 * dir);
-            const pc = atRaw(j + 3 * dir);
-            const tx = dir * (HT1_A * (pa.x - p0.x) + HT1_B * (pb.x - p0.x) + HT1_C * (pc.x - p0.x));
-            const ty = dir * (HT1_A * (pa.y - p0.y) + HT1_B * (pb.y - p0.y) + HT1_C * (pc.y - p0.y));
-            const tz = dir * (HT1_A * (pa.z - p0.z) + HT1_B * (pb.z - p0.z) + HT1_C * (pc.z - p0.z));
-            const kx = HK1_A * (pa.x - p0.x) + HK1_B * (pb.x - p0.x) + HK1_C * (pc.x - p0.x);
-            const ky = HK1_A * (pa.y - p0.y) + HK1_B * (pb.y - p0.y) + HK1_C * (pc.y - p0.y);
-            const kz = HK1_A * (pa.z - p0.z) + HK1_B * (pb.z - p0.z) + HK1_C * (pc.z - p0.z);
-            let sx = ty * kz - tz * ky;
-            let sy = tz * kx - tx * kz;
-            let sz = tx * ky - ty * kx;
-            const m = len3(sx, sy, sz);
-            if (m < 1e-9) return null;
-            return [sx / m, sy / m, sz / m];
-        };
-        // A cyclic run has no ends, so the one-sided end stencils and the
-        // clamping below would both invent a boundary where the chain
-        // actually continues - wrap instead and the frame stays centred.
-        if (!cyc && i - 1 < lo && i + 3 <= hi) return oneSided(i, 1);
-        if (!cyc && i + 1 > hi && i - 3 >= lo) return oneSided(i, -1);
-        const a = atRaw(i - 1 < lo ? (cyc ? hi : lo) : i - 1);
-        const b = atRaw(i);
-        const c = atRaw(i + 1 > hi ? (cyc ? lo : hi) : i + 1);
-        const tx = c.x - a.x; const ty = c.y - a.y; const tz = c.z - a.z;
-        const kx = a.x + c.x - 2 * b.x; const ky = a.y + c.y - 2 * b.y; const kz = a.z + c.z - 2 * b.z;
-        let sx = ty * kz - tz * ky;
-        let sy = tz * kx - tx * kz;
-        let sz = tx * ky - ty * kx;
-        const m = len3(sx, sy, sz);
-        if (m < 1e-9) return null;
-        return [sx / m, sy / m, sz / m];
-    };
+    const sideOf = (i, lo, hi, cyc) => _rdSideOf(naPos, i, lo, hi, cyc);
 
     // Joint bookkeeping for the outline: primitives meeting at a shared
     // residue (or ligand atom) register under the same key. After the
