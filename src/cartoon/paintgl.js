@@ -3522,6 +3522,110 @@ function detectSoftwareGL(g) {
     return softwareGL;
 }
 
+let stationProgAttempted = false;
+let occExtChecked = false;
+
+function linkProgs(specs, allowFail = false) {
+    if (!gl || !specs.length) return allowFail ? { prog: null, error: 'no gl' } : [];
+    const pending = [];
+    const shadersOf = new Map();
+    for (let i = 0; i < specs.length; i++) {
+        const [name, vsSrc, fsSrc] = specs[i];
+        const p = gl.createProgram();
+        const shs = [];
+        const vs = gl.createShader(gl.VERTEX_SHADER);
+        gl.shaderSource(vs, vsSrc); gl.compileShader(vs);
+        gl.attachShader(p, vs); shs.push(vs);
+        const fs = gl.createShader(gl.FRAGMENT_SHADER);
+        gl.shaderSource(fs, fsSrc); gl.compileShader(fs);
+        gl.attachShader(p, fs); shs.push(fs);
+        gl.linkProgram(p);
+        shadersOf.set(p, shs);
+        pending.push([name, p]);
+    }
+    for (const [name, p] of pending) {
+        let err = null;
+        for (const sh of shadersOf.get(p) || []) {
+            if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+                err = name + ': ' + gl.getShaderInfoLog(sh);
+                break;
+            }
+        }
+        if (!err && !gl.getProgramParameter(p, gl.LINK_STATUS)) {
+            err = name + ': ' + (gl.getProgramInfoLog(p) || 'link failed with no log');
+        }
+        for (const sh of shadersOf.get(p) || []) {
+            try { gl.detachShader(p, sh); gl.deleteShader(sh); } catch (_) {}
+        }
+        if (err) {
+            if (allowFail) return { prog: null, error: err };
+            throw new Error(err);
+        }
+    }
+    return allowFail ? { prog: pending[0][1], error: null } : pending.map(([, p]) => p);
+}
+
+function ensureLegacyProg() {
+    if (prog || !gl) return prog;
+    [prog] = linkProgs([['prog', VS, FS]]);
+    if (!buf) buf = gl.createBuffer();
+    locPos = gl.getAttribLocation(prog, 'aPos');
+    locZ = gl.getAttribLocation(prog, 'aZ');
+    locCol = gl.getAttribLocation(prog, 'aCol');
+    return prog;
+}
+
+function ensureCartoonProgs(needInk) {
+    if (!gl) return;
+    const specs = [];
+    const targets = [];
+    if (!prog3) { specs.push(['prog3', VS3D, FS]); targets.push('prog3'); }
+    if (needInk && !progInk) { specs.push(['progInk', VSINK, FSINK]); targets.push('progInk'); }
+    if (!specs.length) return;
+    const res = linkProgs(specs);
+    for (let i = 0; i < targets.length; i++) {
+        if (targets[i] === 'prog3') prog3 = res[i];
+        else progInk = res[i];
+    }
+}
+
+function ensureStationProg() {
+    if (progStations || stationProgAttempted || !gl) return progStations;
+    stationProgAttempted = true;
+    const out = linkProgs([['stations', VS3D_STATIONS, FS]], true);
+    progStations = out.prog;
+    stationLinkError = out.error;
+    return progStations;
+}
+
+function ensureTubeProg() {
+    if (progTube || !gl) return progTube;
+    const consDepth = !!gl.getExtension('EXT_conservative_depth');
+    const fsTube = FSTUBE
+        .replace('__CONSEXT__', consDepth
+            ? '#extension GL_EXT_conservative_depth : enable' : '')
+        .replace('__CONSDECL__', consDepth
+            ? 'layout (depth_greater) out float gl_FragDepth;' : '');
+    [progTube] = linkProgs([['progTube', VSTUBE, fsTube]]);
+    return progTube;
+}
+
+function ensureOccProgs(needCopy) {
+    if (!gl) return;
+    const specs = [];
+    const targets = [];
+    if (!progAO) { specs.push(['progAO', VSQUAD, FSAO]); targets.push('ao'); }
+    if (!progBlur) { specs.push(['progBlur', VSQUAD, FBLUR]); targets.push('blur'); }
+    if (needCopy && !progCopy) { specs.push(['progCopy', VSQUAD, FSCOPY]); targets.push('copy'); }
+    if (!specs.length) return;
+    const res = linkProgs(specs);
+    for (let i = 0; i < targets.length; i++) {
+        if (targets[i] === 'ao') progAO = res[i];
+        else if (targets[i] === 'blur') progBlur = res[i];
+        else progCopy = res[i];
+    }
+}
+
 function initGL(cv, opts) {
     const wantAA = (opts && typeof opts.antialias === 'boolean')
         ? opts.antialias : !(softwareGL && cv === appCv);
@@ -3534,69 +3638,11 @@ function initGL(cv, opts) {
     liveGLHandles.clear();
     bufVaoMap.clear();
     shadowUniforms(gl);
-    // 🔴 COMPILE EVERYTHING, THEN ASK. `getShaderParameter(COMPILE_STATUS)`
-    // and `getProgramParameter(LINK_STATUS)` are the two calls that make a
-    // driver finish the work before answering, so querying each shader as it
-    // is made serialises eight programs that could have been compiled at once.
-    // The queries are all made at the end of this function instead; nothing
-    // between here and there depends on an answer, and a failure is reported
-    // with the same message from the same logs.
-    const pending = [];
-    const mk = (type, src) => {
-        const s = gl.createShader(type);
-        gl.shaderSource(s, src); gl.compileShader(s);
-        return s;
-    };
-    // ...and the shaders are kept per program so a link failure can say WHICH
-    // of the two did not compile, which is the message the old code gave.
-    const shadersOf = new Map();
-    const attach = (p, type, src) => {
-        const sh = mk(type, src);
-        gl.attachShader(p, sh);
-        if (!shadersOf.has(p)) shadersOf.set(p, []);
-        shadersOf.get(p).push(sh);
-        return sh;
-    };
-    const later = (name, p) => { pending.push([name, p]); return p; };
-    const linkFailure = (name, p) => {
-        for (const sh of shadersOf.get(p) || []) {
-            if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-                return name + ': ' + gl.getShaderInfoLog(sh);
-            }
-        }
-        if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
-            return name + ': ' + (gl.getProgramInfoLog(p) || 'link failed with no log');
-        }
-        return null;
-    };
-    prog = gl.createProgram();
-    attach(prog, gl.VERTEX_SHADER, VS);
-    attach(prog, gl.FRAGMENT_SHADER, FS);
-    gl.linkProgram(prog); later('prog', prog);
-    gl.useProgram(prog);
-    buf = gl.createBuffer();
-    locPos = gl.getAttribLocation(prog, 'aPos');
-    locZ = gl.getAttribLocation(prog, 'aZ');
-    locCol = gl.getAttribLocation(prog, 'aCol');
-    prog3 = gl.createProgram();
-    attach(prog3, gl.VERTEX_SHADER, VS3D);
-    attach(prog3, gl.FRAGMENT_SHADER, FS);
-    gl.linkProgram(prog3); later('prog3', prog3);
+    prog = null; buf = null; locPos = -1; locZ = -1; locCol = -1;
+    prog3 = null; progInk = null; progTube = null; progAO = null; progBlur = null; progCopy = null;
+    progStations = null; stationLinkError = null; stationProgAttempted = false;
+    occExtChecked = false; occOk = false;
     buf3 = trackGL(gl.createBuffer());
-    // THE STATION PROGRAM, WHICH IS ALLOWED TO FAIL. It is the same shader fed
-    // a different way (see VS3D_STATIONS) and nothing draws with it yet, so a
-    // driver that will not compile it must not take the whole painter down with
-    // it - progStations stays null and the shipped path is untouched. The
-    // reason is kept, because "it did not link" with no message is a day lost.
-    progStations = null;
-    stationLinkError = null;
-    // ...and it is still allowed to fail, which is now decided at the end
-    // beside every other program's answer - see the loop there.
-    const psTry = gl.createProgram();
-    attach(psTry, gl.VERTEX_SHADER, VS3D_STATIONS);
-    attach(psTry, gl.FRAGMENT_SHADER, FS);
-    gl.linkProgram(psTry);
-    progStations = psTry;
     // A NEW CONTEXT INVALIDATES EVERY OBJECT THE OLD ONE OWNED. The buffers
     // below are recreated here, but the textures are made lazily and their
     // creators both short-circuit when the handle is already set - so after a
@@ -3609,47 +3655,11 @@ function initGL(cv, opts) {
     edgeCount = 0;
     residentHasContacts = false;
     residentPluginKey = '';
-    progTube = gl.createProgram();
-    // EARLY-Z, IF THE DRIVER WILL ALLOW IT. The extension has to be enabled on
-    // the context before a shader may #extension it; where it is missing the
-    // placeholder becomes nothing and the shader is the ordinary one, correct
-    // and slower. The vertex shader's conservative quad depth is harmless
-    // either way - it is the true nearest depth of the capsule.
-    const consDepth = !!gl.getExtension('EXT_conservative_depth');
-    const fsTube = FSTUBE
-        .replace('__CONSEXT__', consDepth
-            ? '#extension GL_EXT_conservative_depth : enable' : '')
-        .replace('__CONSDECL__', consDepth
-            ? 'layout (depth_greater) out float gl_FragDepth;' : '');
-    attach(progTube, gl.VERTEX_SHADER, VSTUBE);
-    attach(progTube, gl.FRAGMENT_SHADER, fsTube);
-    gl.linkProgram(progTube); later('progTube', progTube);
     bufTube = trackGL(gl.createBuffer());
     tubeCount = 0;
-    // R32F HAS TO BE ASKED FOR. Float TEXTURES are core in WebGL2, but making
-    // one a RENDER target is not - without this extension the prepass
-    // framebuffer comes back incomplete and the occlusion silently does
-    // nothing, which looks like flat colour rather than like an error.
-    occOk = !!gl.getExtension('EXT_color_buffer_float');
     zFbo = null; zTex = null; zRb = null; aoFbo = null; aoTex = null;
     aoFbo2 = null; aoTex2 = null;
     occW = 0; occH = 0;
-    progAO = gl.createProgram();
-    attach(progAO, gl.VERTEX_SHADER, VSQUAD);
-    attach(progAO, gl.FRAGMENT_SHADER, FSAO);
-    gl.linkProgram(progAO); later('progAO', progAO);
-    progBlur = gl.createProgram();
-    attach(progBlur, gl.VERTEX_SHADER, VSQUAD);
-    attach(progBlur, gl.FRAGMENT_SHADER, FBLUR);
-    gl.linkProgram(progBlur); later('progBlur', progBlur);
-    progCopy = gl.createProgram();
-    attach(progCopy, gl.VERTEX_SHADER, VSQUAD);
-    attach(progCopy, gl.FRAGMENT_SHADER, FSCOPY);
-    gl.linkProgram(progCopy); later('progCopy', progCopy);
-    progInk = gl.createProgram();
-    attach(progInk, gl.VERTEX_SHADER, VSINK);
-    attach(progInk, gl.FRAGMENT_SHADER, FSINK);
-    gl.linkProgram(progInk); later('progInk', progInk);
     bufInk = trackGL(gl.createBuffer());
     // SIX VERTICES FROM FOUR CORNERS.
     //
@@ -3671,23 +3681,12 @@ function initGL(cv, opts) {
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,
         new Uint8Array([0, 1, 2, 0, 2, 3]), gl.STATIC_DRAW);
 
-    // NOW ASK. Every program above has been linked; these are the first calls
-    // that make the driver finish, and by making them together the eight
-    // compiles overlap instead of queueing behind each other's answers.
-    for (const [name, p] of pending) {
-        const why = linkFailure(name, p);
-        if (why) throw new Error(why);
-    }
-    // ...and the station program's failure is not fatal: it is the same shader
-    // fed a different way, nothing draws with it unless it is there, and a
-    // driver that will not take it must not take the whole painter down. The
-    // reason is kept, because "it did not link" with no message is a day lost.
-    const stationWhy = linkFailure('stations', progStations);
-    if (stationWhy) { stationLinkError = stationWhy; progStations = null; }
+    if (stationDraw) ensureStationProg();
     return true;
 }
 
 function paintGPU(cv, faces, zMin, zMax, useDepth) {
+    ensureLegacyProg();
     activeVX = 0; activeVY = 0; activeW = cv.width; activeH = cv.height;
     const data = new Float32Array(faces.length * 6 * 6);   // 2 triangles x 6 floats
     let o = 0;
@@ -6956,6 +6955,7 @@ function runOcclusion(cv, o) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, aoFbo);
         setActiveViewport(0, 0, activeW, activeH);
         gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
+        ensureOccProgs(false);
         gl.useProgram(progAO);
         const ua = (nm, v) => gl.uniform1f(uLoc(progAO, nm), v);
         gl.activeTexture(gl.TEXTURE4);
@@ -8673,7 +8673,10 @@ function clearResidentStations() {
  * moment a reader can reach it, "which one drew this" becomes a question every
  * bug report has to answer first.
  */
-function setStationDraw(on) { stationDraw = !!on; }
+function setStationDraw(on) {
+    stationDraw = !!on;
+    if (stationDraw && gl) ensureStationProg();
+}
 
 // WHAT EACH PROGRAM'S UNIFORMS WERE LAST SET TO, kept on this side of the
 // context: program -> Map(name -> [setter, args]). Filled by the wrappers
@@ -8795,6 +8798,8 @@ function drawResident(cv, prm, prmAO) {
     const P0 = prm || defaultParams();
     if (P0.ortho !== undefined) setOrtho(P0.ortho);
     if (!resident) return;              // nothing built yet; the caller builds
+    if (stationDraw) ensureStationProg();
+    ensureCartoonProgs(!!(P0.ink || residentHasContacts));
     // 🔴 ONE DRAW PATH, TWO WAYS OF FEEDING IT. The station program is the same
     // shader reading its geometry from a texture instead of from the instance
     // row (see VS3D_STATIONS), so everything below - the AO prepass, the ink,
@@ -8996,7 +9001,7 @@ function drawResident(cv, prm, prmAO) {
         for (const l of bound) gl.vertexAttribDivisor(l, 0);
     }
     if (sp.ink || residentHasContacts) drawInk(cv, sp);
-    gl.useProgram(prog);
+    if (prog) gl.useProgram(prog);
 }
 
 // The outline, over the depth buffer the fills just wrote. Nothing is uploaded
@@ -9007,6 +9012,7 @@ function drawResident(cv, prm, prmAO) {
 function drawInk(cv, prm) {
     const spI = prm || defaultParams();
     if (!edgeCount) return;
+    if (!progInk) ensureCartoonProgs(true);
     gl.useProgram(progInk);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LESS);
@@ -11868,6 +11874,7 @@ function drawTube(cv, renderer, prm) {
     const dw = (prm && prm.displayWidth > 0 ? prm.displayWidth : 0)
         || renderer.displayWidth || activeW;
     const ratio = dw > 0 ? activeW / dw : 1;
+    ensureTubeProg();
     gl.useProgram(progTube);
     setActiveViewport(activeVX, activeVY, activeW, activeH, true);
     gl.uniform2f(uLoc(progTube, 'uViewportOrg'), activeVX, activeVY);
@@ -12001,6 +12008,7 @@ function drawTube(cv, renderer, prm) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         setActiveViewport(activeVX, activeVY, activeW, activeH, true);
         gl.disable(gl.DEPTH_TEST);
+        ensureOccProgs(true);
         gl.useProgram(progCopy);
         gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, cTex);
@@ -12026,6 +12034,10 @@ function drawTube(cv, renderer, prm) {
 // at any density. It resized on the first AO frame and again on every canvas
 // resize, which is exactly the frame anyone looks at.
 function ensureOcc(w, h) {
+    if (!occExtChecked) {
+        occExtChecked = true;
+        occOk = !!gl.getExtension('EXT_color_buffer_float');
+    }
     if (!occOk) return false;
     occW = w; occH = h;
     if (zFbo && occTexW >= w && occTexH >= h) return true;
@@ -13343,6 +13355,8 @@ function clearGL() {
     bufVaoMap.clear();
     clearGpuFences();
     gl = null; spareMesh = null; meshCache.clear();
+    prog = null; prog3 = null; progStations = null; progInk = null; progTube = null; progAO = null; progBlur = null; progCopy = null;
+    stationLinkError = null; stationProgAttempted = false; occExtChecked = false; occOk = false;
     spareTube = null; tubeCache.clear(); tubeLive = null; tubeSig = null; tubeOwner = null; tubeCount = 0;
     lastFillBytes = 0; lastEdgeBytes = 0; appOwner = null; appPalSig = ''; appResized = false; visStamp = ''; visStateStamp = '';
     ownerHandoffTimes = []; directSuppressUntil = 0; lastRenderOwner = null; directRadius = '';
@@ -13366,15 +13380,14 @@ function getEdgeCount() { return edgeCount; }
 let availCache = null;
 function available() {
     if (availCache !== null) return availCache;
-    if (typeof document === 'undefined') { availCache = false; return false; }
+    if (typeof document === 'undefined' || typeof window === 'undefined') {
+        availCache = false; return false;
+    }
+    if (typeof window.WebGL2RenderingContext !== 'function') {
+        availCache = false; return false;
+    }
     try {
-        const c = document.createElement('canvas');
-        const g = c.getContext('webgl2');
-        if (g) {
-            const ext = g.getExtension('WEBGL_lose_context');
-            if (ext) ext.loseContext();
-        }
-        availCache = !!g;
+        availCache = ensureAppCanvasAndGL();
     } catch (e) { availCache = false; }
     return availCache;
 }
@@ -13386,7 +13399,7 @@ window.py2dmolCartoonGPU = {
     build: 'plate-plain-2',
     // WHETHER THE STATION SHADER IS USABLE ON THIS DRIVER, and why not when it
     // is not. Nothing draws with it yet; this is what the gate reads.
-    stationProgram: () => ({ linked: !!progStations, error: stationLinkError }),
+    stationProgram: () => { if (gl) ensureStationProg(); return { linked: !!progStations, error: stationLinkError }; },
     stationMeshOf, stationMeshNow, makeResidentStations,
     installStations, updateStations,
     clearResidentStations, setStationDraw,
