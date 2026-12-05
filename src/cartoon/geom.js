@@ -7351,22 +7351,1041 @@ function _grEnsure(need) {
     _grStThin = new Uint8Array(_grStCap);
 }
 
+// Module-level scratch for drawRun and its helpers (non-reentrant, per-interval).
+const _drArrowCum = new Float64Array(17);
+const _drTmpP = [0, 0, 0];
+const _drMA = [0, 0, 0];
+const _drMB = [0, 0, 0];
+const _drNTanA = [0, 0, 0];
+const _drNTanB = [0, 0, 0];
+const _drUs = [];
+const _drTmpList = [];
+const _drCutSet = [];
+let _drSeamIdx = -1;
+let _drRimIdx = -1;
+
+function _drWrapIdx(k, lo, hi, span, cyclic) {
+    return cyclic
+        ? lo + (((k - lo) % span) + span) % span
+        : (k < lo ? lo : (k > hi ? hi : k));
+}
+
+function _drOrtho(vx, vy, vz, tv) {
+    const d = vx * tv[0] + vy * tv[1] + vz * tv[2];
+    const x = vx - tv[0] * d;
+    const y = vy - tv[1] * d;
+    const z = vz - tv[2] * d;
+    const l = len3(x, y, z);
+    return l > 1e-6 ? [x / l, y / l, z / l] : null;
+}
+
+function _drNaTanAt(rotated, i, lo, hi, span, cyclic) {
+    const p0 = rotated[_drWrapIdx(i - 1, lo, hi, span, cyclic)];
+    const p1 = rotated[_drWrapIdx(i, lo, hi, span, cyclic)];
+    const p2 = rotated[_drWrapIdx(i + 1, lo, hi, span, cyclic)];
+    const x0 = p1.x - p0.x, y0 = p1.y - p0.y, z0 = p1.z - p0.z;
+    const x1 = p2.x - p1.x, y1 = p2.y - p1.y, z1 = p2.z - p1.z;
+    const l0 = len3(x0, y0, z0), l1 = len3(x1, y1, z1);
+    if (l0 < 1e-9 && l1 < 1e-9) return null;
+    const d0x = l0 > 1e-9 ? x0 / l0 : 0, d0y = l0 > 1e-9 ? y0 / l0 : 0, d0z = l0 > 1e-9 ? z0 / l0 : 0;
+    const d1x = l1 > 1e-9 ? x1 / l1 : 0, d1y = l1 > 1e-9 ? y1 / l1 : 0, d1z = l1 > 1e-9 ? z1 / l1 : 0;
+    const sx = d0x + d1x, sy = d0y + d1y, sz = d0z + d1z;
+    const sl = len3(sx, sy, sz);
+    if (sl < 1e-9) return l1 > 1e-9 ? [d1x, d1y, d1z] : [d0x, d0y, d0z];
+    return [sx / sl, sy / sl, sz / sl];
+}
+
+function _drNaAxisAt(i, n, pairOf, naPos) {
+    const pts = [];
+    for (let d = -NA_AXIS_WIN; d <= NA_AXIS_WIN; d++) {
+        const k = i + d;
+        if (k < 0 || k >= n) continue;
+        const q = pairOf[k];
+        if (q < 0 || q >= n) continue;
+        const u = naPos[k], v = naPos[q];
+        pts.push([(u.x + v.x) / 2, (u.y + v.y) / 2, (u.z + v.z) / 2]);
+    }
+    if (pts.length < 2) return null;
+    let cx = 0, cy = 0, cz = 0;
+    for (const q of pts) { cx += q[0]; cy += q[1]; cz += q[2]; }
+    cx /= pts.length; cy /= pts.length; cz /= pts.length;
+    let vx = pts[pts.length - 1][0] - cx;
+    let vy = pts[pts.length - 1][1] - cy;
+    let vz = pts[pts.length - 1][2] - cz;
+    if (len3(vx, vy, vz) < 1e-9) { vx = 1; vy = 0; vz = 0; }
+    for (let it = 0; it < 8; it++) {
+        let nx = 0, ny = 0, nz = 0;
+        for (const q of pts) {
+            const dx = q[0] - cx, dy = q[1] - cy, dz = q[2] - cz;
+            const w = dx * vx + dy * vy + dz * vz;
+            nx += dx * w; ny += dy * w; nz += dz * w;
+        }
+        const nl = len3(nx, ny, nz);
+        if (nl < 1e-12) break;
+        vx = nx / nl; vy = ny / nl; vz = nz / nl;
+    }
+    return [vx, vy, vz];
+}
+
+function _drBaseDirAt(i, tv, n, lo, hi, span, cyclic, pairOf, naPos, baseFramesRot, positionTypes) {
+    if (baseFramesRot) {
+        const o = i * 6;
+        const x = baseFramesRot[o], y = baseFramesRot[o + 1], z = baseFramesRot[o + 2];
+        const l = len3(x, y, z);
+        if (l > 1e-6) return [x / l, y / l, z / l];
+    }
+    const j = pairOf[i];
+    const ax = j >= 0 && j < n ? _drNaAxisAt(i, n, pairOf, naPos) : null;
+    if (ax) {
+        const q = naPos[j], pI = naPos[i];
+        let rx = (pI.x + q.x) / 2 - pI.x;
+        let ry = (pI.y + q.y) / 2 - pI.y;
+        let rz = (pI.z + q.z) / 2 - pI.z;
+        const ad = rx * ax[0] + ry * ax[1] + rz * ax[2];
+        rx -= ax[0] * ad; ry -= ax[1] * ad; rz -= ax[2] * ad;
+        const rt = rx * tv[0] + ry * tv[1] + rz * tv[2];
+        rx -= tv[0] * rt; ry -= tv[1] * rt; rz -= tv[2] * rt;
+        const rl = len3(rx, ry, rz);
+        if (rl > 1e-6) {
+            rx /= rl; ry /= rl; rz /= rl;
+            const bx2 = tv[1] * rz - tv[2] * ry;
+            const by2 = tv[2] * rx - tv[0] * rz;
+            const bz2 = tv[0] * ry - tv[1] * rx;
+            const co = positionTypes[i] === 'D' ? NA_BASE_DIR_D : NA_BASE_DIR_R;
+            const dx = tv[0] * co[0] + rx * co[1] + bx2 * co[2];
+            const dy = tv[1] * co[0] + ry * co[1] + by2 * co[2];
+            const dz = tv[2] * co[0] + rz * co[1] + bz2 * co[2];
+            const dl = len3(dx, dy, dz);
+            if (dl > 1e-6) return [dx / dl, dy / dl, dz / dl];
+        }
+    }
+    const a = _drWrapIdx(i - 1, lo, hi, span, cyclic);
+    const b = _drWrapIdx(i + 1, lo, hi, span, cyclic);
+    if (a === b) return null;
+    const pA = naPos[a], pB = naPos[i], pC = naPos[b];
+    let cx = pA.x - 2 * pB.x + pC.x;
+    let cy = pA.y - 2 * pB.y + pC.y;
+    let cz = pA.z - 2 * pB.z + pC.z;
+    const cd = cx * tv[0] + cy * tv[1] + cz * tv[2];
+    cx -= tv[0] * cd; cy -= tv[1] * cd; cz -= tv[2] * cd;
+    const cl = len3(cx, cy, cz);
+    if (cl < 1e-6) return null;
+    cx /= cl; cy /= cl; cz /= cl;
+    const bx = tv[1] * cz - tv[2] * cy;
+    const by = tv[2] * cx - tv[0] * cz;
+    const bz = tv[0] * cy - tv[1] * cx;
+    const co = positionTypes[i] === 'D' ? NA_LOCAL_DIR_D : NA_LOCAL_DIR_R;
+    const dx = tv[0] * co[0] + cx * co[1] + bx * co[2];
+    const dy = tv[1] * co[0] + cy * co[1] + by * co[2];
+    const dz = tv[2] * co[0] + cz * co[1] + bz * co[2];
+    const dl = len3(dx, dy, dz);
+    return dl > 1e-6 ? [dx / dl, dy / dl, dz / dl] : null;
+}
+
+function _drBuildNASides(sides, lo, hi, span, cyclic, n, rotated, pairOf, naPos, baseFramesRot, positionTypes, naFrames, renderer) {
+    const ntRaw = Number(renderer.cartoonNaTrack);
+    const naTrack = Number.isFinite(ntRaw) ? Math.min(1, Math.max(0, ntRaw)) : NA_TRACK_DEFAULT;
+    let prevT = null;
+    let s = null;
+    for (let k = 0; k < sides.length; k++) {
+        const tv = _drNaTanAt(rotated, lo + k, lo, hi, span, cyclic);
+        if (!tv) continue;
+        const pairIdx = pairOf[lo + k];
+        let pairSide = null;
+        if (pairIdx >= 0 && pairIdx < n) {
+            const aPair = rotated[lo + k], bPair = rotated[pairIdx];
+            const towardPair = _drOrtho(bPair.x - aPair.x, bPair.y - aPair.y, bPair.z - aPair.z, tv);
+            if (towardPair) {
+                pairSide = [
+                    towardPair[1] * tv[2] - towardPair[2] * tv[1],
+                    towardPair[2] * tv[0] - towardPair[0] * tv[2],
+                    towardPair[0] * tv[1] - towardPair[1] * tv[0],
+                ];
+            }
+        }
+        const hasPairFrame = !!pairSide;
+        if (pairSide) s = pairSide;
+        if (!s) {
+            if (pairIdx >= 0 && pairIdx < n) {
+                const a = rotated[lo + k], b = rotated[pairIdx];
+                const pv = _drOrtho(b.x - a.x, b.y - a.y, b.z - a.z, tv);
+                if (pv) {
+                    s = [
+                        pv[1] * tv[2] - pv[2] * tv[1],
+                        pv[2] * tv[0] - pv[0] * tv[2],
+                        pv[0] * tv[1] - pv[1] * tv[0],
+                    ];
+                }
+            }
+            if (!s) {
+                const sv0 = sides[k];
+                s = _drOrtho(sv0[0], sv0[1], sv0[2], tv);
+            }
+            if (!s) { prevT = tv; continue; }
+        } else if (prevT && !hasPairFrame) {
+            const ax = prevT[1] * tv[2] - prevT[2] * tv[1];
+            const ay = prevT[2] * tv[0] - prevT[0] * tv[2];
+            const az = prevT[0] * tv[1] - prevT[1] * tv[0];
+            const sn = len3(ax, ay, az);
+            if (sn > 1e-9) {
+                const ux = ax / sn, uy = ay / sn, uz = az / sn;
+                const ang = Math.atan2(sn, prevT[0] * tv[0] + prevT[1] * tv[1] + prevT[2] * tv[2]);
+                const ca = Math.cos(ang), sa = Math.sin(ang);
+                const dt = ux * s[0] + uy * s[1] + uz * s[2];
+                const cx = uy * s[2] - uz * s[1];
+                const cy = uz * s[0] - ux * s[2];
+                const cz = ux * s[1] - uy * s[0];
+                s = [
+                    s[0] * ca + cx * sa + ux * dt * (1 - ca),
+                    s[1] * ca + cy * sa + uy * dt * (1 - ca),
+                    s[2] * ca + cz * sa + uz * dt * (1 - ca),
+                ];
+            }
+            const o = _drOrtho(s[0], s[1], s[2], tv);
+            if (o) s = o;
+        }
+        if (naTrack > 0 && !hasPairFrame) {
+            const j2 = pairOf[lo + k];
+            if (j2 >= 0 && j2 < n) {
+                const a2 = rotated[lo + k], b2 = rotated[j2];
+                const tgt = _drBaseDirAt(lo + k, tv, n, lo, hi, span, cyclic, pairOf, naPos, baseFramesRot, positionTypes);
+                const pv2 = tgt
+                    ? _drOrtho(tgt[0], tgt[1], tgt[2], tv)
+                    : _drOrtho(b2.x - a2.x, b2.y - a2.y, b2.z - a2.z, tv);
+                if (pv2) {
+                    let gx = pv2[1] * tv[2] - pv2[2] * tv[1];
+                    let gy = pv2[2] * tv[0] - pv2[0] * tv[2];
+                    let gz = pv2[0] * tv[1] - pv2[1] * tv[0];
+                    const gl = len3(gx, gy, gz);
+                    if (gl > 1e-6) {
+                        gx /= gl; gy /= gl; gz /= gl;
+                        const cosA = Math.max(-1, Math.min(1, s[0] * gx + s[1] * gy + s[2] * gz));
+                        const crx = s[1] * gz - s[2] * gy;
+                        const cry = s[2] * gx - s[0] * gz;
+                        const crz = s[0] * gy - s[1] * gx;
+                        const sinA = crx * tv[0] + cry * tv[1] + crz * tv[2];
+                        const ang = Math.atan2(sinA, cosA) * naTrack;
+                        const ca2 = Math.cos(ang), sa2 = Math.sin(ang);
+                        const dt2 = tv[0] * s[0] + tv[1] * s[1] + tv[2] * s[2];
+                        const kx = tv[1] * s[2] - tv[2] * s[1];
+                        const ky = tv[2] * s[0] - tv[0] * s[2];
+                        const kz = tv[0] * s[1] - tv[1] * s[0];
+                        const o2 = _drOrtho(
+                            s[0] * ca2 + kx * sa2 + tv[0] * dt2 * (1 - ca2),
+                            s[1] * ca2 + ky * sa2 + tv[1] * dt2 * (1 - ca2),
+                            s[2] * ca2 + kz * sa2 + tv[2] * dt2 * (1 - ca2),
+                            tv,
+                        );
+                        if (o2) s = o2;
+                    }
+                }
+            }
+        }
+        if (k > 0 && sides[k - 1] && !hasPairFrame) {
+            const pS = sides[k - 1];
+            const cs = Math.max(-1, Math.min(1, pS[0] * s[0] + pS[1] * s[1] + pS[2] * s[2]));
+            const turn = Math.acos(cs);
+            if (turn > NA_TWIST_MAX) {
+                const sgn = (tv[0] * (pS[1] * s[2] - pS[2] * s[1])
+                    + tv[1] * (pS[2] * s[0] - pS[0] * s[2])
+                    + tv[2] * (pS[0] * s[1] - pS[1] * s[0])) < 0 ? -1 : 1;
+                const a2 = sgn * NA_TWIST_MAX;
+                const ca3 = Math.cos(a2), sa3 = Math.sin(a2);
+                const dt3 = tv[0] * pS[0] + tv[1] * pS[1] + tv[2] * pS[2];
+                const kx3 = tv[1] * pS[2] - tv[2] * pS[1];
+                const ky3 = tv[2] * pS[0] - tv[0] * pS[2];
+                const kz3 = tv[0] * pS[1] - tv[1] * pS[0];
+                const capped = _drOrtho(
+                    pS[0] * ca3 + kx3 * sa3 + tv[0] * dt3 * (1 - ca3),
+                    pS[1] * ca3 + ky3 * sa3 + tv[1] * dt3 * (1 - ca3),
+                    pS[2] * ca3 + kz3 * sa3 + tv[2] * dt3 * (1 - ca3),
+                    tv,
+                );
+                if (capped) s = capped;
+            }
+        }
+        sides[k] = s;
+        naFrames[lo + k] = { s: [s[0], s[1], s[2]], t: [tv[0], tv[1], tv[2]] };
+        prevT = tv;
+    }
+    let finalSide = null;
+    for (let k = 0; k < sides.length; k++) {
+        let sv = sides[k];
+        if (!sv) continue;
+        if (finalSide && (sv[0] * finalSide[0] + sv[1] * finalSide[1] + sv[2] * finalSide[2]) < 0) {
+            sv = [-sv[0], -sv[1], -sv[2]];
+            sides[k] = sv;
+        }
+        finalSide = sv;
+        const f = naFrames[lo + k];
+        if (f) f.s = [sv[0], sv[1], sv[2]];
+        if (renderer._naDebug && f) {
+            (renderer._naFrame || (renderer._naFrame = {}))[lo + k] = {
+                s: [sv[0], sv[1], sv[2]],
+                t: [f.t[0], f.t[1], f.t[2]],
+                p: [rotated[lo + k].x, rotated[lo + k].y, rotated[lo + k].z],
+                j: pairOf[lo + k],
+            };
+        }
+    }
+}
+
+function _drElRunsAlign(sides, lo, hi, span, cyclic, sec, sheetSides) {
+    const seen = new Uint8Array(span);
+    const elems = [];
+    for (let i = lo; i <= hi; i++) {
+        if (!(sec[i] === 'H' || (sec[i] === 'E' && sheetSides && sheetSides[i])) || seen[i - lo]) continue;
+        let s0 = i;
+        if (cyclic) {
+            let g = 0;
+            while (g++ < span) {
+                const pw = _drWrapIdx(s0 - 1, lo, hi, span, true);
+                if (!(sec[pw] === 'H' || (sec[pw] === 'E' && sheetSides && sheetSides[pw]))) break;
+                s0 = pw;
+            }
+        } else {
+            while (s0 > lo) {
+                const pw = s0 - 1;
+                if (!(sec[pw] === 'H' || (sec[pw] === 'E' && sheetSides && sheetSides[pw]))) break;
+                s0 = pw;
+            }
+        }
+        const list = [];
+        let j = s0;
+        let g = 0;
+        while ((sec[j] === 'H' || (sec[j] === 'E' && sheetSides && sheetSides[j])) && !seen[j - lo] && g++ <= span) {
+            seen[j - lo] = 1;
+            list.push(j);
+            if (!cyclic && j >= hi) break;
+            j = cyclic ? _drWrapIdx(j + 1, lo, hi, span, true) : j + 1;
+        }
+        if (list.length) elems.push(list);
+    }
+    for (let ei = 0; ei < elems.length; ei++) {
+        const el = elems[ei];
+        for (let k = 1; k < el.length; k++) {
+            const a = sides[el[k - 1] - lo];
+            const b = sides[el[k] - lo];
+            if (!a || !b) continue;
+            if (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] < 0) {
+                sides[el[k] - lo] = [-b[0], -b[1], -b[2]];
+            }
+        }
+    }
+}
+
+function _drBuildRunSides(lo, hi, span, cyclic, isProt, ctx) {
+    const { sideOf, sheetSides, sec, n, rotated, pairOf, naPos, baseFramesRot, positionTypes, naFrames, renderer } = ctx;
+    const sides = new Array(span);
+    let firstDef = -1;
+    for (let j = 0, i = lo; i <= hi; i++, j++) {
+        const s = sideOf(i, lo, hi, cyclic);
+        sides[j] = s;
+        if (firstDef < 0 && s) firstDef = j;
+    }
+    if (firstDef > 0) {
+        const defS = sides[firstDef];
+        for (let j = 0; j < firstDef; j++) sides[j] = defS;
+    }
+    let prevSide = null;
+    for (let j = 0; j < sides.length; j++) {
+        let sv = sides[j] || prevSide || [0, 0, 1];
+        if (prevSide && (sv[0] * prevSide[0] + sv[1] * prevSide[1] + sv[2] * prevSide[2]) < 0) {
+            sv = [-sv[0], -sv[1], -sv[2]];
+        }
+        sides[j] = sv;
+        prevSide = sv;
+    }
+    if (!isProt) {
+        _drBuildNASides(sides, lo, hi, span, cyclic, n, rotated, pairOf, naPos, baseFramesRot, positionTypes, naFrames, renderer);
+    }
+    let fromSheet = null;
+    if (isProt && sheetSides) {
+        fromSheet = new Uint8Array(hi - lo + 1);
+        let prevSh = null;
+        for (let i = lo; i <= hi; i++) {
+            const k = i - lo;
+            const sv0 = sheetSides[i];
+            if (!sv0) { prevSh = null; continue; }
+            let sv = sv0;
+            if (prevSh && (sv[0] * prevSh[0] + sv[1] * prevSh[1] + sv[2] * prevSh[2]) < 0) {
+                sv = [-sv[0], -sv[1], -sv[2]];
+            }
+            sides[k] = sv;
+            fromSheet[k] = 1;
+            prevSh = sv;
+        }
+    }
+    if (FLAT_SHEETS) {
+        let src = null;
+        for (let i = lo; i <= hi; i++) {
+            if (sec[i] !== 'E') continue;
+            if (fromSheet && fromSheet[i - lo]) continue;
+            if (!src) src = sides.slice();
+            let ax = 0, ay = 0, az = 0;
+            for (let j = i - SHEET_SMOOTH; j <= i + SHEET_SMOOTH; j++) {
+                if (j < lo || j > hi || sec[j] !== 'E') continue;
+                const v = src[j - lo];
+                ax += v[0]; ay += v[1]; az += v[2];
+            }
+            const m = len3(ax, ay, az);
+            if (m > 1e-9) sides[i - lo] = [ax / m, ay / m, az / m];
+        }
+    }
+    if (isProt) {
+        _drElRunsAlign(sides, lo, hi, span, cyclic, sec, sheetSides);
+    }
+    return sides;
+}
+
+function _drHalfW(isProt, naWidthA, widthScale, WIDTHS, sec, lo, hi, span, cyclic, j) {
+    if (!isProt) return naWidthA * widthScale;
+    const t = sec[_drWrapIdx(j, lo, hi, span, cyclic)];
+    return (WIDTHS[t] || WIDTHS.C) * widthScale;
+}
+
+function _drHalfT(rich, isProt, thickScale, hxRel, sec, lo, hi, span, cyclic, j) {
+    if (!rich || !isProt) return thickScale;
+    const t = sec[_drWrapIdx(j, lo, hi, span, cyclic)];
+    const k = t === 'H' ? hxRel : (RICH_TH_REL[t] !== undefined ? RICH_TH_REL[t] : RICH_TH_REL.C);
+    return thickScale * k;
+}
+
+function _drIsArrowInterval(arrowsOn, isProt, cyclic, lo, hi, span, sec, j) {
+    if (!arrowsOn || !isProt) return false;
+    if (cyclic) {
+        if (j < lo || j > hi) return false;
+        return sec[j] === 'E'
+            && sec[_drWrapIdx(j + 1, lo, hi, span, true)] === 'E'
+            && sec[_drWrapIdx(j + 2, lo, hi, span, true)] !== 'E';
+    }
+    return j >= lo && j + 1 <= hi
+        && sec[j] === 'E' && sec[j + 1] === 'E'
+        && (j + 2 > hi || sec[j + 2] !== 'E');
+}
+
+function _drSameElem(j, t, cyclic, lo, hi, closeSeg, bbSeg, colors, vis, isProt, sec) {
+    if (cyclic) {
+        if (j < lo || j > hi) return false;
+        const jN = j === hi ? lo : j + 1;
+        const sIdx = j === hi ? closeSeg : bbSeg[j];
+        if (sIdx < 0 || !colors[sIdx]) return false;
+        if (!vis(j) || !vis(jN)) return false;
+        if (!isProt) return false;
+        return sec[j] === t && sec[jN] === t;
+    }
+    if (j < lo || j >= hi) return false;
+    const sIdx = bbSeg[j];
+    if (sIdx < 0 || !colors[sIdx]) return false;
+    if (!vis(j) || !vis(j + 1)) return false;
+    if (!isProt) return false;
+    return sec[j] === t && sec[j + 1] === t;
+}
+
+function _drFlushTubeRun(tubeRun, registerJoint, prims) {
+    if (tubeRun && tubeRun.pts.length >= 2) {
+        const pts = tubeRun.pts;
+        const cuts = [0];
+        for (let k = 1; k + 1 < pts.length; k++) {
+            const dPrev = pts[k][2] - pts[k - 1][2];
+            const dNext = pts[k + 1][2] - pts[k][2];
+            if (dPrev !== 0 && dNext !== 0 && (dPrev > 0) !== (dNext > 0)) cuts.push(k);
+        }
+        cuts.push(pts.length - 1);
+        for (let c = 0; c + 1 < cuts.length; c++) {
+            const a0 = cuts[c];
+            const e0 = cuts[c + 1];
+            if (e0 <= a0) continue;
+            const seg = pts.slice(a0, e0 + 1);
+            let zs = 0, ps = 0;
+            for (const q of seg) { zs += q[2]; ps += q[3]; }
+            const prim = {
+                kind: 'tube',
+                pts: seg,
+                gs0: tubeRun.i0 + (tubeRun.i1 - tubeRun.i0) * (a0 / Math.max(1, pts.length - 1)),
+                ext: (a0 === 0 && e0 === pts.length - 1) ? tubeRun.ext : null,
+                z: zs / seg.length,
+                pe: ps / seg.length,
+                c: tubeRun.c,
+                tubeA: tubeRun.tubeA,
+            };
+            registerJoint(a0 === 0 ? `R${tubeRun.i0}` : `T${tubeRun.i0}_${a0}`, prim);
+            registerJoint(e0 === pts.length - 1 ? `R${tubeRun.i1}` : `T${tubeRun.i0}_${e0}`, prim);
+            prims.push(prim);
+        }
+    }
+    return null;
+}
+
+function _drTanAtInto(at, lo, hi, span, cyclic, j, out) {
+    const q1 = at(_drWrapIdx(j - 1, lo, hi, span, cyclic));
+    const q2 = at(_drWrapIdx(j + 1, lo, hi, span, cyclic));
+    if (!cyclic && j - 2 < lo && j + 3 <= hi) {
+        const p0 = at(j), pa = at(j + 1), pb = at(j + 2), pc = at(j + 3);
+        out[0] = HT1_A * (pa.x - p0.x) + HT1_B * (pb.x - p0.x) + HT1_C * (pc.x - p0.x);
+        out[1] = HT1_A * (pa.y - p0.y) + HT1_B * (pb.y - p0.y) + HT1_C * (pc.y - p0.y);
+        out[2] = HT1_A * (pa.z - p0.z) + HT1_B * (pb.z - p0.z) + HT1_C * (pc.z - p0.z);
+        return;
+    }
+    if (!cyclic && j + 2 > hi && j - 3 >= lo) {
+        const p0 = at(j), pa = at(j - 1), pb = at(j - 2), pc = at(j - 3);
+        out[0] = -(HT1_A * (pa.x - p0.x) + HT1_B * (pb.x - p0.x) + HT1_C * (pc.x - p0.x));
+        out[1] = -(HT1_A * (pa.y - p0.y) + HT1_B * (pb.y - p0.y) + HT1_C * (pc.y - p0.y));
+        out[2] = -(HT1_A * (pa.z - p0.z) + HT1_B * (pb.z - p0.z) + HT1_C * (pc.z - p0.z));
+        return;
+    }
+    const q0w = at(_drWrapIdx(j - 2, lo, hi, span, cyclic));
+    const q3w = at(_drWrapIdx(j + 2, lo, hi, span, cyclic));
+    out[0] = HTAN_A * (q2.x - q1.x) + HTAN_B * (q3w.x - q0w.x);
+    out[1] = HTAN_A * (q2.y - q1.y) + HTAN_B * (q3w.y - q0w.y);
+    out[2] = HTAN_A * (q2.z - q1.z) + HTAN_B * (q3w.z - q0w.z);
+}
+
+function _drSideTanAtInto(sides, lo, hi, span, cyclic, t0, j, out) {
+    const q1 = sides[_drWrapIdx(j - 1, lo, hi, span, cyclic) - lo];
+    const q2 = sides[_drWrapIdx(j + 1, lo, hi, span, cyclic) - lo];
+    if (t0 === 'H') {
+        const jl = j - lo;
+        const nL = hi - lo;
+        if (jl - 2 < 0 && jl + 3 <= nL) {
+            const p0 = sides[jl], pa = sides[jl + 1], pb = sides[jl + 2], pc = sides[jl + 3];
+            out[0] = HT1_A * (pa[0] - p0[0]) + HT1_B * (pb[0] - p0[0]) + HT1_C * (pc[0] - p0[0]);
+            out[1] = HT1_A * (pa[1] - p0[1]) + HT1_B * (pb[1] - p0[1]) + HT1_C * (pc[1] - p0[1]);
+            out[2] = HT1_A * (pa[2] - p0[2]) + HT1_B * (pb[2] - p0[2]) + HT1_C * (pc[2] - p0[2]);
+            return;
+        }
+        if (jl + 2 > nL && jl - 3 >= 0) {
+            const p0 = sides[jl], pa = sides[jl - 1], pb = sides[jl - 2], pc = sides[jl - 3];
+            out[0] = -(HT1_A * (pa[0] - p0[0]) + HT1_B * (pb[0] - p0[0]) + HT1_C * (pc[0] - p0[0]));
+            out[1] = -(HT1_A * (pa[1] - p0[1]) + HT1_B * (pb[1] - p0[1]) + HT1_C * (pc[1] - p0[1]));
+            out[2] = -(HT1_A * (pa[2] - p0[2]) + HT1_B * (pb[2] - p0[2]) + HT1_C * (pc[2] - p0[2]));
+            return;
+        }
+        const q0w = sides[_drWrapIdx(j - 2, lo, hi, span, cyclic) - lo];
+        const q3w = sides[_drWrapIdx(j + 2, lo, hi, span, cyclic) - lo];
+        out[0] = HTAN_A * (q2[0] - q1[0]) + HTAN_B * (q3w[0] - q0w[0]);
+        out[1] = HTAN_A * (q2[1] - q1[1]) + HTAN_B * (q3w[1] - q0w[1]);
+        out[2] = HTAN_A * (q2[2] - q1[2]) + HTAN_B * (q3w[2] - q0w[2]);
+        return;
+    }
+    out[0] = 0.5 * (q2[0] - q1[0]);
+    out[1] = 0.5 * (q2[1] - q1[1]);
+    out[2] = 0.5 * (q2[2] - q1[2]);
+}
+
+function _drArrowSeamU(pa, pb, mA, mB, headFillsInterval, arrowBase, i, renderer) {
+    let arrowU = 0.5;
+    let headLen = 0;
+    const SN = 16;
+    const cum = _drArrowCum;
+    const tmpP = _drTmpP;
+    cum[0] = 0;
+    let px = 0, py = 0, pz = 0;
+    for (let k = 0; k <= SN; k++) {
+        hermiteV(pa, pb, mA, mB, k / SN, tmpP);
+        if (k > 0) {
+            cum[k] = cum[k - 1] + len3(tmpP[0] - px, tmpP[1] - py, tmpP[2] - pz);
+        }
+        px = tmpP[0]; py = tmpP[1]; pz = tmpP[2];
+    }
+    const total = cum[SN];
+    if (total > 1e-6) {
+        headLen = headFillsInterval ? total : Math.min(total * 0.85, ARROW_LEN_A);
+        if (headFillsInterval) {
+            arrowU = 0;
+        } else {
+            const target = total - headLen;
+            let k = SN;
+            while (k > 0 && cum[k - 1] > target) k--;
+            const c0 = cum[Math.max(0, k - 1)];
+            const c1 = cum[k];
+            const f = c1 > c0 ? (target - c0) / (c1 - c0) : 0;
+            arrowU = Math.min(0.98, Math.max(0.02, (k - 1 + f) / SN));
+        }
+    }
+    if (renderer._arrowProbe) {
+        renderer._arrowProbe.push({
+            i,
+            len: +headLen.toFixed(4),
+            w: +(arrowBase * RICH_ARROW_W).toFixed(4),
+            u: +arrowU.toFixed(4),
+            interval: +total.toFixed(4),
+        });
+    }
+    return arrowU;
+}
+
+function _drBuildUs(nsub0, arrowHead, dupSeam, dupRim, arrowU) {
+    const us = _drUs;
+    us.length = 0;
+    let seamIdx = -1;
+    let rimIdx = -1;
+    if (dupSeam || dupRim) {
+        const dups = (dupSeam ? 1 : 0) + (dupRim ? 1 : 0);
+        const seg = nsub0 - dups;
+        const list = _drTmpList;
+        list.length = 0;
+        let seamPos = -1;
+        if (dupSeam) {
+            const shaftN = Math.max(1, Math.floor(seg / 2));
+            const barbN = seg - shaftN;
+            for (let k = 0; k <= shaftN; k++) list.push(arrowU * k / shaftN);
+            seamPos = list.length - 1;
+            for (let k = 1; k <= barbN; k++) list.push(arrowU + (1 - arrowU) * k / barbN);
+        } else {
+            for (let k = 0; k <= seg; k++) list.push(k / seg);
+        }
+        for (let k = 0; k < list.length; k++) {
+            if (k === 0 && dupRim) { rimIdx = us.length; us.push(0); }
+            us.push(list[k]);
+            if (k === seamPos) { seamIdx = us.length - 1; us.push(list[k]); }
+        }
+        if (arrowHead && seamIdx < 0 && rimIdx >= 0) seamIdx = rimIdx;
+    } else if (arrowHead) {
+        us.push(0);
+        seamIdx = 0;
+        for (let k = 0; k < nsub0; k++) us.push(k / (nsub0 - 1));
+    } else {
+        for (let k = 0; k <= nsub0; k++) us.push(k / nsub0);
+    }
+    _drSeamIdx = seamIdx;
+    _drRimIdx = rimIdx;
+    return us.length - 1;
+}
+
+function _drEvalStationsGpu(
+    pa, pb, mA, mB, nTanA, nTanB, s1, s2, kvx, kvy, kvz, q0, naSlerp,
+    profiled, hw, ht, hwA, hwB, htA, htB,
+    arrowHead, arrowBase, arrowU, tipHW, startStep, dupRim, nsub0, hwRim, htRim,
+    persp, fl, scale, us, nsub, seamIdx, rimIdx, centres
+) {
+    _grEnsure(nsub + 1);
+    let naFa = 0, naFs = 0;
+    if (naSlerp) {
+        let fd = s1[0] * s2[0] + s1[1] * s2[1] + s1[2] * s2[2];
+        if (fd > 1) fd = 1; else if (fd < -1) fd = -1;
+        naFa = Math.acos(fd);
+        naFs = Math.sin(naFa);
+    }
+    let stWriteIdx = 0;
+    for (let sk = 0; sk <= nsub; sk++) {
+        const u = us[sk];
+        const afterSeam = arrowHead && sk > seamIdx;
+        const atRim = rimIdx >= 0 && sk === rimIdx;
+        hermiteV(pa, pb, mA, mB, u, q0);
+        const t2 = u * u, t3 = t2 * u;
+        const d00 = 6 * t2 - 6 * u, d10 = 3 * t2 - 4 * u + 1, d01 = -6 * t2 + 6 * u, d11 = 3 * t2 - 2 * u;
+        const tx = d00 * pa.x + d10 * mA[0] + d01 * pb.x + d11 * mB[0];
+        const ty = d00 * pa.y + d10 * mA[1] + d01 * pb.y + d11 * mB[1];
+        const tz = d00 * pa.z + d10 * mA[2] + d01 * pb.z + d11 * mB[2];
+        let nx, ny, nz, tm;
+        if (naSlerp) {
+            let fw0 = 1 - u, fw1 = u;
+            if (naFs > 1e-6) {
+                fw0 = Math.sin((1 - u) * naFa) / naFs;
+                fw1 = Math.sin(u * naFa) / naFs;
+            }
+            nx = fw0 * s1[0] + fw1 * s2[0];
+            ny = fw0 * s1[1] + fw1 * s2[1];
+            nz = fw0 * s1[2] + fw1 * s2[2];
+            tm = len3(tx, ty, tz) || 1;
+            const td = (nx * tx + ny * ty + nz * tz) / (tm * tm);
+            nx -= tx * td; ny -= ty * td; nz -= tz * td;
+            const nl = len3(nx, ny, nz) || 1;
+            nx /= nl; ny /= nl; nz /= nl;
+        } else {
+            const h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + u, h01 = -2 * t3 + 3 * t2, h11 = t3 - t2;
+            nx = h00 * s1[0] + h10 * nTanA[0] + h01 * s2[0] + h11 * nTanB[0];
+            ny = h00 * s1[1] + h10 * nTanA[1] + h01 * s2[1] + h11 * nTanB[1];
+            nz = h00 * s1[2] + h10 * nTanA[2] + h01 * s2[2] + h11 * nTanB[2];
+            const m0 = len3(nx, ny, nz) || 1;
+            nx /= m0; ny /= m0; nz /= m0;
+            tm = len3(tx, ty, tz) || 1;
+        }
+        let bx = ty * nz - tz * ny;
+        let by = tz * nx - tx * nz;
+        let bz = tx * ny - ty * nx;
+        const bm = len3(bx, by, bz) || 1;
+        const ubx = bx / bm, uby = by / bm, ubz = bz / bm;
+        let hwU = hw, htU = ht;
+        if (profiled) {
+            const uu = u * u * (3 - 2 * u);
+            hwU = hwA + (hwB - hwA) * uu;
+            htU = htA + (htB - htA) * uu;
+        }
+        if (arrowHead) {
+            const v = afterSeam ? (u - arrowU) / (1 - arrowU) : 0;
+            hwU = afterSeam ? arrowBase * RICH_ARROW_W + (tipHW - arrowBase * RICH_ARROW_W) * v : arrowBase;
+        }
+        if (atRim) { hwU = hwRim; htU = htRim; }
+        else if (startStep && !dupRim) {
+            const uv = Math.min(1, u * nsub0);
+            const uu = uv * uv * (3 - 2 * uv);
+            hwU = hwRim + (hwU - hwRim) * uu;
+            htU = htRim + (htU - htRim) * uu;
+        }
+        bx = ubx * htU; by = uby * htU; bz = ubz * htU;
+        const wx = nx * hwU, wy = ny * hwU, wz = nz * hwU;
+        const c0x = q0[0] + wx + bx, c0y = q0[1] + wy + by, c0z = q0[2] + wz + bz;
+        const c1x = q0[0] + wx - bx, c1y = q0[1] + wy - by, c1z = q0[2] + wz - bz;
+        const c2x = q0[0] - wx + bx, c2y = q0[1] - wy + by, c2z = q0[2] - wz + bz;
+        const c3x = q0[0] - wx - bx, c3y = q0[1] - wy - by, c3z = q0[2] - wz - bz;
+        if (persp && (fl - c0z <= 0.1 || fl - c1z <= 0.1 || fl - c2z <= 0.1 || fl - c3z <= 0.1)) return -1;
+        let vx = 0, vy = 0, vz = 1;
+        if (persp) {
+            vx = -q0[0]; vy = -q0[1]; vz = fl - q0[2];
+            const vm = len3(vx, vy, vz) || 1;
+            vx /= vm; vy /= vm; vz /= vm;
+        }
+        const k = stWriteIdx++;
+        const rb = k * 12;
+        _grStRot[rb] = c0x; _grStRot[rb + 1] = c0y; _grStRot[rb + 2] = c0z;
+        _grStRot[rb + 3] = c1x; _grStRot[rb + 4] = c1y; _grStRot[rb + 5] = c1z;
+        _grStRot[rb + 6] = c2x; _grStRot[rb + 7] = c2y; _grStRot[rb + 8] = c2z;
+        _grStRot[rb + 9] = c3x; _grStRot[rb + 10] = c3y; _grStRot[rb + 11] = c3z;
+        const fb = k * 9;
+        _grStFr[fb] = ubx; _grStFr[fb + 1] = uby; _grStFr[fb + 2] = ubz;
+        _grStFr[fb + 3] = nx; _grStFr[fb + 4] = ny; _grStFr[fb + 5] = nz;
+        _grStFr[fb + 6] = tx / tm; _grStFr[fb + 7] = ty / tm; _grStFr[fb + 8] = tz / tm;
+        const db = k * 6;
+        _grStDots[db] = nx * vx + ny * vy + nz * vz;
+        _grStDots[db + 1] = ubx * vx + uby * vy + ubz * vz;
+        _grStDots[db + 2] = (tx * vx + ty * vy + tz * vz) / tm;
+        _grStDots[db + 3] = ubx * kvx + uby * kvy + ubz * kvz;
+        _grStDots[db + 4] = ubx * LIGHT[0] + uby * LIGHT[1] + ubz * LIGHT[2];
+        _grStDots[db + 5] = nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2];
+        let dx, dy;
+        if (persp) {
+            const pe0 = fl / (fl - c0z), pe1 = fl / (fl - c1z);
+            dx = (c0x * pe0 - c1x * pe1) * scale;
+            dy = (c1y * pe1 - c0y * pe0) * scale;
+        } else {
+            dx = (c0x - c1x) * scale;
+            dy = (c1y - c0y) * scale;
+        }
+        const dz = c0z - c1z;
+        _grStThin[k] = (dx * dx + dy * dy + dz * dz <= 0.0004) ? 1 : 0;
+        if (centres) centres.push([q0[0], q0[1], q0[2]]);
+    }
+    return stWriteIdx;
+}
+
+function _drEvalStations2D(
+    pa, pb, mA, mB, nTanA, nTanB, s1, s2, kvx, kvy, kvz, q0, naSlerp,
+    profiled, hw, ht, hwA, hwB, htA, htB,
+    arrowHead, arrowBase, arrowU, tipHW, startStep, dupRim, nsub0, hwRim, htRim,
+    persp, fl, project, us, nsub, seamIdx, rimIdx, centres, frameProbe,
+    Lp, Lm, Rp, Rm, oN, oB, oT, oK, oLb, oLn, oLt, mUb, mWa, mT, mHalf
+) {
+    let naFa = 0, naFs = 0;
+    if (naSlerp) {
+        let fd = s1[0] * s2[0] + s1[1] * s2[1] + s1[2] * s2[2];
+        if (fd > 1) fd = 1; else if (fd < -1) fd = -1;
+        naFa = Math.acos(fd);
+        naFs = Math.sin(naFa);
+    }
+    let zSum = 0;
+    for (let sk = 0; sk <= nsub; sk++) {
+        const u = us[sk];
+        const afterSeam = arrowHead && sk > seamIdx;
+        const atRim = rimIdx >= 0 && sk === rimIdx;
+        hermiteV(pa, pb, mA, mB, u, q0);
+        const t2 = u * u, t3 = t2 * u;
+        const d00 = 6 * t2 - 6 * u, d10 = 3 * t2 - 4 * u + 1, d01 = -6 * t2 + 6 * u, d11 = 3 * t2 - 2 * u;
+        const tx = d00 * pa.x + d10 * mA[0] + d01 * pb.x + d11 * mB[0];
+        const ty = d00 * pa.y + d10 * mA[1] + d01 * pb.y + d11 * mB[1];
+        const tz = d00 * pa.z + d10 * mA[2] + d01 * pb.z + d11 * mB[2];
+        let nx, ny, nz, tm;
+        if (naSlerp) {
+            let fw0 = 1 - u, fw1 = u;
+            if (naFs > 1e-6) {
+                fw0 = Math.sin((1 - u) * naFa) / naFs;
+                fw1 = Math.sin(u * naFa) / naFs;
+            }
+            nx = fw0 * s1[0] + fw1 * s2[0];
+            ny = fw0 * s1[1] + fw1 * s2[1];
+            nz = fw0 * s1[2] + fw1 * s2[2];
+            tm = len3(tx, ty, tz) || 1;
+            const td = (nx * tx + ny * ty + nz * tz) / (tm * tm);
+            nx -= tx * td; ny -= ty * td; nz -= tz * td;
+            const nl = len3(nx, ny, nz) || 1;
+            nx /= nl; ny /= nl; nz /= nl;
+        } else {
+            const h00 = 2 * t3 - 3 * t2 + 1, h10 = t3 - 2 * t2 + u, h01 = -2 * t3 + 3 * t2, h11 = t3 - t2;
+            nx = h00 * s1[0] + h10 * nTanA[0] + h01 * s2[0] + h11 * nTanB[0];
+            ny = h00 * s1[1] + h10 * nTanA[1] + h01 * s2[1] + h11 * nTanB[1];
+            nz = h00 * s1[2] + h10 * nTanA[2] + h01 * s2[2] + h11 * nTanB[2];
+            const m0 = len3(nx, ny, nz) || 1;
+            nx /= m0; ny /= m0; nz /= m0;
+            tm = len3(tx, ty, tz) || 1;
+        }
+        let bx = ty * nz - tz * ny;
+        let by = tz * nx - tx * nz;
+        let bz = tx * ny - ty * nx;
+        const bm = len3(bx, by, bz) || 1;
+        const ubx = bx / bm, uby = by / bm, ubz = bz / bm;
+        let hwU = hw, htU = ht;
+        if (profiled) {
+            const uu = u * u * (3 - 2 * u);
+            hwU = hwA + (hwB - hwA) * uu;
+            htU = htA + (htB - htA) * uu;
+        }
+        if (arrowHead) {
+            const v = afterSeam ? (u - arrowU) / (1 - arrowU) : 0;
+            hwU = afterSeam ? arrowBase * RICH_ARROW_W + (tipHW - arrowBase * RICH_ARROW_W) * v : arrowBase;
+        }
+        if (atRim) { hwU = hwRim; htU = htRim; }
+        else if (startStep && !dupRim) {
+            const uv = Math.min(1, u * nsub0);
+            const uu = uv * uv * (3 - 2 * uv);
+            hwU = hwRim + (hwU - hwRim) * uu;
+            htU = htRim + (htU - htRim) * uu;
+        }
+        bx = ubx * htU; by = uby * htU; bz = ubz * htU;
+        const wx = nx * hwU, wy = ny * hwU, wz = nz * hwU;
+        const c0 = project(q0[0] + wx + bx, q0[1] + wy + by, q0[2] + wz + bz);
+        const c1 = project(q0[0] + wx - bx, q0[1] + wy - by, q0[2] + wz - bz);
+        const c2 = project(q0[0] - wx + bx, q0[1] - wy + by, q0[2] - wz + bz);
+        const c3 = project(q0[0] - wx - bx, q0[1] - wy - by, q0[2] - wz - bz);
+        if (!c0 || !c1 || !c2 || !c3) return NaN;
+        let vx = 0, vy = 0, vz = 1;
+        if (persp) {
+            vx = -q0[0]; vy = -q0[1]; vz = fl - q0[2];
+            const vm = len3(vx, vy, vz) || 1;
+            vx /= vm; vy /= vm; vz /= vm;
+        }
+        Lp.push(c0); Lm.push(c1); Rp.push(c2); Rm.push(c3);
+        oN.push(nx * vx + ny * vy + nz * vz);
+        oB.push(ubx * vx + uby * vy + ubz * vz);
+        oT.push((tx * vx + ty * vy + tz * vz) / tm);
+        oK.push(ubx * kvx + uby * kvy + ubz * kvz);
+        oLb.push(ubx * LIGHT[0] + uby * LIGHT[1] + ubz * LIGHT[2]);
+        oLn.push(nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2]);
+        oLt.push((tx * LIGHT[0] + ty * LIGHT[1] + tz * LIGHT[2]) / tm);
+        if (frameProbe) {
+            mUb.push([ubx, uby, ubz]);
+            mWa.push([nx, ny, nz]);
+            mT.push([tx / tm, ty / tm, tz / tm]);
+            mHalf.push([hwU, htU, 0]);
+        }
+        if (centres) centres.push([q0[0], q0[1], q0[2]]);
+        zSum += (c0[2] + c1[2] + c2[2] + c3[2]) * 0.25;
+    }
+    return zSum;
+}
+
+function _drBuildCutSet(renderer, nsub, seamIdx, oB, oN) {
+    const cutSet = _drCutSet;
+    cutSet.length = 0;
+    const cutMode = renderer._cuts || 'quarter';
+    if (cutMode === 'none') {
+        cutSet.push(0, nsub);
+    } else if (cutMode === 'half' || nsub < 4) {
+        cutSet.push(0, Math.max(1, Math.floor(nsub / 2)), nsub);
+    } else {
+        const q1 = Math.max(1, Math.floor(nsub / 4));
+        const q2c = Math.max(q1 + 1, Math.floor(nsub / 2));
+        const q3 = Math.max(q2c + 1, Math.floor((3 * nsub) / 4));
+        cutSet.push(0, q1, q2c, q3, nsub);
+    }
+    let needSort = false;
+    if (renderer._noFoldCuts !== true) {
+        if (typeof window !== 'undefined') window.__foldCutScans = (window.__foldCutScans || 0) + 1;
+        for (let k = 1; k < nsub; k++) {
+            if ((oB[k - 1] < 0) !== (oB[k] < 0) || (oN[k - 1] < 0) !== (oN[k] < 0)) {
+                cutSet.push(k);
+                needSort = true;
+                if (typeof window !== 'undefined') window.__foldCutsFound = (window.__foldCutsFound || 0) + 1;
+            }
+        }
+    }
+    if (seamIdx > 0) { cutSet.push(seamIdx); needSort = true; }
+    let midCut = -1;
+    let bestD = Infinity;
+    const halfNsub = nsub * 0.5;
+    for (let ci = 0; ci < cutSet.length; ci++) {
+        const c = cutSet[ci];
+        if (c <= 0 || c >= nsub) continue;
+        const d = Math.abs(c - halfNsub);
+        if (d < bestD) { bestD = d; midCut = c; }
+    }
+    if (midCut < 0) {
+        midCut = Math.max(1, Math.min(nsub - 1, Math.round(halfNsub)));
+        cutSet.push(midCut);
+        needSort = true;
+    }
+    if (needSort) cutSet.sort((a, b) => a - b);
+    return midCut;
+}
+
+function _drEmitGpuRibPieces(
+    gpuRibCap, stWriteIdx, cutSet, midCut, nsub, ssCls, squareLoop,
+    seamIdx, capStartV, capEndV, col, colFar, ovI, ovN, i, segIdx
+) {
+    const stBase = gpuRibCap.pushStations(_grStRot, _grStFr, _grStDots, _grStThin, stWriteIdx);
+    const ssCode = ssCls === 'H' ? 1 : (ssCls === 'E' ? 2 : 0);
+    const sqBit = squareLoop ? 32 : 0;
+    const seamAbs = seamIdx > 0 ? seamIdx : -1;
+    for (let ci = 0; ci + 1 < cutSet.length; ci++) {
+        const a0 = cutSet[ci];
+        const e0 = cutSet[ci + 1];
+        if (e0 <= a0) continue;
+        const far = a0 >= midCut;
+        const pieceCol = far ? colFar : col;
+        const halfSlot = far ? 2 : 1;
+        const pieceOv = far ? ovN : ovI;
+        const nsPiece = e0 - a0 + 1;
+        let nSum = 0, bSum = 0, tSum = 0, kSum = 0, lbSum = 0, lnSum = 0;
+        for (let sk = a0; sk <= e0; sk++) {
+            const db = sk * 6;
+            nSum += _grStDots[db];
+            bSum += _grStDots[db + 1];
+            tSum += _grStDots[db + 2];
+            kSum += _grStDots[db + 3];
+            lbSum += _grStDots[db + 4];
+            lnSum += _grStDots[db + 5];
+        }
+        const invN = 1 / nsPiece;
+        const capStartB = (a0 === 0 && capStartV) ? 1 : 0;
+        const capEndB = (e0 === nsub && capEndV) ? 2 : 0;
+        const s0B = (seamIdx > 0 && a0 === seamIdx) ? 4 : 0;
+        const s1B = (seamIdx > 0 && e0 === seamIdx) ? 8 : 0;
+        const coB = pieceOv ? 16 : 0;
+        const flags = capStartB | capEndB | s0B | s1B | coB | sqBit | (ssCode << 6);
+        gpuRibCap.pushPiece(
+            stBase + a0, nsPiece,
+            Math.round(i + a0 / nsub),
+            segIdx * 3 + halfSlot, segIdx * 3,
+            seamAbs, a0, flags,
+            pieceCol.r, pieceCol.g, pieceCol.b,
+            kSum * invN, bSum * invN, lbSum * invN,
+            tSum * invN, nSum * invN, lnSum * invN
+        );
+    }
+}
+
+function _drEmit2DRibPrims(
+    cutSet, midCut, nsub, ssCls, squareLoop, arrowHead, seamIdx,
+    capStartV, capEndV, col, colFar, ovI, ovN, i, iN, segIdx, zShade,
+    frameProbe, Lp, Lm, Rp, Rm, oN, oB, oT, oK, oLb, oLn, oLt,
+    mUb, mWa, mT, mHalf, registerJoint, prims, inkKept, emitSlabInk, selInk, rich
+) {
+    for (let ci = 0; ci + 1 < cutSet.length; ci++) {
+        const a0 = cutSet[ci];
+        const e0 = cutSet[ci + 1];
+        if (e0 <= a0) continue;
+        let zSeg = 0;
+        for (let k = a0; k <= e0; k++) {
+            zSeg += (Lp[k][2] + Lm[k][2] + Rp[k][2] + Rm[k][2]) / 4;
+        }
+        const zSort = zSeg / (e0 - a0 + 1);
+        const far = a0 >= midCut;
+        const pieceCol = far ? colFar : col;
+        const halfSlot = far ? 2 : 1;
+        const pieceOv = far ? ovN : ovI;
+        const prim = {
+            kind: 'rib',
+            squareLoop,
+            ss: ssCls,
+            co: !!pieceOv,
+            arrow: arrowHead,
+            seam0: seamIdx > 0 && a0 === seamIdx,
+            seam1: seamIdx > 0 && e0 === seamIdx,
+            seamA: seamIdx > 0 ? seamIdx : -1,
+            st0: a0,
+            Lp: Lp.slice(a0, e0 + 1),
+            Lm: Lm.slice(a0, e0 + 1),
+            Rp: Rp.slice(a0, e0 + 1),
+            Rm: Rm.slice(a0, e0 + 1),
+            oN: oN.slice(a0, e0 + 1),
+            oB: oB.slice(a0, e0 + 1),
+            oT: oT.slice(a0, e0 + 1),
+            oK: oK.slice(a0, e0 + 1),
+            oLb: oLb.slice(a0, e0 + 1),
+            oLn: oLn.slice(a0, e0 + 1),
+            oLt: oLt.slice(a0, e0 + 1),
+            ub: frameProbe ? mUb.slice(a0, e0 + 1) : undefined,
+            half: frameProbe ? mHalf.slice(a0, e0 + 1) : undefined,
+            wa: frameProbe ? mWa.slice(a0, e0 + 1) : undefined,
+            tv: frameProbe ? mT.slice(a0, e0 + 1) : undefined,
+            z: zSort,
+            zShade,
+            c: pieceCol,
+            ci: frameProbe ? segIdx : undefined,
+            ciPalette: frameProbe ? true : undefined,
+            ciHalf: frameProbe ? halfSlot : undefined,
+            capStart: a0 === 0 && capStartV,
+            capEnd: e0 === nsub && capEndV,
+            gs0: i + a0 / nsub,
+            gsStep: 1 / nsub,
+        };
+        if (a0 === 0) registerJoint(`R${i}`, prim);
+        if (e0 === nsub) registerJoint(`R${iN}`, prim);
+        prims.push(prim);
+    }
+    if (inkKept) {
+        emitSlabInk(Lp, Lm, Rp, Rm, oN, oB, oK, col,
+            !!(selInk && (selInk.has(i) || selInk.has(iN))), i,
+            squareLoop || !rich, true);
+    }
+}
+
+function _drEmitTubeInterval(
+    tubeRun, i, iN, lo, hi, span, cyclic, isProt, widthScale,
+    at, project, q0, col, registerJoint, prims
+) {
+    const p0 = at(_drWrapIdx(i - 1, lo, hi, span, cyclic));
+    const p1 = at(i);
+    const p2 = at(iN);
+    const p3 = at(_drWrapIdx(i + 2, lo, hi, span, cyclic));
+    const sub = subFloor(isProt ? SUB : NA_SUB);
+    const tubeA = (isProt ? LOOP_TUBE_A : NA_TUBE_A) * widthScale;
+    const pts = [];
+    for (let k = -1; k <= sub + 1; k++) {
+        catmullV(p0, p1, p2, p3, k / sub, q0);
+        const A = project(q0[0], q0[1], q0[2]);
+        if (k < 0 || k > sub) continue;
+        if (!A) continue;
+        pts.push(A);
+    }
+    if (pts.length >= 2) {
+        if (tubeRun && (tubeRun.c !== col || tubeRun.tubeA !== tubeA || tubeRun.i1 !== i)) {
+            tubeRun = _drFlushTubeRun(tubeRun, registerJoint, prims);
+        }
+        if (!tubeRun) {
+            tubeRun = { pts: [], ext: [], zSum: 0, peSum: 0, c: col, tubeA, i0: i, i1: i };
+        } else {
+            pts.shift();
+        }
+        for (let pi = 0; pi < pts.length; pi++) {
+            const A = pts[pi];
+            tubeRun.pts.push(A);
+            tubeRun.zSum += A[2];
+            tubeRun.peSum += A[3];
+        }
+        tubeRun.i1 = iN;
+        tubeRun.ext = null;
+    } else if (tubeRun) {
+        tubeRun = _drFlushTubeRun(tubeRun, registerJoint, prims);
+    }
+    return tubeRun;
+}
+
 function drawRun(runIdx, ctx) {
     const {
-        arrowsOn, at, baseFramesRot, bbSeg, colors,
+        arrowsOn, at, bbSeg, colors,
         cullSeg, emitSlabInk, fl, frameProbe, gpuRibCap, hasColorOverrides,
-        inkKept, loopCont, loopSquare, n, naFrames,
-        naHalfT, naPos, naWidthA, pairOf, persp,
-        positionTypes, prims, project, protHalfT, protHalfW,
+        inkKept, loopCont, loopSquare, naHalfT, naWidthA, persp,
+        prims, project, protHalfT, protHalfW,
         protSide, q0, registerJoint, renderer, rich,
-        rotated, runClose, runs, scale, sec, selInk,
-        sheetSides, sideOf, ssColor, ssPal, vis,
+        runClose, runs, scale, sec, selInk,
+        ssColor, ssPal, vis,
         resolvedCols, resolvedHalves, preResolved,
         widthScale, traceProbe,
     } = ctx;
         const [lo, hi] = runs[runIdx];
         if (hi <= lo) return;
-        const isProt = positionTypes[lo] === 'P';
+        const isProt = ctx.positionTypes[lo] === 'P';
         // head-to-tail closure segment for this run, or -1
         const closeSeg = runClose[runIdx];
         const cyclic = closeSeg >= 0;
@@ -7376,607 +8395,7 @@ function drawRun(runIdx, ctx) {
         // clamp was never meant to describe. Wraps for a cyclic run and
         // clamps otherwise, so the linear path keeps its old behaviour.
         const span = hi - lo + 1;
-        const wrapIdx = (k) => (cyclic
-            ? lo + (((k - lo) % span) + span) % span
-            : Math.min(hi, Math.max(lo, k)));
-
-        let sides = null;
-        {   // every run, nucleic included: the strip pipeline needs a
-            // side vector per residue, and the sheet-averaging pass
-            // below is a no-op when sec is all 'C'
-            // Side vectors come from local curvature, which is undefined
-            // at the FIRST residue of a run (the clamped stencil
-            // degenerates). Falling back to an arbitrary axis there makes
-            // the strip twist from a bogus direction to the true normal
-            // over the first interval - the N-terminal cap renders as a
-            // skewed wedge instead of a rectangle. Backfill leading
-            // undefined sides from the first well-defined one (trailing
-            // ones already forward-fill from their predecessor).
-            sides = new Array(span);
-            let firstDef = -1;
-            for (let j = 0, i = lo; i <= hi; i++, j++) {
-                const s = sideOf(i, lo, hi, cyclic);
-                sides[j] = s;
-                if (firstDef < 0 && s) firstDef = j;
-            }
-            if (firstDef > 0) {
-                const defS = sides[firstDef];
-                for (let j = 0; j < firstDef; j++) sides[j] = defS;
-            }
-            let prevSide = null;
-            for (let j = 0; j < sides.length; j++) {
-                let sv = sides[j] || prevSide || [0, 0, 1];
-                if (prevSide && (sv[0] * prevSide[0] + sv[1] * prevSide[1] + sv[2] * prevSide[2]) < 0) {
-                    sv = [-sv[0], -sv[1], -sv[2]];
-                }
-                sides[j] = sv;
-                prevSide = sv;
-            }
-            // NUCLEIC FRAME. A PAIRED residue takes its frame from its
-            // partner outright (see pairSide below): the face normal is
-            // SOLVED to point at the partner, exactly, with no tracking and
-            // nothing carried in from the previous residue, so it cannot
-            // accumulate or jitter. Measured over 153 chains the face aims
-            // within 0.0 deg where it used to be 17.6 median / 49.5 p90,
-            // and the twist per residue inside a stem drops from stdev 28.9
-            // to 8.6 with frame reversals 22.2% -> 4.1%. That reversal rate
-            // is the visible waviness on a duplex.
-            //
-            // An UNPAIRED residue has no partner to solve against, so it
-            // keeps the older construction: PARALLEL TRANSPORT.
-            // The curvature normal of a helix points at the axis, so any
-            // curvature-derived side spins with the helix - a full 36 deg per
-            // residue for a duplex. That is the frame's true rotation rate,
-            // not noise, which is why smoothing it and re-deriving it from
-            // the base pairs both left the ribbon looking over-twisted.
-            // Parallel transport instead carries one seed vector along the
-            // curve, rotating it only as much as the tangent itself turns, so
-            // the strip twists with the chain's torsion and nothing else.
-            if (!isProt) {
-                // renderer.cartoonNaTrack: 0 = pure parallel transport (least
-                // twist, face drifts off the partner), 1 = track the partner
-                // exactly (faces always aimed, full 36 deg/residue twist).
-                // UNPAIRED RESIDUES ONLY. A paired one is solved against its
-                // partner and neither this nor the twist cap below applies -
-                // the knob cannot damp a stem any more, which is the point:
-                // damping was what made the frame lag and then catch up.
-                const ntRaw = Number(renderer.cartoonNaTrack);
-                const naTrack = Number.isFinite(ntRaw)
-                    ? Math.min(1, Math.max(0, ntRaw)) : NA_TRACK_DEFAULT;
-                const tanAt = (i) => {
-                    // PyMOL builds the tangent from the sum of the two
-                    // normalized chord directions.  A centered raw
-                    // difference gives a different answer when adjacent
-                    // C4' steps have unequal lengths, which is common at
-                    // the ends of a crystallographic strand.
-                    const p0 = rotated[wrapIdx(i - 1)];
-                    const p1 = rotated[wrapIdx(i)];
-                    const p2 = rotated[wrapIdx(i + 1)];
-                    const x0 = p1.x - p0.x, y0 = p1.y - p0.y, z0 = p1.z - p0.z;
-                    const x1 = p2.x - p1.x, y1 = p2.y - p1.y, z1 = p2.z - p1.z;
-                    const l0 = len3(x0, y0, z0), l1 = len3(x1, y1, z1);
-                    if (l0 < 1e-9 && l1 < 1e-9) return null;
-                    const d0 = l0 > 1e-9 ? [x0 / l0, y0 / l0, z0 / l0] : [0, 0, 0];
-                    const d1 = l1 > 1e-9 ? [x1 / l1, y1 / l1, z1 / l1] : [0, 0, 0];
-                    const sx = d0[0] + d1[0], sy = d0[1] + d1[1], sz = d0[2] + d1[2];
-                    const sl = len3(sx, sy, sz);
-                    if (sl < 1e-9) return l1 > 1e-9 ? d1 : d0;
-                    return [sx / sl, sy / sl, sz / sl];
-                };
-                // C4'->base direction predicted from the local curvature
-                // frame (see NA_BASE_DIR_*). Independent of the pairing, so
-                // it is defined for unpaired residues too.
-                // Least-squares helix axis through a window of pair
-                // midpoints (a midpoint does NOT lie on the axis, so two of
-                // them are not enough - it traces a small helix around it).
-                const naAxisAt = (i) => {
-                    const pts = [];
-                    for (let d = -NA_AXIS_WIN; d <= NA_AXIS_WIN; d++) {
-                        const k = i + d;
-                        if (k < 0 || k >= n) continue;
-                        const q = pairOf[k];
-                        if (q < 0 || q >= n) continue;
-                        // the axis of the SMOOTHED duplex, since that is
-                        // the one being drawn
-                        const u = naPos[k], v = naPos[q];
-                        pts.push([(u.x + v.x) / 2, (u.y + v.y) / 2, (u.z + v.z) / 2]);
-                    }
-                    if (pts.length < 2) return null;
-                    let cx = 0, cy = 0, cz = 0;
-                    for (const q of pts) { cx += q[0]; cy += q[1]; cz += q[2]; }
-                    cx /= pts.length; cy /= pts.length; cz /= pts.length;
-                    let vx = pts[pts.length - 1][0] - cx;
-                    let vy = pts[pts.length - 1][1] - cy;
-                    let vz = pts[pts.length - 1][2] - cz;
-                    if (len3(vx, vy, vz) < 1e-9) { vx = 1; vy = 0; vz = 0; }
-                    for (let it = 0; it < 8; it++) {
-                        let nx = 0, ny = 0, nz = 0;
-                        for (const q of pts) {
-                            const dx = q[0] - cx, dy = q[1] - cy, dz = q[2] - cz;
-                            const w = dx * vx + dy * vy + dz * vz;
-                            nx += dx * w; ny += dy * w; nz += dz * w;
-                        }
-                        const nl = len3(nx, ny, nz);
-                        if (nl < 1e-12) break;
-                        vx = nx / nl; vy = ny / nl; vz = nz / nl;
-                    }
-                    return [vx, vy, vz];
-                };
-                // Base direction from the predicted frames (see
-                // predictBaseFrames). Everything below is the fallback for
-                // the few residues that get no frame - a chain of two, or a
-                // trace too broken to bin.
-                const rbf = baseFramesRot;
-                const trueBaseDir = (i) => {
-                    if (!rbf) return null;
-                    const o = i * 6;
-                    const x = rbf[o], y = rbf[o + 1], z = rbf[o + 2];
-                    const l = len3(x, y, z);
-                    return l > 1e-6 ? [x / l, y / l, z / l] : null;
-                };
-                const baseDirAt = (i, tv) => {
-                    const td = trueBaseDir(i);
-                    if (td) return td;
-                    const j = pairOf[i];
-                    const ax = j >= 0 && j < n ? naAxisAt(i) : null;
-                    if (ax) {
-                        // hybrid: radial from the trace to the axis line,
-                        // read off the SMOOTHED trace like everything else
-                        // nucleic - a rung pointing at where the rail used
-                        // to be is the wobble seen end-on
-                        const q = naPos[j], pI = naPos[i];
-                        let rx = (pI.x + q.x) / 2 - pI.x;
-                        let ry = (pI.y + q.y) / 2 - pI.y;
-                        let rz = (pI.z + q.z) / 2 - pI.z;
-                        const ad = rx * ax[0] + ry * ax[1] + rz * ax[2];
-                        rx -= ax[0] * ad; ry -= ax[1] * ad; rz -= ax[2] * ad;
-                        const rt = rx * tv[0] + ry * tv[1] + rz * tv[2];
-                        rx -= tv[0] * rt; ry -= tv[1] * rt; rz -= tv[2] * rt;
-                        const rl = len3(rx, ry, rz);
-                        if (rl > 1e-6) {
-                            rx /= rl; ry /= rl; rz /= rl;
-                            const bx2 = tv[1] * rz - tv[2] * ry;
-                            const by2 = tv[2] * rx - tv[0] * rz;
-                            const bz2 = tv[0] * ry - tv[1] * rx;
-                            const co = positionTypes[i] === 'D'
-                                ? NA_BASE_DIR_D : NA_BASE_DIR_R;
-                            const dx = tv[0] * co[0] + rx * co[1] + bx2 * co[2];
-                            const dy = tv[1] * co[0] + ry * co[1] + by2 * co[2];
-                            const dz = tv[2] * co[0] + rz * co[1] + bz2 * co[2];
-                            const dl = len3(dx, dy, dz);
-                            if (dl > 1e-6) return [dx / dl, dy / dl, dz / dl];
-                        }
-                    }
-                    const a = wrapIdx(i - 1), b = wrapIdx(i + 1);
-                    if (a === b) return null;
-                    const pA = naPos[a], pB = naPos[i], pC = naPos[b];
-                    let cx = pA.x - 2 * pB.x + pC.x;
-                    let cy = pA.y - 2 * pB.y + pC.y;
-                    let cz = pA.z - 2 * pB.z + pC.z;
-                    const cd = cx * tv[0] + cy * tv[1] + cz * tv[2];
-                    cx -= tv[0] * cd; cy -= tv[1] * cd; cz -= tv[2] * cd;
-                    const cl = len3(cx, cy, cz);
-                    if (cl < 1e-6) return null;
-                    cx /= cl; cy /= cl; cz /= cl;
-                    const bx = tv[1] * cz - tv[2] * cy;
-                    const by = tv[2] * cx - tv[0] * cz;
-                    const bz = tv[0] * cy - tv[1] * cx;
-                    const co = positionTypes[i] === 'D'
-                        ? NA_LOCAL_DIR_D : NA_LOCAL_DIR_R;
-                    const dx = tv[0] * co[0] + cx * co[1] + bx * co[2];
-                    const dy = tv[1] * co[0] + cy * co[1] + by * co[2];
-                    const dz = tv[2] * co[0] + cz * co[1] + bz * co[2];
-                    const dl = len3(dx, dy, dz);
-                    return dl > 1e-6 ? [dx / dl, dy / dl, dz / dl] : null;
-                };
-                const ortho = (v, tv) => {
-                    const d = v[0] * tv[0] + v[1] * tv[1] + v[2] * tv[2];
-                    const x = v[0] - tv[0] * d, y = v[1] - tv[1] * d, z = v[2] - tv[2] * d;
-                    const l = len3(x, y, z);
-                    return l > 1e-6 ? [x / l, y / l, z / l] : null;
-                };
-                let prevT = null;
-                let s = null;
-                for (let k = 0; k < sides.length; k++) {
-                    const tv = tanAt(lo + k);
-                    if (!tv) continue;
-                    const pairIdx = pairOf[lo + k];
-                    let pairSide = null;
-                    if (pairIdx >= 0 && pairIdx < n) {
-                        const aPair = rotated[lo + k], bPair = rotated[pairIdx];
-                        const towardPair = ortho([
-                            bPair.x - aPair.x, bPair.y - aPair.y, bPair.z - aPair.z], tv);
-                        if (towardPair) {
-                            // Solve t x side = direction-to-partner, which
-                            // has the closed form side = direction x t:
-                            // t x (d x t) = d(t.t) - t(t.d) = d, since
-                            // ortho() already took d perpendicular to t.
-                            // So the ribbon face looks straight at the
-                            // partner - not approximately, exactly.
-                            //
-                            // The two rails do NOT come out with a common
-                            // side axis: measured, theirs sit 82 deg apart.
-                            // They cannot - the two C4' traces wind at
-                            // ~59 deg to the helix axis, so the strands'
-                            // tangents are nowhere near antiparallel, and
-                            // a side perpendicular to both its own tangent
-                            // and its own partner direction is necessarily
-                            // a different vector on each rail. What the two
-                            // share is the PROPERTY, each aiming at the
-                            // other, and that is what the plate needs.
-                            pairSide = [
-                                towardPair[1] * tv[2] - towardPair[2] * tv[1],
-                                towardPair[2] * tv[0] - towardPair[0] * tv[2],
-                                towardPair[0] * tv[1] - towardPair[1] * tv[0],
-                            ];
-                        }
-                    }
-                    const hasPairFrame = !!pairSide;
-                    if (pairSide) s = pairSide;
-                    if (!s) {
-                        // SEED from the base pair, not from curvature: the
-                        // face normal is tangent x side, so taking the side as
-                        // tangent x pairDir aims the face straight across the
-                        // duplex. Both strands then start in phase with each
-                        // other instead of at independent arbitrary rolls.
-                        // Note the frame cannot HOLD that facing all the way -
-                        // staying aimed at the partner means turning 36 deg per
-                        // residue, which is the twist we just removed - so it
-                        // sets the phase and transport carries it from there.
-                        const j = pairOf[lo + k];
-                        if (j >= 0 && j < n) {
-                            const a = rotated[lo + k], b = rotated[j];
-                            const pv = ortho([b.x - a.x, b.y - a.y, b.z - a.z], tv);
-                            if (pv) {
-                                // pairDir x tangent, NOT tangent x pairDir:
-                                // the face normal is tangent x side, and
-                                // t x (t x p) = -p, which aimed both faces
-                                // AWAY from the partner. Measured: 0% of
-                                // pairs facing their partner before this,
-                                // 100% after.
-                                s = [pv[1] * tv[2] - pv[2] * tv[1],
-                                    pv[2] * tv[0] - pv[0] * tv[2],
-                                    pv[0] * tv[1] - pv[1] * tv[0]];
-                            }
-                        }
-                        if (!s) s = ortho(sides[k], tv);   // unpaired: curvature
-                        if (!s) { prevT = tv; continue; }
-                    } else if (prevT && !hasPairFrame) {
-                        // rotate the carried vector by the same rotation that
-                        // takes the previous tangent onto this one (Rodrigues)
-                        const ax = prevT[1] * tv[2] - prevT[2] * tv[1];
-                        const ay = prevT[2] * tv[0] - prevT[0] * tv[2];
-                        const az = prevT[0] * tv[1] - prevT[1] * tv[0];
-                        const sn = len3(ax, ay, az);
-                        if (sn > 1e-9) {
-                            const ux = ax / sn, uy = ay / sn, uz = az / sn;
-                            const ang = Math.atan2(sn,
-                                prevT[0] * tv[0] + prevT[1] * tv[1] + prevT[2] * tv[2]);
-                            const ca = Math.cos(ang), sa = Math.sin(ang);
-                            const dt = ux * s[0] + uy * s[1] + uz * s[2];
-                            const cx = uy * s[2] - uz * s[1];
-                            const cy = uz * s[0] - ux * s[2];
-                            const cz = ux * s[1] - uy * s[0];
-                            s = [s[0] * ca + cx * sa + ux * dt * (1 - ca),
-                                s[1] * ca + cy * sa + uy * dt * (1 - ca),
-                                s[2] * ca + cz * sa + uz * dt * (1 - ca)];
-                        }
-                        const o = ortho(s, tv);
-                        if (o) s = o;
-                    }
-                    // No roll: the transported vector IS the side, so the
-                    // face keeps the protein convention. The 90 deg roll was
-                    // only ever compensating for a frame that spun with the
-                    // helix; with the spin gone it is not needed.
-                    // DAMPED TRACKING toward the partner. Pure transport
-                    // (gain 0) never turns, so the face drifts off the
-                    // partner over a turn; full tracking (gain 1) stays
-                    // aimed but turns the duplex's whole 36 deg per residue,
-                    // which is the over-twisted look. In between, the frame
-                    // turns at a fraction of that and stays roughly aimed.
-                    if (naTrack > 0 && !hasPairFrame) {
-                        const j2 = pairOf[lo + k];
-                        if (j2 >= 0 && j2 < n) {
-                            const a2 = rotated[lo + k], b2 = rotated[j2];
-                            // NO sign correction from the partner. It was
-                            // tried and is worse: it assumes a base always
-                            // points across its pair, which holds 100% on
-                            // B-DNA and 98% on tRNA but only 83% on 2R8S,
-                            // where tertiary contacts and weaker pairing
-                            // break it - and inverting those faces ADDED 9
-                            // flips there (14 -> 23 beyond 120 deg). The
-                            // fitted direction already carries its own sign:
-                            // the curvature term dominates, so it points
-                            // inward by construction and needs no reference.
-                            const tgt = baseDirAt(lo + k, tv);
-                            const pv2 = tgt
-                                ? ortho(tgt, tv)
-                                : ortho([b2.x - a2.x, b2.y - a2.y, b2.z - a2.z], tv);
-                            if (pv2) {
-                                let gx = pv2[1] * tv[2] - pv2[2] * tv[1];
-                                let gy = pv2[2] * tv[0] - pv2[0] * tv[2];
-                                let gz = pv2[0] * tv[1] - pv2[1] * tv[0];
-                                const gl = len3(gx, gy, gz);
-                                if (gl > 1e-6) {
-                                    gx /= gl; gy /= gl; gz /= gl;
-                                    // ROTATE toward the target about the
-                                    // tangent by gain x the true angle - do
-                                    // NOT flip the target to the near side.
-                                    // Flipping let a stem lock onto the
-                                    // REVERSED orientation and hold it:
-                                    // measured on tRNA, whole stems came out
-                                    // 0/10 facing while others were 10/10,
-                                    // because each stem inherits an
-                                    // independent 180 deg ambiguity through
-                                    // the loop before it. A linear blend
-                                    // cannot cross 180 deg (it passes through
-                                    // zero); a rotation can, converging in a
-                                    // couple of residues.
-                                    const cosA = Math.max(-1, Math.min(1,
-                                        s[0] * gx + s[1] * gy + s[2] * gz));
-                                    // signed about the tangent
-                                    const crx = s[1] * gz - s[2] * gy;
-                                    const cry = s[2] * gx - s[0] * gz;
-                                    const crz = s[0] * gy - s[1] * gx;
-                                    const sinA = crx * tv[0] + cry * tv[1] + crz * tv[2];
-                                    const ang = Math.atan2(sinA, cosA) * naTrack;
-                                    const ca2 = Math.cos(ang), sa2 = Math.sin(ang);
-                                    const dt2 = tv[0] * s[0] + tv[1] * s[1] + tv[2] * s[2];
-                                    const kx = tv[1] * s[2] - tv[2] * s[1];
-                                    const ky = tv[2] * s[0] - tv[0] * s[2];
-                                    const kz = tv[0] * s[1] - tv[1] * s[0];
-                                    const o2 = ortho([
-                                        s[0] * ca2 + kx * sa2 + tv[0] * dt2 * (1 - ca2),
-                                        s[1] * ca2 + ky * sa2 + tv[1] * dt2 * (1 - ca2),
-                                        s[2] * ca2 + kz * sa2 + tv[2] * dt2 * (1 - ca2)], tv);
-                                    if (o2) s = o2;
-                                }
-                            }
-                        }
-                    }
-                    // TWIST CAP. The frame follows the base, and a base can
-                    // sit almost anywhere relative to the backbone - at a
-                    // bulge or a syn nucleotide it turns most of a half
-                    // circle from its neighbour, and the ribbon then flips
-                    // over between two residues. Measured over six nucleic
-                    // structures, ~3% of steps exceed 90 deg with the frames
-                    // READ from the file, so this is not a prediction
-                    // artefact; it is real geometry that a ribbon cannot
-                    // show. Capping the step lets the frame keep tracking
-                    // and catch up over the next residue or two instead.
-                    if (k > 0 && sides[k - 1] && !hasPairFrame) {
-                        const pS = sides[k - 1];
-                        const cs = Math.max(-1, Math.min(1,
-                            pS[0] * s[0] + pS[1] * s[1] + pS[2] * s[2]));
-                        const turn = Math.acos(cs);
-                        if (turn > NA_TWIST_MAX) {
-                            // rotate the PREVIOUS side toward this one by
-                            // the cap, about the tangent
-                            const sgn = (tv[0] * (pS[1] * s[2] - pS[2] * s[1])
-                                + tv[1] * (pS[2] * s[0] - pS[0] * s[2])
-                                + tv[2] * (pS[0] * s[1] - pS[1] * s[0])) < 0 ? -1 : 1;
-                            const a2 = sgn * NA_TWIST_MAX;
-                            const ca3 = Math.cos(a2), sa3 = Math.sin(a2);
-                            const dt3 = tv[0] * pS[0] + tv[1] * pS[1] + tv[2] * pS[2];
-                            const kx3 = tv[1] * pS[2] - tv[2] * pS[1];
-                            const ky3 = tv[2] * pS[0] - tv[0] * pS[2];
-                            const kz3 = tv[0] * pS[1] - tv[1] * pS[0];
-                            const capped = ortho([
-                                pS[0] * ca3 + kx3 * sa3 + tv[0] * dt3 * (1 - ca3),
-                                pS[1] * ca3 + ky3 * sa3 + tv[1] * dt3 * (1 - ca3),
-                                pS[2] * ca3 + kz3 * sa3 + tv[2] * dt3 * (1 - ca3)], tv);
-                            if (capped) s = capped;
-                        }
-                    }
-                    sides[k] = s;
-                    // The plates are built from THIS frame, so record it.
-                    naFrames[lo + k] = { s: [s[0], s[1], s[2]],
-                        t: [tv[0], tv[1], tv[2]] };
-                    prevT = tv;
-                }
-            }
-            // FINAL NUCLEIC FRAME SIGN PASS. Solving each side against its
-            // own partner fixes its DIRECTION but says nothing about its
-            // sign relative to the neighbour, and the interpolator between
-            // two residues slerps from one side to the next: given a pair
-            // that reads as opposed it takes the long way round and wrings
-            // the rail through most of a half turn inside one residue.
-            // Make the whole run agree instead. Only the relative sign
-            // matters - the slab is symmetric under s -> -s, and the plate
-            // picks its own face geometrically (see faceSign in mk) - so
-            // negating the tail of a run costs nothing.
-            if (!isProt) {
-                let finalSide = null;
-                for (let k = 0; k < sides.length; k++) {
-                    let sv = sides[k];
-                    if (!sv) continue;
-                    if (finalSide && (sv[0] * finalSide[0]
-                        + sv[1] * finalSide[1] + sv[2] * finalSide[2]) < 0) {
-                        sv = [-sv[0], -sv[1], -sv[2]];
-                        sides[k] = sv;
-                    }
-                    finalSide = sv;
-                    const f = naFrames[lo + k];
-                    if (f) f.s = [sv[0], sv[1], sv[2]];
-                    // AFTER the sign pass, so _naDebug reports the frame
-                    // the geometry is actually built from. Recording it
-                    // where the side is first computed made the debug
-                    // output disagree with the drawing for ~45% of
-                    // residues, which is exactly the case you reach for it.
-                    if (renderer._naDebug && f) {
-                        (renderer._naFrame || (renderer._naFrame = {}))[lo + k] = {
-                            s: [sv[0], sv[1], sv[2]],
-                            t: [f.t[0], f.t[1], f.t[2]],
-                            p: [rotated[lo + k].x, rotated[lo + k].y, rotated[lo + k].z],
-                            j: pairOf[lo + k],
-                        };
-                    }
-                }
-            }
-            // STRAND FRAMES FROM THE SHEET, where the carbonyls gave us one.
-            // Overrides the curvature side for 'E' residues only: helices
-            // and loops keep their own frame (a helix's curvature points at
-            // its axis, which is exactly the right face for it, and a
-            // carbonyl there points ALONG the axis instead). Each vector is
-            // still flipped into agreement with its predecessor so the strip
-            // stays continuous across the helix/strand/loop joins.
-            let fromSheet = null;
-            if (isProt && sheetSides) {
-                fromSheet = new Uint8Array(hi - lo + 1);
-                let prevSide = null;
-                for (let i = lo; i <= hi; i++) {
-                    const k = i - lo;
-                    const sv0 = sheetSides[i];
-                    // BREAK THE CHAIN AT A LOOP, do not follow it. This used
-                    // to carry `prevSide = sides[k]` across loop residues,
-                    // which let a loop's curvature-derived face - a
-                    // direction with no intrinsic meaning, swinging through
-                    // every inflection - decide the sign of the next
-                    // strand's sheet face. Elements are the things with a
-                    // real face; loops connect them. The absolute sign of
-                    // each element is settled by the loop pass below, which
-                    // transports one element's face to the next.
-                    if (!sv0) { prevSide = null; continue; }
-                    let sv = sv0;
-                    if (prevSide && (sv[0] * prevSide[0] + sv[1] * prevSide[1]
-                        + sv[2] * prevSide[2]) < 0) {
-                        sv = [-sv[0], -sv[1], -sv[2]];
-                    }
-                    sides[k] = sv;
-                    fromSheet[k] = 1;
-                    prevSide = sv;
-                }
-            }
-            // Average side vectors within each strand so the plate does not
-            // twist with the pleat. After the flip pass, or averaging would
-            // cancel vectors that merely point opposite ways. Skipped where
-            // the sheet frame already supplied the side: that pass is itself
-            // smoothed, and averaging it again pulls partners back apart.
-            if (FLAT_SHEETS) {
-                const src = sides.slice();
-                for (let i = lo; i <= hi; i++) {
-                    if (sec[i] !== 'E') continue;
-                    if (fromSheet && fromSheet[i - lo]) continue;
-                    let ax = 0; let ay = 0; let az = 0;
-                    for (let j = i - SHEET_SMOOTH; j <= i + SHEET_SMOOTH; j++) {
-                        if (j < lo || j > hi || sec[j] !== 'E') continue;
-                        const v = src[j - lo];
-                        ax += v[0]; ay += v[1]; az += v[2];
-                    }
-                    const m = len3(ax, ay, az);
-                    if (m > 1e-9) sides[i - lo] = [ax / m, ay / m, az / m];
-                }
-            }
-
-            // 🔴 A LOOP'S FACE IS ITS OWN LOCAL CURVATURE, and it was not for
-            // six days. When every letter moved to one ribbon path (f385111,
-            // squashed into 57fcf97) a loop's frame became parallel TRANSPORT:
-            // seeded from the neighbouring element's face and reconciled
-            // against the one at the far end. That is smoother on a still
-            // structure - which is what it was written for, and side by side on
-            // 1UBQ and 3CHY the two are near indistinguishable - and it ties
-            // the WHOLE run's face to ONE seed, so on a moving structure a band
-            // of ribbon turns over between frames all at once. Reported as
-            // loops changing direction and shade through a diffusion run.
-            //
-            // Measured on a 41-model sampler trajectory, counterbalanced: the
-            // pale inner face swings 0.0106 of the drawing per frame
-            // transported against 0.0082 by curvature - 23% steadier - with the
-            // same 2,072 stations and 0 rebuilds either way. A loop's frame is
-            // per-station DATA and not topology, so the station fast path never
-            // cared which rule wrote it: the steadiness and the no-rebuild work
-            // were never in tension.
-            //
-            // Three things were tried to keep transport AND the steadiness, and
-            // none of them is here: seeding a run from the mean of its own
-            // sides (aligned to the first residue, which puts that residue back
-            // in charge - 0.0119, no change); from a sign-free tensor aggregate
-            // with a majority sign (0.0112, and MORE flips); and dropping the
-            // residual reconciliation alone (0.0109). The seed is not the
-            // mechanism - the COHERENCE is, and that is the whole of what
-            // transport bought.
-            //
-            // What stays is the element passes below, which are not a loop's
-            // frame at all and merely lived in the same block: an element's own
-            // runs, and the sign that keeps consecutive side vectors within one
-            // element from coming out antiparallel. Skipping those along with
-            // the rest is what took the H fixture from 2,234 ops to 3,000 - a
-            // helix's strip pinching through zero - which is how the two were
-            // found to be separate things.
-            if (isProt) {
-                // WHAT COUNTS AS AN ELEMENT, for framing. Not the SS
-                // letter - whether the residue has a face worth keeping. A
-                // helix does: its curvature points at its own axis. A strand
-                // does only where the sheet frame reached it; a strand
-                // residue the sheet missed has nothing but the pleat normal,
-                // which alternates side every residue and carries no
-                // information about the sheet's plane.
-                //
-                // Pinning the ribbon to that is worse than not pinning it at
-                // all: 1YP8 model 14 reads E C E C H H H at its start, and the
-                // lone 'E' at residue 2 would have to swing out to the pleat
-                // normal and back within one step each way. Treated as a loop
-                // it simply keeps its own curvature face like its neighbours.
-                const isElAt = (j) => (sec[j] === 'H'
-                    || (sec[j] === 'E' && !!(sheetSides && sheetSides[j])));
-                // Maximal runs of one kind, wrapping on a ring so a loop
-                // that crosses the closure is ONE run rather than two
-                // half-loops that each seed themselves from nothing.
-                const runsOf = (want) => {
-                    const seen = new Uint8Array(span);
-                    const out = [];
-                    for (let i = lo; i <= hi; i++) {
-                        if (!want(i) || seen[i - lo]) continue;
-                        let s0 = i;
-                        if (cyclic) {
-                            let g = 0;
-                            while (want(wrapIdx(s0 - 1)) && g++ < span) s0 = wrapIdx(s0 - 1);
-                        } else {
-                            while (s0 > lo && want(s0 - 1)) s0--;
-                        }
-                        const list = [];
-                        let j = s0;
-                        let g = 0;
-                        while (want(j) && !seen[j - lo] && g++ <= span) {
-                            seen[j - lo] = 1;
-                            list.push(j);
-                            if (!cyclic && j >= hi) break;
-                            j = cyclic ? wrapIdx(j + 1) : j + 1;
-                        }
-                        if (list.length) out.push(list);
-                    }
-                    return out;
-                };
-                const elems = runsOf(isElAt);
-
-                // ELEMENT-INTERNAL SIGN, in the element's OWN order, which
-                // wraps. The continuity pass far above walks lo..hi, so an
-                // element spanning the closure - a helix straight through
-                // the seam, as in the AS-48 bacteriocins - has its chain
-                // broken at exactly that step and the strip arrives there
-                // reversed. Flipping to agree costs nothing: a helix side
-                // turns ~100 degrees per residue, and the flipped 80 draws
-                // the same band. What matters is only that consecutive
-                // vectors are not ANTIparallel, which is what makes the
-                // strip between two stations pinch through zero and cross.
-                for (const el of elems) {
-                    for (let k = 1; k < el.length; k++) {
-                        const a = sides[el[k - 1] - lo];
-                        const b = sides[el[k] - lo];
-                        if (!a || !b) continue;
-                        if (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] < 0) {
-                            sides[el[k] - lo] = [-b[0], -b[1], -b[2]];
-                        }
-                    }
-                }
-            }
-        }
-
-        // set renderer._sideProbe = null before a render to receive the final
-        // ribbon side vector per residue; tests/cyclic_bench.js measures the
-        // frame's twist rate from it. Keyed by residue index rather than
-        // pushed in order, so a structure with several runs records all of
-        // them instead of only the first.
+        const sides = _drBuildRunSides(lo, hi, span, cyclic, isProt, ctx);
         if (renderer._sideProbe === null) renderer._sideProbe = {};
         if (renderer._sideProbe && isProt) {
             for (let j = lo; j <= hi; j++) {
@@ -7984,239 +8403,26 @@ function drawRun(runIdx, ctx) {
                 if (sv) renderer._sideProbe[j] = [sv[0], sv[1], sv[2]];
             }
         }
-
-        // Per-RESIDUE half-width and half-thickness for the continuous
-        // profile. Loops are square (thickness == width); helices and
-        // strands keep the user's thickness setting.
         const WIDTHS = rich ? RICH_HALF_A : SS_HALF_A;
-        const halfW = (j) => {
-            if (!isProt) return naWidthA * widthScale;
-            const jj = wrapIdx(j);
-            const t = sec[jj];
-            // Every class reads the WIDTH control, loops included. Richardson
-            // loops used to take their width from the THICKNESS control so
-            // they came out square, which made the two sliders one control
-            // in disguise: Width did nothing to a loop and Thick changed its
-            // width. They are separate quantities and are now read from
-            // separate controls; RICH_HALF_A.C is calibrated so the default
-            // still draws the square section the preset is meant to have.
-            // 🔴 A LETTER PICKS A PROFILE AND NOTHING ELSE - a half-width
-            // here and a thickness ratio below. The station count, the piece
-            // cuts and the face list do not read it, which is why a letter
-            // CHANGING costs no rebuild while the ribbon is built one way for
-            // every letter: only these two numbers move. See tests/ss_axis.py,
-            // which is the gate on that, and the SS axis sections in
-            // tests/PERF_NOTES.md.
-            return (WIDTHS[t] || WIDTHS.C) * widthScale;
-        };
-        // ARROWHEADS (Richardson preset). The head is HALF a CA-CA step
-        // long and sits on the C-terminal end of a strand, so it is a
-        // property of the last INTERVAL, not of whole residues. An earlier
-        // version widened the final two residues, which made the head as
-        // long as the strand's last two steps - far longer than it is
-        // drawn, and long enough to swallow short strands whole.
-        // The arrow head marks where a strand ENDS. On a ring, running off
-        // the end of the index range is not the end of anything: for a
-        // strand crossing the closure this fired one interval early and
-        // planted a head mid-strand, splitting it into an arrow plus a
-        // detached plate on the far side of the seam.
-        const isArrowInterval = (j) => {
-            if (!arrowsOn || !isProt) return false;
-            if (cyclic) {
-                if (j < lo || j > hi) return false;
-                return sec[j] === 'E' && sec[wrapIdx(j + 1)] === 'E'
-                    && sec[wrapIdx(j + 2)] !== 'E';
-            }
-            return j >= lo && j + 1 <= hi
-                && sec[j] === 'E' && sec[j + 1] === 'E'
-                && (j + 2 > hi || sec[j + 2] !== 'E');
-        };
-        // Thickness. In the DEFAULT cartoon this is ONE setting for the
-        // whole strip - loops included. Forcing loops square ignored the
-        // thickness control entirely: the Thick slider, and thickness=0
-        // which is meant to give flat single-sheet ribbons, did nothing to
-        // loops, so a structure came out with flat ribbons joined by fat
-        // square loops. Only the WIDTH varies along the chain.
-        //
-        // The Richardson preset is the exception, and the reason this
-        // function had to take an argument: the look REQUIRES flat helices
-        // and solid strands simultaneously, which a single global value
-        // cannot express. Each class scales the Thick control by its own
-        // factor - a helix is 0, so it stays a flat ribbon whatever the
-        // slider says.
-        // nucleic carries its own default, so the preset reaches the rails
-        // through the same value the rungs use
-        const thickScaleRaw = !isProt ? naHalfT
+        const thickScale = !isProt ? naHalfT
             : (renderer.cartoonThickness !== undefined
                 ? renderer.cartoonThickness / 2 : RIBBON_TH_A);
-
-        // THICKNESS IS WHAT THE CONTROL SAYS IT IS, at every scale.
-        //
-        // It used to taper off as the drawing got small on screen - faded
-        // to nothing between a projected half-thickness of 1.0 and 2.5 px -
-        // on the argument that a sub-pixel side face reads as a dark fringe
-        // rather than as depth. The trouble is that the test was against
-        // PROJECTED size, and projected size depends on the structure:
-        // fit-to-view scales a large assembly down until its ribbons fall
-        // through that window, so loading a bigger file silently flattened
-        // the cartoon. The same setting drew with depth or without it
-        // according to how many residues the file had, which reads as a bug
-        // rather than as perspective.
-        //
-        // Removed rather than re-tuned: any threshold in screen space has
-        // the same property. The control is in Angstrom and now means the
-        // same thing whatever it is pointed at.
-        const thickScale = thickScaleRaw;
         if (!isProt) ctx.naSlabHalfT = thickScale;
-
-        // HELIX RATIO, OVERRIDABLE. RICH_TH_REL.H is 0 - a richardson helix
-        // is exactly flat, which is the look - but a zero-thickness piece
-        // is also the source of a whole class of trouble for a consumer
-        // that rebuilds the surface (it has no outward direction, so it has
-        // to be oriented at the eye per view, and edges it shares are
-        // interior with nothing to test). A hair of real thickness makes it
-        // an ordinary solid. Exposed so that can be tried without touching
-        // the constant, and so the two renderers can differ on it.
         const hxRel = (typeof renderer.cartoonHelixThRel === 'number'
             && renderer.cartoonHelixThRel >= 0)
             ? renderer.cartoonHelixThRel : RICH_TH_REL.H;
-        const halfT = (j) => {
-            if (!rich || !isProt) return thickScale;
-            const jj = wrapIdx(j);
-            const t = sec[jj];
-            const k = t === 'H' ? hxRel
-                : (RICH_TH_REL[t] !== undefined ? RICH_TH_REL[t] : RICH_TH_REL.C);
-            return thickScale * k;
-        };
-
-        // KEEP THE FINAL SIDE VECTOR, the way the nucleic path keeps
-        // naFrames. `sides` is local to this run, and the side chains are
-        // built much later from the generic segment list, where they need
-        // to know which way the ribbon's FACE points at their residue.
         if (isProt && protSide) {
             for (let j = lo; j <= hi; j++) {
                 const sv = sides[j - lo];
                 if (sv) protSide[j] = sv;
-                // ...and how far out each of the slab's surfaces is. Both,
-                // because a side chain leaves through whichever one it
-                // points at. Per-run scoped like `sides`, for the same
-                // reason: they vary with the richardson per-SS ratios.
-                protHalfT[j] = halfT(j);
-                protHalfW[j] = halfW(j);
+                protHalfT[j] = _drHalfT(rich, true, thickScale, hxRel, sec, lo, hi, span, cyclic, j);
+                protHalfW[j] = _drHalfW(true, naWidthA, widthScale, WIDTHS, sec, lo, hi, span, cyclic, j);
             }
         }
-
-        // Is interval j part of the same ribbon element as type t?
-        // (Used for end caps: an element boundary closes the outline with
-        // a cross-edge stroke, which is what makes a helix-to-loop
-        // junction read as a finished ribbon end instead of a raw cut.)
-        const sameElem = (j, t) => {
-            // On a ring the interval AT hi is the closure, and j == hi is a
-            // real interval rather than one past the end - without this an
-            // element crossing the seam looks like it stops there.
-            if (cyclic) {
-                if (j < lo || j > hi) return false;
-                const jN = j === hi ? lo : j + 1;
-                const sIdx = j === hi ? closeSeg : bbSeg[j];
-                if (sIdx < 0 || !colors[sIdx]) return false;
-                if (!vis(j) || !vis(jN)) return false;
-                if (!isProt) return false;
-                return sec[j] === t && sec[jN] === t;
-            }
-            if (j < lo || j >= hi) return false;
-            const sIdx = bbSeg[j];
-            if (sIdx < 0 || !colors[sIdx]) return false;
-            if (!vis(j) || !vis(j + 1)) return false;
-            if (!isProt) return false;
-            return sec[j] === t && sec[j + 1] === t;
-        };
-
-        // TUBE RUN ACCUMULATOR. Consecutive loop intervals are merged
-        // into ONE polyline before emitting. Per-interval tubes meet at a
-        // shared knot, and every fix for that joint failed in a different
-        // way: round caps let the next tube's wide shadow band erase the
-        // previous tube's narrow highlight (dashes), butt caps left a
-        // wedge on the outside of turns (triangle gaps, or black where
-        // the outline showed through). Both are joint artifacts, so the
-        // fix is to have no joint - exactly the reasoning already written
-        // down for why an interval is one polyline rather than per-sample
-        // segments. A merged run has round caps only at its free ends,
-        // and lineJoin handles every turn inside it.
+        const arrowBase = (WIDTHS.E || SS_HALF_A.E) * widthScale;
+        const nsub0 = subFloor(HELIX_SUB);
+        const headAtFloor = nsub0 < 3;
         let tubeRun = null;
-        const flushTubeRun = () => {
-            if (!tubeRun) return;
-            if (tubeRun.pts.length >= 2) {
-                // SPLIT AT DEPTH TURNING POINTS.
-                // A merged run is ONE primitive with ONE depth key - the
-                // mean over the whole polyline - and it is stroked in PATH
-                // order, so within a run a later segment paints over an
-                // earlier one no matter which is nearer. Measured on 1TIM,
-                // loop runs span up to 15.2 A in depth, so the far side of a
-                // loop was drawn on top of its near side.
-                //
-                // Merging exists to avoid joints (per-interval tubes left
-                // dashes and wedges at every knot), so this splits as little
-                // as possible: only where the polyline stops receding and
-                // starts approaching, or vice versa. Each piece is then
-                // monotonic in depth and sorts honestly, and the splits sit
-                // exactly at depth EXTREMA - where the two pieces are at the
-                // same depth, so their shared round cap overlaps rather than
-                // showing a seam.
-                const pts = tubeRun.pts;
-                const cuts = [0];
-                for (let k = 1; k + 1 < pts.length; k++) {
-                    const dPrev = pts[k][2] - pts[k - 1][2];
-                    const dNext = pts[k + 1][2] - pts[k][2];
-                    if (dPrev !== 0 && dNext !== 0
-                        && (dPrev > 0) !== (dNext > 0)) cuts.push(k);
-                }
-                cuts.push(pts.length - 1);
-                for (let c = 0; c + 1 < cuts.length; c++) {
-                    const a0 = cuts[c];
-                    const e0 = cuts[c + 1];
-                    if (e0 <= a0) continue;
-                    const seg = pts.slice(a0, e0 + 1);
-                    let zs = 0;
-                    let ps = 0;
-                    for (const q of seg) { zs += q[2]; ps += q[3]; }
-                    const prim = {
-                        kind: 'tube',
-                        pts: seg,
-                        // where this piece sits along the chain, for the
-                        // drawing animation; interpolated across the run
-                        // so a long loop is drawn along its length rather
-                        // than appearing whole
-                        gs0: tubeRun.i0 + (tubeRun.i1 - tubeRun.i0)
-                            * (a0 / Math.max(1, pts.length - 1)),
-                        // ext carries one extension point beyond each end
-                        // of the WHOLE run; the paint path only uses it when
-                        // its length matches the piece, so a split piece
-                        // simply falls back to its own endpoints.
-                        ext: (a0 === 0 && e0 === pts.length - 1)
-                            ? tubeRun.ext : null,
-                        z: zs / seg.length,
-                        pe: ps / seg.length,
-                        c: tubeRun.c,
-                        tubeA: tubeRun.tubeA,
-                    };
-                    // EVERY piece needs a key at BOTH ends: registerJoint is
-                    // what creates prim.joints, and the cap logic reads
-                    // g.joints[0] unconditionally - interior pieces with no
-                    // joints crashed the render. The outer ends keep the
-                    // run's residue keys so they still pair with the
-                    // neighbouring ribbon; each interior split gets one key
-                    // SHARED by the two pieces that meet there, so the
-                    // earlier-drawn of the pair takes the round cap and
-                    // covers the seam, exactly as at any other joint.
-                    registerJoint(a0 === 0
-                        ? `R${tubeRun.i0}` : `T${tubeRun.i0}_${a0}`, prim);
-                    registerJoint(e0 === pts.length - 1
-                        ? `R${tubeRun.i1}` : `T${tubeRun.i0}_${e0}`, prim);
-                    prims.push(prim);
-                }
-            }
-            tubeRun = null;
-        };
 
         // A CYCLIC run takes one extra step, from hi back to lo, so the
         // closure is built by the same ribbon code as every other interval
@@ -8227,8 +8433,8 @@ function drawRun(runIdx, ctx) {
         for (let i = lo; i <= lastStep; i++) {
             const iN = (i === hi) ? lo : i + 1;
             const segIdx = (i === hi) ? closeSeg : bbSeg[i];
-            if (segIdx < 0) { flushTubeRun(); continue; }
-            if (!vis(i) || !vis(iN)) { flushTubeRun(); continue; }
+            if (segIdx < 0) { if (tubeRun) tubeRun = _drFlushTubeRun(tubeRun, registerJoint, prims); continue; }
+            if (!vis(i) || !vis(iN)) { if (tubeRun) tubeRun = _drFlushTubeRun(tubeRun, registerJoint, prims); continue; }
             // SS COLOURING IS PER-INTERVAL, NOT PER-RESIDUE.
             // core/mol.js gives every segment the colour of ONE residue -
             // segInfo.origIndex, its first - which is fine for schemes that
@@ -8347,40 +8553,20 @@ function drawRun(runIdx, ctx) {
                 // far residue's colour there whether or not it differs.
                 resolvedHalves[segIdx] = { a: col, b: colFar };
             }
-            if (!col) { flushTubeRun(); continue; }
+            if (!col) { if (tubeRun) tubeRun = _drFlushTubeRun(tubeRun, registerJoint, prims); continue; }
             // Offscreen: contributes nothing on screen and cannot occlude
             // anything that is - skip before building any geometry. Ends
             // the current tube run exactly like an invisible interval.
-            if (cullSeg(at(i), at(iN))) { flushTubeRun(); continue; }
+            if (cullSeg(at(i), at(iN))) { if (tubeRun) tubeRun = _drFlushTubeRun(tubeRun, registerJoint, prims); continue; }
             const t0 = isProt ? sec[i] : 'C';
             const t1 = isProt ? sec[iN] : 'C';
             const isElem = (t0 === 'H' || t0 === 'E') && t0 === t1;
-            // In square-loop mode EVERY interval the tube branch would
-            // otherwise take is built by the strip pipeline instead
-            // (SS_HALF_A.C wide, and square: see the thickness override
-            // in evalSlab's caller below). That deliberately includes
-            // JUNCTION intervals - the ones spanning a helix/strand end
-            // and the following coil, or two different element types.
-            // Matching on t0 === 'C' && t1 === 'C' alone left every one of
-            // those as a round tube, so a structure came out only partly
-            // square, with a stub of tube at both ends of every element.
-            // Richardson loops stay on the CONTINUOUS STRIP, like every
-            // other cartoon style. Routing them to the round tube branch was
-            // tried and reverted: it gives a genuinely round section, but a
-            // tube is a separate primitive, so the helix ribbon simply stops
-            // and a thin tube starts - there is no junction. The strip's
-            // defining property is that width and thickness are a PROFILE
-            // along the chain, so an element morphs into its loop across the
-            // transition, which is what the drawings show and what the tube
-            // version lost. Roundness is approached by shading instead - see
-            // the directional edge lighting in the paint pass.
             const squareLoop = (loopSquare || loopCont) && !isElem;
             const ribbon = isElem || squareLoop;
-            // width/thickness come from the per-residue profile
             const profiled = loopCont;
 
             if (ribbon) {
-                flushTubeRun();
+                if (tubeRun) tubeRun = _drFlushTubeRun(tubeRun, registerJoint, prims);
                 // The whole interval is ONE strip primitive holding all its
                 // subdivision stations. Edges stroke as continuous
                 // polylines with round joins and the outline band is a
@@ -8418,107 +8604,34 @@ function drawRun(runIdx, ctx) {
                 // which reads as a second arrowhead. Starting it at the
                 // loop's own profile makes the loop leave the point at loop
                 // size, with no ghost.
-                const afterArrow = isArrowInterval(cyclic ? wrapIdx(i - 1) : i - 1);
-                // Mirror case at the OTHER end: the interval running into a
-                // strand's N-terminus used to ramp up from loop width to
-                // strand width, so the strand faded in as a long wedge
-                // instead of starting. Holding this interval at loop width
-                // leaves a clean step at the first strand residue, which is
-                // where the flat back face belongs (capped below).
+                const afterArrow = _drIsArrowInterval(arrowsOn, isProt, cyclic, lo, hi, span, sec, cyclic ? _drWrapIdx(i - 1, lo, hi, span, true) : i - 1);
                 const beforeStrand = arrowsOn && isProt && iN <= hi
                     && sec[iN] === 'E' && sec[i] !== 'E';
-                // ...and the interval that CARRIES THE BLUNT END, which is the
-                // strand's first. A strand begins at full width rather than
-                // ramping up to it, so its first cross-section is a real rim -
-                // "without it you see straight into the hollow back of the
-                // sheet at its N-terminus", which is why this used to be a cap
-                // FACE. A face a letter creates is a rebuild, so the rim is
-                // made the way the arrow's barb step is made instead: the
-                // station at u = 0 is DUPLICATED, one copy carrying the
-                // neighbour's profile and one the strand's, and the zero-length
-                // band between them is the rim. Its own four faces close it -
-                // there is nothing to cap.
-                //
-                // Not at `lo`: a chain that begins on a strand has a real
-                // terminus there, and that cap is a property of the chain
-                // rather than of the letter, so it stays.
-                const iPrev = cyclic ? wrapIdx(i - 1) : i - 1;
+                const iPrev = cyclic ? _drWrapIdx(i - 1, lo, hi, span, true) : i - 1;
                 const startStep = arrowsOn && isProt && profiled
                     && sec[i] === 'E'
                     && (cyclic ? sec[iPrev] !== 'E'
                         : (i > lo && sec[i - 1] !== 'E'));
                 const hwA = profiled
-                    ? halfW(afterArrow ? iN : i) : hw;
+                    ? _drHalfW(isProt, naWidthA, widthScale, WIDTHS, sec, lo, hi, span, cyclic, afterArrow ? iN : i) : hw;
                 const hwB = profiled
-                    ? halfW(beforeStrand ? i : iN) : hw;
+                    ? _drHalfW(isProt, naWidthA, widthScale, WIDTHS, sec, lo, hi, span, cyclic, beforeStrand ? i : iN) : hw;
                 const htA = profiled
-                    ? halfT(afterArrow ? iN : i) : null;
+                    ? _drHalfT(rich, isProt, thickScale, hxRel, sec, lo, hi, span, cyclic, afterArrow ? iN : i) : null;
                 const htB = profiled
-                    ? halfT(beforeStrand ? i : iN) : null;
-                // ...and what the rim's own station holds: the residue BEFORE
-                // the strand, so the two copies differ by exactly the step the
-                // rim is.
-                //
-                // 🔴 AND THE SAME AT THE OTHER END OF THE ARROW. The interval
-                // after a head starts at the loop's full width while the head
-                // it follows ends at its point, RICH_ARROW_TIP - a step from
-                // 0.06 A to 0.35 that fell BETWEEN two intervals, where nothing
-                // emits a face. So the loop after every arrowhead was an open
-                // tube at its start: reported on 6MRR 34-37 in the 2D painter,
-                // and there on the GPU too, where it only reads as closed
-                // because a double-sided mesh shows the inside of the far
-                // walls through the hole. It takes the rim's own treatment -
-                // the station at u = 0 duplicated, the first copy holding the
-                // POINT's profile (the head keeps the strand's thickness right
-                // to its tip), the band between the copies being the wall -
-                // paid for out of the interval's own sampling like the rim, so
-                // the count does not move with the letter.
-                //
-                // 🔴 BUT NOT AT THE FLOOR, where there is no step to close: the
-                // head ends SQUARE there, at the width of what follows it (see
-                // `tipHW` below), so the loop carries straight on from its flat
-                // end. A duplicate would cost the loop one of its only two
-                // sub-intervals - measured on 6MRR's C-terminus, one straight
-                // band left to carry a 60 degree turn, reported as the loop
-                // squished at its end - and a chamfer instead made both ends
-                // converge on the point, so the two touched only at a pinch.
-                const headAtFloor = subFloor(HELIX_SUB) < 3;
-                // ...and only where the ribbon has a THICKNESS to close. A flat
-                // ribbon has no inside to see into, and the wall's first copy
-                // there is a POINT - no width, no thickness - which carries no
-                // frame at all: tests/cartoon_station.js fails on 1UBQ at
-                // thickness 0, a station that is not a frame and two scalars.
+                    ? _drHalfT(rich, isProt, thickScale, hxRel, sec, lo, hi, span, cyclic, beforeStrand ? i : iN) : null;
                 const tipStep = profiled && afterArrow && !startStep && !headAtFloor
-                    && halfT(i) > 1e-6;
-                // ...and its first copy holds the POINT's own width, exactly
-                // what the head ends at, as the rim's holds the width the loop
-                // before a strand ends at. That is what lets the two cross
-                // edges WELD across the piece boundary. From zero width they
-                // did not - 0 against 0.06 - so each was a lone boundary edge,
-                // drawn unconditionally, and when a trajectory closed the gap
-                // and the arrow stopped being one, the fast path went on
-                // drawing them: tests/sheet_merge.py, 3 rows across a sheet
-                // that a fresh build draws continuous. Starting at zero had
-                // been chosen to close a 0.12 A slit (the point's own
-                // cross-section) seen at Detail 2 - which ends the head square
-                // now and has no wall at all.
-                const hwRim = startStep ? halfW(iPrev)
+                    && _drHalfT(rich, isProt, thickScale, hxRel, sec, lo, hi, span, cyclic, i) > 1e-6;
+                const hwRim = startStep
+                    ? _drHalfW(isProt, naWidthA, widthScale, WIDTHS, sec, lo, hi, span, cyclic, iPrev)
                     : (tipStep ? RICH_ARROW_TIP * widthScale : 0);
-                const htRim = startStep ? halfT(iPrev)
-                    : (tipStep ? halfT(i) : null);
-                const arrowHead = isArrowInterval(i);
-                const arrowBase = (WIDTHS.E || SS_HALF_A.E) * widthScale;
-                // 🔴 WHAT THE HEAD TAPERS TO. Above the floor, a point - and the
-                // loop after it opens with a wall (`tipStep`). AT the floor, the
-                // width of the residue that follows, so the head ends square and
-                // the loop continues from its flat end with no step at all. That
-                // is the natural join: the arrowhead is a taper from the barbs
-                // down into the loop, not a point the loop must grow back out
-                // of. Where nothing follows - a strand ending the chain - it
-                // stays a point, and the chain's end cap closes it.
-                const iAfter = cyclic ? wrapIdx(iN + 1) : iN + 1;
+                const htRim = startStep
+                    ? _drHalfT(rich, isProt, thickScale, hxRel, sec, lo, hi, span, cyclic, iPrev)
+                    : (tipStep ? _drHalfT(rich, isProt, thickScale, hxRel, sec, lo, hi, span, cyclic, i) : null);
+                const arrowHead = _drIsArrowInterval(arrowsOn, isProt, cyclic, lo, hi, span, sec, i);
+                const iAfter = cyclic ? _drWrapIdx(iN + 1, lo, hi, span, true) : iN + 1;
                 const tipHW = (arrowHead && headAtFloor && (cyclic || iAfter <= hi))
-                    ? halfW(iAfter) : RICH_ARROW_TIP * widthScale;
+                    ? _drHalfW(isProt, naWidthA, widthScale, WIDTHS, sec, lo, hi, span, cyclic, iAfter) : RICH_ARROW_TIP * widthScale;
                 const s1 = sides[i - lo];
                 let s2 = sides[iN - lo];
                 // BOWTIE GUARD. A strip whose two end sides point opposite
@@ -8582,27 +8695,6 @@ function drawRun(runIdx, ctx) {
                 // 1,021 stations on 3CHY and 449 -> 605 on 1UBQ. What it buys
                 // besides the axis is that the loops stop faceting - they were
                 // the ones sampled coarsely - which is visible.
-                let nsub = subFloor(HELIX_SUB);
-                // 🔴 THE DUPLICATES ARE DECIDED HERE, BEFORE evalSlab READS
-                // THEM, and both are paid for out of the interval's own
-                // sampling - see the note above the `us` construction below.
-                //
-                // WHAT EACH ONE COSTS, in sub-intervals of non-zero length.
-                // The rim needs ONE: its duplicate sits at u = 0 and everything
-                // after it is the strand, so [0, 0, 1] is a complete blunt-ended
-                // interval and three stations is enough - which is what the
-                // lowest Detail gives. The seam needs TWO, a shaft and a barb,
-                // and it sits in the middle, so it cannot be done in fewer.
-                // An interval can want both: a two-residue strand's one
-                // interval is its own first and its own last.
-                //
-                // 🔴 AND THE RIM'S THRESHOLD WAS 3 FOR NO REASON. At Detail 2 -
-                // nsub 2, three stations - it fell through to the width ramp
-                // and drew the chamfer this pays a station to avoid, while the
-                // stations to do it properly were already there. The arithmetic
-                // is stations, not a guess: seg = nsub - dups, and the rim
-                // wants seg >= 1 where the seam wants seg >= 2.
-                const nsub0 = nsub;
                 let dupSeam = arrowHead && nsub0 >= 3;
                 let dupRim = (startStep && nsub0 >= (dupSeam ? 4 : 2)) || tipStep;
                 // 🔴 AND WHERE IT CANNOT HAVE BOTH, THE BLUNT START WINS. A
@@ -8637,194 +8729,19 @@ function drawRun(runIdx, ctx) {
                 // it - five lines that cannot run, under a condition that
                 // cannot be false, which reads like a switch somebody might
                 // still flip. There is one stencil; this is it.
-                const tanAt = (j) => {
-                    const q1 = at(wrapIdx(j - 1));
-                    const q2 = at(wrapIdx(j + 1));
-                    if (!cyclic && j - 2 < lo && j + 3 <= hi) {
-                        // one-sided forward (N-terminal end)
-                        const p0 = at(j);
-                        const pa = at(j + 1);
-                        const pb = at(j + 2);
-                        const pc = at(j + 3);
-                        return [
-                            HT1_A * (pa.x - p0.x) + HT1_B * (pb.x - p0.x) + HT1_C * (pc.x - p0.x),
-                            HT1_A * (pa.y - p0.y) + HT1_B * (pb.y - p0.y) + HT1_C * (pc.y - p0.y),
-                            HT1_A * (pa.z - p0.z) + HT1_B * (pb.z - p0.z) + HT1_C * (pc.z - p0.z),
-                        ];
-                    }
-                    if (!cyclic && j + 2 > hi && j - 3 >= lo) {
-                        // one-sided backward (C-terminal end)
-                        const p0 = at(j);
-                        const pa = at(j - 1);
-                        const pb = at(j - 2);
-                        const pc = at(j - 3);
-                        return [
-                            -(HT1_A * (pa.x - p0.x) + HT1_B * (pb.x - p0.x) + HT1_C * (pc.x - p0.x)),
-                            -(HT1_A * (pa.y - p0.y) + HT1_B * (pb.y - p0.y) + HT1_C * (pc.y - p0.y)),
-                            -(HT1_A * (pa.z - p0.z) + HT1_B * (pb.z - p0.z) + HT1_C * (pc.z - p0.z)),
-                        ];
-                    }
-                    const q0w = at(wrapIdx(j - 2));
-                    const q3w = at(wrapIdx(j + 2));
-                    return [
-                        HTAN_A * (q2.x - q1.x) + HTAN_B * (q3w.x - q0w.x),
-                        HTAN_A * (q2.y - q1.y) + HTAN_B * (q3w.y - q0w.y),
-                        HTAN_A * (q2.z - q1.z) + HTAN_B * (q3w.z - q0w.z),
-                    ];
-                };
-                const mA = tanAt(i);
-                const mB = tanAt(iN);
-                // seam parameter: the u at which ARROW_LEN_A of arc length
-                // remains. Chord-sampled; the interval is short and nearly
-                // straight, so 16 samples are well past converged.
-                let arrowU = 0.5;
-                // ...and how much of it the head took, which is what
-                // _arrowProbe reports. It re-derived the ordinary rule instead,
-                // so it named a length the floor's head never drew.
-                let headLen = 0;
-                if (arrowHead) {
-                    const SN = 16;
-                    const cum = new Float64Array(SN + 1);
-                    const tmpP = [0, 0, 0];
-                    let px = 0; let py = 0; let pz = 0;
-                    for (let k = 0; k <= SN; k++) {
-                        hermiteV(pa, pb, mA, mB, k / SN, tmpP);
-                        if (k > 0) {
-                            cum[k] = cum[k - 1] + len3(
-                                tmpP[0] - px, tmpP[1] - py, tmpP[2] - pz);
-                        }
-                        px = tmpP[0]; py = tmpP[1]; pz = tmpP[2];
-                    }
-                    const total = cum[SN];
-                    if (total > 1e-6) {
-                        // 🔴 AN INTERVAL WITH NO SEAM OF ITS OWN IS ALL HEAD,
-                        // AND THAT IS THE FLOOR'S CASE ONLY. Without the
-                        // duplicated seam there is one width where the shaft
-                        // meets the barbs, so a head held to its usual length
-                        // would begin its taper in FRONT of the only seam the
-                        // interval has - where the parameter is negative and
-                        // the width comes out beyond the barb (2.505 A against
-                        // a 1.65 barb: the arrow with sides missing).
-                        //
-                        // Above the floor it is `dupSeam` that decides, not
-                        // `startStep`. A two-residue strand at Detail 3 or 4 has
-                        // the stations for a real seam, so it gets the ordinary
-                        // head - ARROW_LEN_A of arrow with the rest drawn as
-                        // shaft - and reads as a short strand rather than as a
-                        // triangle the length of the whole interval. At the
-                        // floor there is nothing to split and the head is all
-                        // of it.
-                        // never let the head eat the whole interval
-                        headLen = headFillsInterval ? total
-                            : Math.min(total * 0.85, ARROW_LEN_A);
-                        if (headFillsInterval) {
-                            // and the zero is STATED rather than solved for:
-                            // the solve below clamps to 0.02, so asking it for
-                            // the whole interval would still leave a sliver of
-                            // shaft in front of a seam that is already at u = 0.
-                            arrowU = 0;
-                        } else {
-                            const target = total - headLen;
-                            let k = SN;
-                            while (k > 0 && cum[k - 1] > target) k--;
-                            const c0 = cum[Math.max(0, k - 1)];
-                            const c1 = cum[k];
-                            const f = c1 > c0 ? (target - c0) / (c1 - c0) : 0;
-                            arrowU = Math.min(0.98, Math.max(0.02,
-                                (k - 1 + f) / SN));
-                        }
-                    }
-                    // set renderer._arrowProbe = [] before a render to
-                    // collect the realised head geometry; the point of the
-                    // arc-length solve is that these come out CONSTANT
-                    // across strands and across flatten settings, which is
-                    // only checkable by measuring what was actually built
-                    if (renderer._arrowProbe) {
-                        renderer._arrowProbe.push({
-                            i,
-                            len: +headLen.toFixed(4),
-                            w: +(arrowBase * RICH_ARROW_W).toFixed(4),
-                            u: +arrowU.toFixed(4),
-                            interval: +total.toFixed(4),
-                        });
-                    }
+                _drTanAtInto(at, lo, hi, span, cyclic, i, _drMA);
+                _drTanAtInto(at, lo, hi, span, cyclic, iN, _drMB);
+                const mA = _drMA;
+                const mB = _drMB;
+                const arrowU = arrowHead
+                    ? _drArrowSeamU(pa, pb, mA, mB, headFillsInterval, arrowBase, i, renderer)
+                    : 0.5;
+                const nTanA = _drNTanA;
+                const nTanB = _drNTanB;
+                if (isProt || !s1 || !s2) {
+                    _drSideTanAtInto(sides, lo, hi, span, cyclic, t0, i, _drNTanA);
+                    _drSideTanAtInto(sides, lo, hi, span, cyclic, t0, iN, _drNTanB);
                 }
-                // The ribbon normal is carried along the interval by the
-                // SAME Hermite scheme as the centre line, with tangents
-                // shared across residue boundaries. Per-interval slerp is
-                // continuous in VALUE at a boundary but not in RATE - each
-                // interval rotates the normal at its own speed - and that
-                // slope kink bends the edge curves at every residue
-                // boundary. Near grazing the projection amplifies the kink
-                // into adjacent intervals' edge arcs visibly CROSSING,
-                // with the fill honestly following its own segment's edge
-                // and leaving a wedge. Shared tangents make the edges C1.
-                // The helix stencil applies because side vectors rotate at
-                // the same 100 degrees per residue as the positions.
-                //
-                // 🔴 AND THIS IS THE ONE PER-LETTER FORK LEFT IN THE RIBBON'S
-                // CONSTRUCTION, DELIBERATELY. The sampling and the centre-line
-                // stencil were both collapsed - a letter chooses a profile now,
-                // not a construction - and the obvious next step is to collapse
-                // this one too and delete the central-difference arm. It is a
-                // visible picture change, measured by rendering both ways:
-                //
-                //     1TIM   4.066% of pixels differ, worst channel 128
-                //     3CHY   5.641%                          163
-                //     1UBQ   3.225%                          143
-                //
-                // The centre line could be unified because the helix stencil is
-                // very nearly linear on a straight run, so strands did not move.
-                // Side vectors are not the same case: a strand's come from
-                // buildSheetFrames with PyMOL's parity flip, which alternates
-                // residue to residue, and a four-point filter fitted to a smooth
-                // 100-degrees-a-residue rotation has no business smoothing a
-                // pleat. Collapsing this is a drawing decision with a reference
-                // to check against, not a cleanup.
-                const sideTanAt = (j) => {
-                    const q1 = sides[wrapIdx(j - 1) - lo];
-                    const q2 = sides[wrapIdx(j + 1) - lo];
-                    if (t0 === 'H') {
-                        const jl = j - lo;
-                        const nL = hi - lo;
-                        if (jl - 2 < 0 && jl + 3 <= nL) {
-                            const p0 = sides[jl];
-                            const pa = sides[jl + 1];
-                            const pb = sides[jl + 2];
-                            const pc = sides[jl + 3];
-                            return [
-                                HT1_A * (pa[0] - p0[0]) + HT1_B * (pb[0] - p0[0]) + HT1_C * (pc[0] - p0[0]),
-                                HT1_A * (pa[1] - p0[1]) + HT1_B * (pb[1] - p0[1]) + HT1_C * (pc[1] - p0[1]),
-                                HT1_A * (pa[2] - p0[2]) + HT1_B * (pb[2] - p0[2]) + HT1_C * (pc[2] - p0[2]),
-                            ];
-                        }
-                        if (jl + 2 > nL && jl - 3 >= 0) {
-                            const p0 = sides[jl];
-                            const pa = sides[jl - 1];
-                            const pb = sides[jl - 2];
-                            const pc = sides[jl - 3];
-                            return [
-                                -(HT1_A * (pa[0] - p0[0]) + HT1_B * (pb[0] - p0[0]) + HT1_C * (pc[0] - p0[0])),
-                                -(HT1_A * (pa[1] - p0[1]) + HT1_B * (pb[1] - p0[1]) + HT1_C * (pc[1] - p0[1])),
-                                -(HT1_A * (pa[2] - p0[2]) + HT1_B * (pb[2] - p0[2]) + HT1_C * (pc[2] - p0[2])),
-                            ];
-                        }
-                        const q0w = sides[wrapIdx(j - 2) - lo];
-                        const q3w = sides[wrapIdx(j + 2) - lo];
-                        return [
-                            HTAN_A * (q2[0] - q1[0]) + HTAN_B * (q3w[0] - q0w[0]),
-                            HTAN_A * (q2[1] - q1[1]) + HTAN_B * (q3w[1] - q0w[1]),
-                            HTAN_A * (q2[2] - q1[2]) + HTAN_B * (q3w[2] - q0w[2]),
-                        ];
-                    }
-                    return [
-                        0.5 * (q2[0] - q1[0]),
-                        0.5 * (q2[1] - q1[1]),
-                        0.5 * (q2[2] - q1[2]),
-                    ];
-                };
-                const nTanA = sideTanAt(i);
-                const nTanB = sideTanAt(iN);
                 // Concavity of the CENTERLINE (discrete second
                 // difference, averaged over the interval ends): points
                 // toward the inside of the local curve - for a helix,
@@ -8837,10 +8754,10 @@ function drawRun(runIdx, ctx) {
                 let kvy = 0;
                 let kvz = 0;
                 {
-                    const qm = at(wrapIdx(i - 1));
+                    const qm = at(_drWrapIdx(i - 1, lo, hi, span, cyclic));
                     const q1 = at(i);
                     const q2 = at(iN);
-                    const qp = at(wrapIdx(i + 2));
+                    const qp = at(_drWrapIdx(i + 2, lo, hi, span, cyclic));
                     kvx = (qm.x + q2.x - 2 * q1.x + q1.x + qp.x - 2 * q2.x) / 2;
                     kvy = (qm.y + q2.y - 2 * q1.y + q1.y + qp.y - 2 * q2.y) / 2;
                     kvz = (qm.z + q2.z - 2 * q1.z + q1.z + qp.z - 2 * q2.z) / 2;
@@ -8914,356 +8831,38 @@ function drawRun(runIdx, ctx) {
                 const mWa = (gpuRibCap || !frameProbe) ? null : [];
                 const mT = (gpuRibCap || !frameProbe) ? null : [];
                 const mHalf = (gpuRibCap || !frameProbe) ? null : [];
+                const nsub = _drBuildUs(nsub0, arrowHead, dupSeam, dupRim, arrowU);
+                const seamIdx = _drSeamIdx;
+                const rimIdx = _drRimIdx;
+                const naSlerp = !isProt && !!(s1 && s2);
                 let stWriteIdx = 0;
-                let ok = true;
-                let zSum = 0;
-                const evalSlab = (u, afterSeam, atRim) => {
-                    hermiteV(pa, pb, mA, mB, u, q0);
-                    const t2 = u * u;
-                    const t3 = t2 * u;
-                    const h00 = 2 * t3 - 3 * t2 + 1;
-                    const h10 = t3 - 2 * t2 + u;
-                    const h01 = -2 * t3 + 3 * t2;
-                    const h11 = t3 - t2;
-                    let nx = h00 * s1[0] + h10 * nTanA[0] + h01 * s2[0] + h11 * nTanB[0];
-                    let ny = h00 * s1[1] + h10 * nTanA[1] + h01 * s2[1] + h11 * nTanB[1];
-                    let nz = h00 * s1[2] + h10 * nTanA[2] + h01 * s2[2] + h11 * nTanB[2];
-                    let m = len3(nx, ny, nz) || 1;
-                    nx /= m; ny /= m; nz /= m;
-                    // centre-line tangent = Hermite derivative
-                    const d00 = 6 * t2 - 6 * u;
-                    const d10 = 3 * t2 - 4 * u + 1;
-                    const d01 = -6 * t2 + 6 * u;
-                    const d11 = 3 * t2 - 2 * u;
-                    const tx = d00 * pa.x + d10 * mA[0] + d01 * pb.x + d11 * mB[0];
-                    const ty = d00 * pa.y + d10 * mA[1] + d01 * pb.y + d11 * mB[1];
-                    const tz = d00 * pa.z + d10 * mA[2] + d01 * pb.z + d11 * mB[2];
-                    if (!isProt && s1 && s2) {
-                        // A cubic interpolation of frame vectors is not
-                        // a rotation: it overshoots between residues and
-                        // creates a small roll/bulge at every boundary.
-                        // Interpolate on the unit sphere, then make the
-                        // result exactly perpendicular to the centerline.
-                        let fd = s1[0] * s2[0] + s1[1] * s2[1] + s1[2] * s2[2];
-                        fd = Math.max(-1, Math.min(1, fd));
-                        let fw0 = 1 - u;
-                        let fw1 = u;
-                        const fa = Math.acos(fd);
-                        const fs = Math.sin(fa);
-                        if (fs > 1e-6) {
-                            fw0 = Math.sin((1 - u) * fa) / fs;
-                            fw1 = Math.sin(u * fa) / fs;
-                        }
-                        nx = fw0 * s1[0] + fw1 * s2[0];
-                        ny = fw0 * s1[1] + fw1 * s2[1];
-                        nz = fw0 * s1[2] + fw1 * s2[2];
-                        const tl = len3(tx, ty, tz) || 1;
-                        const td = (nx * tx + ny * ty + nz * tz) / (tl * tl);
-                        nx -= tx * td; ny -= ty * td; nz -= tz * td;
-                        const nl = len3(nx, ny, nz) || 1;
-                        nx /= nl; ny /= nl; nz /= nl;
+                let zShade = 0;
+                if (gpuRibCap) {
+                    stWriteIdx = _drEvalStationsGpu(
+                        pa, pb, mA, mB, nTanA, nTanB, s1, s2, kvx, kvy, kvz, q0, naSlerp,
+                        profiled, hw, ht, hwA, hwB, htA, htB,
+                        arrowHead, arrowBase, arrowU, tipHW, startStep, dupRim, nsub0, hwRim, htRim,
+                        persp, fl, scale, _drUs, nsub, seamIdx, rimIdx, centres
+                    );
+                    if (stWriteIdx < 0) {
+                        if (traceProbe && centres.length) traceProbe[i] = centres;
+                        continue;
                     }
-                    let bx = ty * nz - tz * ny;
-                    let by = tz * nx - tx * nz;
-                    let bz = tx * ny - ty * nx;
-                    m = len3(bx, by, bz) || 1;
-                    // UNIT face normal for orientation values - they
-                    // must not collapse when the thickness is 0
-                    const ubx = bx / m;
-                    const uby = by / m;
-                    const ubz = bz / m;
-                    // Width/thickness at THIS station. Smoothstep, not
-                    // linear: a linear blend leaves a visible crease in
-                    // the silhouette at the residue where the profile
-                    // starts changing, because the width's derivative
-                    // jumps there. Smoothstep is C1 at both ends, so the
-                    // ribbon flares out of a helix and tapers into a loop
-                    // without a corner.
-                    let hwU = hw;
-                    let htU = ht;
-                    if (profiled) {
-                        const uu = u * u * (3 - 2 * u);
-                        hwU = hwA + (hwB - hwA) * uu;
-                        htU = htA + (htB - htA) * uu;
-                    }
-                    // 🔴 THE HEAD IS ABOUT WHERE THE STRAND ENDS, AND IT USED
-                    // TO RUN AFTER THE RULE ABOUT WHERE IT STARTS. A TWO-RESIDUE
-                    // strand is one interval that is its own blunt start AND its
-                    // own arrow, so it is the only place the two ever meet - and
-                    // the head ran second and unconditionally, overwriting the
-                    // start with `arrowBase` whichever way the start was drawn:
-                    // the rim's duplicate where there is a station to spare for
-                    // one, the chamfer ramp where there is not. Either way the
-                    // width then JUMPED from the loop's to the shaft's BETWEEN
-                    // two intervals - and nothing emits a face between intervals,
-                    // so the blunt end had a hole in it 0.75 A a side, with the
-                    // head's own back edge beside it as two small faces.
-                    // Reported exactly that way.
-                    //
-                    // The ORDER is the whole fix: the head says what the strand
-                    // draws along this interval, and the blunt start below then
-                    // steps or blends into that from the residue before. Every
-                    // longer strand has its start and its head on different
-                    // intervals, which is why only this one ever showed.
-                    if (arrowHead) {
-                        // Shaft width up to the seam, then a straight
-                        // LINEAR taper from the barb tips to the point.
-                        // Linear, not smoothstep: an arrow's edges are
-                        // straight, and easing them turns it into a leaf.
-                        const v = afterSeam
-                            ? (u - arrowU) / (1 - arrowU) : 0;
-                        hwU = afterSeam
-                            ? arrowBase * RICH_ARROW_W
-                                + (tipHW
-                                    - arrowBase * RICH_ARROW_W) * v
-                            : arrowBase;
-                        // THICKNESS IS CONSTANT through the head. The
-                        // arrowhead is a flat plate: it tapers to a point in
-                        // the PLANE of the sheet, and its tip is a short
-                        // vertical edge, not a point in 3D. Tapering the
-                        // thickness too was tried and makes the head a
-                        // spike. It looked like a fix for faces going
-                        // missing at the tip when viewed from above, but the
-                        // top face narrowing to a sliver there is simply
-                        // what a tapering flat plate looks like from that
-                        // angle - the real artifact was never reproduced.
-                    }
-                    // ...and the rim's own copy of station 0, which holds the
-                    // profile of the residue BEFORE the strand. Everything
-                    // after it is the strand, so the step between the two
-                    // coincident stations IS the blunt end, square and
-                    // perpendicular, made of the band's own four faces. The
-                    // fallback below is for a subdivision too coarse to spare
-                    // the duplicate: there the width ramps over the first
-                    // sub-interval instead, which reads as a small chamfer.
-                    if (atRim) { hwU = hwRim; htU = htRim; }
-                    else if (startStep && !dupRim) {
-                        const uv = Math.min(1, u * nsub0);
-                        const uu = uv * uv * (3 - 2 * uv);
-                        hwU = hwRim + (hwU - hwRim) * uu;
-                        htU = htRim + (htU - htRim) * uu;
-                    }
-                    bx = ubx * htU;
-                    by = uby * htU;
-                    bz = ubz * htU;
-                    const wx = nx * hwU;
-                    const wy = ny * hwU;
-                    const wz = nz * hwU;
-                    const c0x = q0[0] + wx + bx, c0y = q0[1] + wy + by, c0z = q0[2] + wz + bz;
-                    const c1x = q0[0] + wx - bx, c1y = q0[1] + wy - by, c1z = q0[2] + wz - bz;
-                    const c2x = q0[0] - wx + bx, c2y = q0[1] - wy + by, c2z = q0[2] - wz + bz;
-                    const c3x = q0[0] - wx - bx, c3y = q0[1] - wy - by, c3z = q0[2] - wz - bz;
-                    let c0 = null, c1 = null, c2 = null, c3 = null;
-                    if (gpuRibCap) {
-                        if (persp && (fl - c0z <= 0.1 || fl - c1z <= 0.1 || fl - c2z <= 0.1 || fl - c3z <= 0.1)) return false;
-                    } else {
-                        c0 = project(c0x, c0y, c0z);
-                        c1 = project(c1x, c1y, c1z);
-                        c2 = project(c2x, c2y, c2z);
-                        c3 = project(c3x, c3y, c3z);
-                        if (!c0 || !c1 || !c2 || !c3) return false;
-                    }
-                    let vx = 0;
-                    let vy = 0;
-                    let vz = 1;
-                    if (persp) {
-                        vx = -q0[0];
-                        vy = -q0[1];
-                        vz = fl - q0[2];
-                        const vm = len3(vx, vy, vz) || 1;
-                        vx /= vm; vy /= vm; vz /= vm;
-                    }
-                    const tm = len3(tx, ty, tz) || 1;
-                    const sON = nx * vx + ny * vy + nz * vz;
-                    const sOB = ubx * vx + uby * vy + ubz * vz;
-                    const sOT = (tx * vx + ty * vy + tz * vz) / tm;
-                    const sOK = ubx * kvx + uby * kvy + ubz * kvz;
-                    const sOLb = ubx * LIGHT[0] + uby * LIGHT[1] + ubz * LIGHT[2];
-                    const sOLn = nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2];
-                    if (gpuRibCap) {
-                        const k = stWriteIdx++;
-                        const rb = k * 12;
-                        _grStRot[rb] = c0x; _grStRot[rb + 1] = c0y; _grStRot[rb + 2] = c0z;
-                        _grStRot[rb + 3] = c1x; _grStRot[rb + 4] = c1y; _grStRot[rb + 5] = c1z;
-                        _grStRot[rb + 6] = c2x; _grStRot[rb + 7] = c2y; _grStRot[rb + 8] = c2z;
-                        _grStRot[rb + 9] = c3x; _grStRot[rb + 10] = c3y; _grStRot[rb + 11] = c3z;
-                        const fb = k * 9;
-                        _grStFr[fb] = ubx; _grStFr[fb + 1] = uby; _grStFr[fb + 2] = ubz;
-                        _grStFr[fb + 3] = nx; _grStFr[fb + 4] = ny; _grStFr[fb + 5] = nz;
-                        _grStFr[fb + 6] = tx / tm; _grStFr[fb + 7] = ty / tm; _grStFr[fb + 8] = tz / tm;
-                        const db = k * 6;
-                        _grStDots[db] = sON; _grStDots[db + 1] = sOB; _grStDots[db + 2] = sOT;
-                        _grStDots[db + 3] = sOK; _grStDots[db + 4] = sOLb; _grStDots[db + 5] = sOLn;
-                        let dx, dy;
-                        if (persp) {
-                            const pe0 = fl / (fl - c0z), pe1 = fl / (fl - c1z);
-                            dx = (c0x * pe0 - c1x * pe1) * scale;
-                            dy = (c1y * pe1 - c0y * pe0) * scale;
-                        } else {
-                            dx = (c0x - c1x) * scale;
-                            dy = (c1y - c0y) * scale;
-                        }
-                        const dz = c0z - c1z;
-                        _grStThin[k] = (dx * dx + dy * dy + dz * dz <= 0.0004) ? 1 : 0;
-                        if (traceProbe) centres.push([q0[0], q0[1], q0[2]]);
-                        return true;
-                    }
-                    Lp.push(c0);
-                    Lm.push(c1);
-                    Rp.push(c2);
-                    Rm.push(c3);
-                    oN.push(sON);
-                    oB.push(sOB);
-                    oT.push(sOT);
-                    oK.push(sOK);
-                    oLb.push(sOLb);
-                    oLn.push(sOLn);
-                    oLt.push((tx * LIGHT[0] + ty * LIGHT[1] + tz * LIGHT[2]) / tm);
-                    if (frameProbe) {
-                        mUb.push([ubx, uby, ubz]);
-                        mWa.push([nx, ny, nz]);
-                        mT.push([tx / tm, ty / tm, tz / tm]);
-                        mHalf.push([hwU, htU, 0]);
-                    }
-                    if (traceProbe) centres.push([q0[0], q0[1], q0[2]]);
-                    zSum += (c0[2] + c1[2] + c2[2] + c3[2]) * 0.25;
-                    return true;
-                };
-                // Station parameters. Uniform normally; an arrowhead needs
-                // the seam sampled TWICE - once at shaft width, once at
-                // full barb width - so the step across the barbs is exactly
-                // perpendicular instead of slanting over one sub-interval.
-                //
-                // 🔴 AND THE SECOND SAMPLE IS PAID FOR OUT OF THE INTERVAL'S
-                // OWN SAMPLING, NOT ADDED TO IT. A station is TOPOLOGY - it is
-                // what stationsMatch counts - so an interval that grows one
-                // when its residue becomes a strand is a rebuild, and the
-                // arrowhead was the last thing in the ribbon that a change of
-                // letter could CREATE rather than resize. Reallocating instead
-                // of adding leaves the count at nsub + 1 whatever the letter
-                // is: the duplicate costs one sub-interval of arc resolution
-                // in the one interval that carries a head, and the head is
-                // half a residue of nearly straight strand.
-                //
-                // 🔴 AND THE ODD SAMPLE GOES TO THE BARB, WHICH IS THE OPPOSITE
-                // OF WHAT IT LOOKS LIKE IT SHOULD. The barb's EDGES are a
-                // linear taper, so two stations describe them exactly, which
-                // argues for giving the shaft the remainder - but the centre
-                // line under them is the strand's, and a chord is a chord
-                // wherever it is. Measured on 1UBQ with tests/cartoon_station.js
-                // (the worst centre-curve movement in an interval that gains a
-                // head): the shaft taking the remainder is 0.2151 A, the barb
-                // taking it is 0.1146 A. Floor, not round, for that reason.
-                //
-                // 🔴 EXCEPT AT THE FLOOR, where there is nothing to reallocate:
-                // nsub 2 is three stations, and a shaft, a duplicated seam and
-                // a barb need four. Below three sub-intervals the head still
-                // adds its station and a letter change there still rebuilds -
-                // the alternative is an arrowhead with no shaft or no barb.
-                // 🔴 AND THE BLUNT START IS A DUPLICATE TOO, for the same
-                // reason and out of the same budget. Two coincident stations at
-                // u = 0, one holding the previous residue's profile and one the
-                // strand's: the band between them has no length and the step's
-                // worth of width, so its four faces ARE the flat end. The cap
-                // face that used to close it was a face a letter created, and
-                // that was a rebuild.
-                const us = [];
-                let seamIdx = -1;
-                let rimIdx = -1;
-                if (dupSeam || dupRim) {
-                    const dups = (dupSeam ? 1 : 0) + (dupRim ? 1 : 0);
-                    const seg = nsub0 - dups;      // sub-intervals with length
-                    const list = [];
-                    let seamPos = -1;
-                    if (dupSeam) {
-                        const shaftN = Math.max(1, Math.floor(seg / 2));
-                        const barbN = seg - shaftN;
-                        for (let k = 0; k <= shaftN; k++) {
-                            list.push(arrowU * k / shaftN);
-                        }
-                        seamPos = list.length - 1;
-                        for (let k = 1; k <= barbN; k++) {
-                            list.push(arrowU + (1 - arrowU) * k / barbN);
-                        }
-                    } else {
-                        for (let k = 0; k <= seg; k++) list.push(k / seg);
-                    }
-                    for (let k = 0; k < list.length; k++) {
-                        if (k === 0 && dupRim) { rimIdx = us.length; us.push(0); }
-                        us.push(list[k]);
-                        if (k === seamPos) { seamIdx = us.length - 1; us.push(list[k]); }
-                    }
-                    // 🔴 AN INTERVAL THAT IS ITS OWN RIM AND ITS OWN HEAD STILL
-                    // NEEDS A SEAM. A two-residue strand at Detail 2 is one
-                    // interval that is its own first and its own last, and it
-                    // comes here for the RIM - which leaves seamIdx at -1 while
-                    // arrowHead is true. `afterSeam` is `k > seamIdx`, so every
-                    // station counted as past the seam: the whole interval was
-                    // drawn as head, the taper ran from u = 0 with no shaft in
-                    // front of it, and at u = 0 the parameter is NEGATIVE, so
-                    // the width came out beyond the barb - 2.505 A where the
-                    // barb is 1.65. That is the arrow with sides missing.
-                    //
-                    // The rim's own duplicate is the seam: it already stands at
-                    // u = 0, one copy carrying the loop's profile and one the
-                    // strand's, so the station after it is where the head
-                    // begins. No station is added - the count is nsub0 + 1
-                    // either way, which is what keeps a letter changing off the
-                    // trajectory fast path.
-                    if (arrowHead && seamIdx < 0 && rimIdx >= 0) {
-                        seamIdx = rimIdx;
-                    }
-                } else if (arrowHead) {
-                    // 🔴 AT THE FLOOR THE HEAD SPENDS A STATION IT ALREADY HAS.
-                    // This branch is reached only when the interval cannot
-                    // spare a seam of its own (nsub0 2, three stations), and it
-                    // used to lay out a shaft and a barb of their own - five
-                    // stations where a plain interval has three. A station is
-                    // TOPOLOGY, so a residue joining the end of a strand ADDED
-                    // stations and pieces and the station fast path had to
-                    // rebuild: measured on 1UBQ at Detail 2, +12 stations and
-                    // +2 pieces for one strand appearing, and on a replayed
-                    // fight 60 of 79 animation steps rebuilt at Detail 2
-                    // against 0 at Detail 3. With arrowheads switched off,
-                    // 0 of 79 - which is what named the head.
-                    //
-                    // So the head fills the interval and the station at u = 0
-                    // is DUPLICATED, one copy carrying the shaft's width and
-                    // one the barbs', with the zero-length band between them as
-                    // the square back edge - the rim's own trick (above),
-                    // spent on the seam. The count is nsub0 + 1 either way, so
-                    // the fast path is kept and nothing is traded for it.
-                    //
-                    // It was a MOVE first: the seam slid onto the nearest
-                    // station the interval already had, which keeps the count
-                    // right and leaves no duplicate to stand the barbs up, so
-                    // the width ramped from shaft to barb over the sub-interval
-                    // before it and the head drew as a SPEAR. Reported as a
-                    // short sheet's arrow missing its sides, with the
-                    // two-residue strand beside it - whose rim doubles as its
-                    // seam - drawing the arrow correctly.
-                    us.push(0);
-                    seamIdx = us.length - 1;
-                    // nsub0 is at least MIN_SUB (2), so nsub0 - 1 is at least
-                    // 1 - this branch IS the floor, and a guard here would be a
-                    // silent fallback to geometry nobody asked for.
-                    for (let k = 0; k < nsub0; k++) us.push(k / (nsub0 - 1));
                 } else {
-                    for (let k = 0; k <= nsub; k++) us.push(k / nsub);
-                }
-                nsub = us.length - 1;   // everything below indexes stations
-                if (gpuRibCap) _grEnsure(nsub + 1);
-                for (let k = 0; k <= nsub; k++) {
-                    if (!evalSlab(us[k], arrowHead && k > seamIdx,
-                        rimIdx >= 0 && k === rimIdx)) {
-                        ok = false; break;
+                    const zSum = _drEvalStations2D(
+                        pa, pb, mA, mB, nTanA, nTanB, s1, s2, kvx, kvy, kvz, q0, naSlerp,
+                        profiled, hw, ht, hwA, hwB, htA, htB,
+                        arrowHead, arrowBase, arrowU, tipHW, startStep, dupRim, nsub0, hwRim, htRim,
+                        persp, fl, project, _drUs, nsub, seamIdx, rimIdx, centres, frameProbe,
+                        Lp, Lm, Rp, Rm, oN, oB, oT, oK, oLb, oLn, oLt, mUb, mWa, mT, mHalf
+                    );
+                    if (Number.isNaN(zSum)) {
+                        if (traceProbe && centres.length) traceProbe[i] = centres;
+                        continue;
                     }
+                    zShade = zSum / (nsub + 1);
                 }
-                // keyed by the residue the interval STARTS at, which is how
-                // the consumer walks a run: residue i to i+1 is traceProbe[i]
                 if (traceProbe && centres.length) traceProbe[i] = centres;
-                if (!ok) continue;
-                const zShade = gpuRibCap ? 0 : (zSum / (nsub + 1));
                 // In continuous mode the chain is one uninterrupted
                 // strip, so the only cross-section rims are the run's own
                 // termini - capping at element boundaries would draw a
@@ -9311,334 +8910,33 @@ function drawRun(runIdx, ctx) {
                 // The non-profiled path caps at every element boundary through
                 // sameElem and always did.
                 const capStartV = profiled
-                    ? (i === lo && !cyclic) : !sameElem(iP, t0);
+                    ? (i === lo && !cyclic)
+                    : !_drSameElem(iP, t0, cyclic, lo, hi, closeSeg, bbSeg, colors, vis, isProt, sec);
                 const capEndV = profiled
-                    ? (iN === hi && !cyclic) : !sameElem(iN, t0);
-                // Quarter-interval pieces: the depth sort can only be as
-                // good as each piece's z is local. A folded-back piece that
-                // wraps toward the viewer drags its mean depth past any
-                // fixed tiebreaker; smaller spans (~25 degrees of turn)
-                // keep mean z honest. Fine granularity is safe now that
-                // strokes are visibility-tested and drawn after fills.
-                const q1 = Math.max(1, Math.floor(nsub / 4));
-                const q2c = Math.max(q1 + 1, Math.floor(nsub / 2));
-                const q3 = Math.max(q2c + 1, Math.floor((3 * nsub) / 4));
-                // ... and ALSO cut at every ORIENTATION FOLD (the face
-                // or width normal crossing zero): a piece that spans a
-                // fold carries its near half's depth key, and the
-                // painter then hoists its ENTIRE footprint - including
-                // the folded-away part - above lines that are plainly
-                // visible in front of that part. That over-cover is
-                // what chopped the silhouette around every flank
-                // crossing. Cut at the fold and the two halves sort at
-                // their own honest depths.
-                // renderer._cuts: 'quarter' (default) | 'half' | 'none'.
-                // Cuts exist so each piece sorts at its own depth, but they
-                // are the multiplier on EVERYTHING - prim count drives build
-                // cost, marshalling and draw calls alike. Sign-fold cuts
-                // below are kept in every mode: those mark where a surface
-                // actually turns over, so dropping them causes real errors
-                // rather than approximation.
-                const cutMode = renderer._cuts || 'quarter';
-                const cutSet = cutMode === 'none'
-                    ? [0, nsub]
-                    : (cutMode === 'half' || nsub < 4)
-                        ? [0, Math.max(1, Math.floor(nsub / 2)), nsub]
-                        : [0, q1, q2c, q3, nsub];
-                // 🔴 THE FOLD CUTS ARE FOR A PAINTER THAT SORTS, and a depth
-                // buffer does not sort. They exist so each piece carries an
-                // honest depth key: a piece spanning a fold takes its near
-                // half's key and the painter hoists the whole footprint,
-                // including the folded-away part. A GPU frame resolves that per
-                // FRAGMENT and needs none of it.
-                //
-                // They are also the reason a trajectory step cannot reuse its
-                // face list: oB and oN follow the geometry, so a cut moves when
-                // the structure does, and the face-to-station mapping moves
-                // with it. Off, a step keeps its mapping and the mesh is only
-                // uploaded, not rebuilt.
-                //
-                // 🔴 NOT A FREE SWITCH, THOUGH: a cut is also a piece boundary,
-                // and piece boundaries are where the outline is drawn. That is
-                // why this is a flag with its own gate rather than a default -
-                // see tests/station_foldcuts.py for what it costs in pixels.
-                if (renderer._noFoldCuts !== true) {
-                    // 🔴 COUNTED, BECAUSE THE PIECE COUNT IS ONLY SOMETIMES
-                    // PROOF. tests/station_foldcuts.py used "the cuts changed
-                    // the number of pieces" as its way of knowing the flag had
-                    // REACHED here. Raise the sampling and that stops being
-                    // true - 27 cuts found on 1UBQ and not one extra piece,
-                    // because they land where a cut already is - and "the
-                    // count did not change" then means both "the flag never
-                    // arrived" and "it arrived and found nothing", which are
-                    // opposite conclusions about opposite faults. These
-                    // separate them, and cost two increments on a path that
-                    // runs once per interval.
-                    if (typeof window !== 'undefined') {
-                        window.__foldCutScans = (window.__foldCutScans || 0) + 1;
-                    }
-                    for (let k = 1; k < nsub; k++) {
-                        if ((oB[k - 1] < 0) !== (oB[k] < 0)
-                            || (oN[k - 1] < 0) !== (oN[k] < 0)) {
-                            cutSet.push(k);
-                            if (typeof window !== 'undefined') {
-                                window.__foldCutsFound = (window.__foldCutsFound || 0) + 1;
-                            }
-                        }
-                    }
-                }
-                // the barb step is a genuine discontinuity in the surface, so
-                // the piece is cut there - unless the seam is station 0, which
-                // is where the two heads that have no seam of their own put it
-                // (the rim's duplicate, and the floor's). There the interval
-                // does not begin at the seam so much as start past it, and
-                // there is no piece in front to cut off.
-                //
-                // 🔴 A `slantHead` FLAG USED TO SAY THAT SECOND PART. It was
-                // set wherever the barb step was a RAMP rather than a step, and
-                // both of those paths duplicate a station at u = 0 now - which
-                // puts the seam at index 0, where this test cannot fire anyway:
-                // measured 0 hits over four structures x four Detail settings x
-                // three presets. A second answer to a question `seamIdx > 0`
-                // was already answering.
-                if (seamIdx > 0) cutSet.push(seamIdx);
-                // ...and so is a colour change, which has to land at the
-                // MIDPOINT between the two residues rather than at either
-                // end. Forced even in 'none' mode: without a cut here the
-                // interval is one piece and one colour, and the boundary
-                // goes back to sitting on a residue.
-                // The stations are integers, so an odd nsub has none at
-                // exactly u = 0.5 and the boundary lands on the nearest -
-                // within half a station, 1/6 of a residue at the default
-                // detail and less above it.
-                // 🔴 AND THE COLOUR BOUNDARY IS ONE OF THE CUTS THE INTERVAL
-                // ALREADY HAS, WHICH IS WHY THIS COSTS NOTHING. A colour
-                // belongs to a RESIDUE and an interval spans two, so the
-                // boundary has to sit at the midpoint - and the quarter cuts
-                // above have already put a piece boundary there: measured, the
-                // rib piece count is IDENTICAL with the cut forced and with it
-                // left to fall where it may, on 1TIM, 4HHB and 1EHZ at detail
-                // 2, 4, 5 and 8. Only detail 3 differs (+35%), because an odd
-                // nsub has no station at exactly u = 0.5 - and there the
-                // nearest existing cut is half a sub-interval out, a sixth of
-                // a residue, which is the tolerance the old forced cut already
-                // accepted for the same reason.
-                //
-                // Snapping to an existing cut rather than forcing one is what
-                // makes the TOPOLOGY independent of the colour: with a cut
-                // that appears only when two residues differ, switching colour
-                // mode moves the station mapping and the whole mesh rebuilds
-                // instead of taking a texture upload.
-                let midCut = -1;
-                {
-                    let bestD = Infinity;
-                    for (let ci = 0; ci < cutSet.length; ci++) {
-                        const c = cutSet[ci];
-                        if (c <= 0 || c >= nsub) continue;
-                        const d = Math.abs(c - nsub / 2);
-                        if (d < bestD) { bestD = d; midCut = c; }
-                    }
-                    // 'none' mode has no interior cut at all, and a piece that
-                    // is not cut is one colour with the boundary back on a
-                    // residue - so there one is forced, as it always was.
-                    if (midCut < 0) {
-                        midCut = Math.max(1, Math.min(nsub - 1, Math.round(nsub / 2)));
-                        cutSet.push(midCut);
-                    }
-                }
-                cutSet.sort((a, b) => a - b);
+                    ? (iN === hi && !cyclic)
+                    : !_drSameElem(iN, t0, cyclic, lo, hi, closeSeg, bbSeg, colors, vis, isProt, sec);
+                const midCut = _drBuildCutSet(renderer, nsub, seamIdx, oB, oN);
                 if (gpuRibCap) {
-                    const stBase = gpuRibCap.pushStations(
-                        _grStRot, _grStFr, _grStDots, _grStThin, stWriteIdx
+                    _drEmitGpuRibPieces(
+                        gpuRibCap, stWriteIdx, _drCutSet, midCut, nsub, ssCls, squareLoop,
+                        seamIdx, capStartV, capEndV, col, colFar, ovI, ovN, i, segIdx
                     );
-                    const ssCode = ssCls === 'H' ? 1 : (ssCls === 'E' ? 2 : 0);
-                    const sqBit = squareLoop ? 32 : 0;
-                    const seamAbs = seamIdx > 0 ? seamIdx : -1;
-                    for (let ci = 0; ci + 1 < cutSet.length; ci++) {
-                        const a0 = cutSet[ci];
-                        const e0 = cutSet[ci + 1];
-                        if (e0 <= a0) continue;
-                        const far = a0 >= midCut;
-                        const pieceCol = far ? colFar : col;
-                        const halfSlot = far ? 2 : 1;
-                        const pieceOv = far ? ovN : ovI;
-                        const nsPiece = e0 - a0 + 1;
-                        let nSum = 0, bSum = 0, tSum = 0, kSum = 0, lbSum = 0, lnSum = 0;
-                        for (let sk = a0; sk <= e0; sk++) {
-                            const db = sk * 6;
-                            nSum += _grStDots[db];
-                            bSum += _grStDots[db + 1];
-                            tSum += _grStDots[db + 2];
-                            kSum += _grStDots[db + 3];
-                            lbSum += _grStDots[db + 4];
-                            lnSum += _grStDots[db + 5];
-                        }
-                        const invN = 1 / nsPiece;
-                        const capStartB = (a0 === 0 && capStartV) ? 1 : 0;
-                        const capEndB = (e0 === nsub && capEndV) ? 2 : 0;
-                        const s0B = (seamIdx > 0 && a0 === seamIdx) ? 4 : 0;
-                        const s1B = (seamIdx > 0 && e0 === seamIdx) ? 8 : 0;
-                        const coB = pieceOv ? 16 : 0;
-                        const flags = capStartB | capEndB | s0B | s1B | coB | sqBit | (ssCode << 6);
-                        gpuRibCap.pushPiece(
-                            stBase + a0, nsPiece,
-                            Math.round(i + a0 / nsub),
-                            segIdx * 3 + halfSlot, segIdx * 3,
-                            seamAbs, a0, flags,
-                            pieceCol.r, pieceCol.g, pieceCol.b,
-                            kSum * invN, bSum * invN, lbSum * invN,
-                            tSum * invN, nSum * invN, lnSum * invN
-                        );
-                    }
                 } else {
-                const cutsQ = [];
-                for (let ci = 0; ci + 1 < cutSet.length; ci++) {
-                    if (cutSet[ci + 1] > cutSet[ci]) {
-                        cutsQ.push([cutSet[ci], cutSet[ci + 1]]);
-                    }
+                    _drEmit2DRibPrims(
+                        _drCutSet, midCut, nsub, ssCls, squareLoop, arrowHead, seamIdx,
+                        capStartV, capEndV, col, colFar, ovI, ovN, i, iN, segIdx, zShade,
+                        frameProbe, Lp, Lm, Rp, Rm, oN, oB, oT, oK, oLb, oLn, oLt,
+                        mUb, mWa, mT, mHalf, registerJoint, prims, inkKept, emitSlabInk, selInk, rich
+                    );
                 }
-                for (const [a0, e0] of cutsQ) {
-                    if (e0 <= a0) continue;
-                    let zSeg = 0;
-                    for (let k = a0; k <= e0; k++) {
-                        zSeg += (Lp[k][2] + Lm[k][2] + Rp[k][2] + Rm[k][2]) / 4;
-                    }
-                    const zSort = zSeg / (e0 - a0 + 1);
-                    const far = a0 >= midCut;
-                    const pieceCol = far ? colFar : col;
-                    const halfSlot = far ? 2 : 1;
-                    const pieceOv = far ? ovN : ovI;
-                    const prim = {
-                        kind: 'rib',
-                        squareLoop,
-                        ss: ssCls,
-                        co: !!pieceOv,
-                        arrow: arrowHead,
-                        seam0: seamIdx > 0 && a0 === seamIdx,
-                        seam1: seamIdx > 0 && e0 === seamIdx,
-                        seamA: seamIdx > 0 ? seamIdx : -1,
-                        st0: a0,
-                        Lp: Lp.slice(a0, e0 + 1),
-                        Lm: Lm.slice(a0, e0 + 1),
-                        Rp: Rp.slice(a0, e0 + 1),
-                        Rm: Rm.slice(a0, e0 + 1),
-                        oN: oN.slice(a0, e0 + 1),
-                        oB: oB.slice(a0, e0 + 1),
-                        oT: oT.slice(a0, e0 + 1),
-                        oK: oK.slice(a0, e0 + 1),
-                        oLb: oLb.slice(a0, e0 + 1),
-                        oLn: oLn.slice(a0, e0 + 1),
-                        oLt: oLt.slice(a0, e0 + 1),
-                        ub: frameProbe ? mUb.slice(a0, e0 + 1) : undefined,
-                        half: frameProbe ? mHalf.slice(a0, e0 + 1) : undefined,
-                        wa: frameProbe ? mWa.slice(a0, e0 + 1) : undefined,
-                        tv: frameProbe ? mT.slice(a0, e0 + 1) : undefined,
-                        z: zSort,
-                        zShade,
-                        c: pieceCol,
-                        ci: frameProbe ? segIdx : undefined,
-                        ciPalette: frameProbe ? true : undefined,
-                        ciHalf: frameProbe ? halfSlot : undefined,
-                        capStart: a0 === 0 && capStartV,
-                        capEnd: e0 === nsub && capEndV,
-                        gs0: i + a0 / nsub,
-                        gsStep: 1 / nsub,
-                    };
-                    if (a0 === 0) registerJoint(`R${i}`, prim);
-                    if (e0 === nsub) registerJoint(`R${iN}`, prim);
-                    prims.push(prim);
-                }
-                }
-                // INK as SEPARATE prims sorted at their OWN depth
-                // (nearer fills cover occluded runs; the up-bias lets
-                // near-tie boundary lines win and draw whole). Emitted
-                // over the WHOLE INTERVAL's stations - per-quarter runs
-                // were only ~2 segments, and every chunk join read as a
-                // notch or kink ("jaggedy"). Interval runs join at the
-                // exactly-shared residue-boundary stations.
-                // WHICH corners get ink: at each segment the SILHOUETTE
-                // corners are the two whose projections are EXTREME
-                // perpendicular to the chain's screen direction - pure
-                // screen-space classification, no orientation
-                // thresholds. At a fold the outline hands off between
-                // corner curves exactly where they project to the same
-                // point; interior crease corners are never extreme, so
-                // no inner line.
-            if (inkKept) {
-                emitSlabInk(Lp, Lm, Rp, Rm, oN, oB, oK, col,
-                    !!(selInk && (selInk.has(i) || selInk.has(iN))), i,
-                    squareLoop || !rich, true);
-            }
             } else {
-                // Loop, or the junction between two different elements:
-                // round tube, Catmull-Rom smoothed. The whole interval is ONE
-                // polyline primitive: stroking its outline and fill as single
-                // paths keeps the black outline continuous, where per-sample
-                // segments read as dashes (each neighbour's fill overpaints
-                // part of the previous sample's outline).
-                const p0 = at(wrapIdx(i - 1));
-                const p1 = at(i);
-                const p2 = at(iN);
-                const p3 = at(wrapIdx(i + 2));
-                // Detail alone, like the ribbons above
-                const sub = subFloor(isProt ? SUB : NA_SUB);
-                const tubeA = (isProt ? LOOP_TUBE_A : NA_TUBE_A) * widthScale;
-                const pts = [];
-                let zSum = 0;
-                let peSum = 0;
-                // One EXTRA sample beyond each end, kept only for the
-                // tangent estimate. Without them the first and last point
-                // fall back to a one-sided difference, and two tubes
-                // meeting at a shared residue disagree about the tangent
-                // there by O(h) - their cylinder bands then land at
-                // different offsets and the highlight stripe breaks at
-                // every residue boundary. Catmull-Rom is C1 across knots,
-                // so sampling just past the end agrees with the
-                // neighbour's own sample to O(h^2) and the stripe runs
-                // continuously down the whole loop.
-                const ext = [];
-                for (let k = -1; k <= sub + 1; k++) {
-                    catmullV(p0, p1, p2, p3, k / sub, q0);
-                    const A = project(q0[0], q0[1], q0[2]);
-                    ext.push(A || null);
-                    if (k < 0 || k > sub) continue;
-                    if (!A) continue;
-                    pts.push(A);
-                    zSum += A[2];
-                    peSum += A[3];
-                }
-                if (pts.length >= 2) {
-                    // Append to the current run, or start one. A colour or
-                    // radius change (chain boundary, protein/nucleic
-                    // switch) ends the run so each prim keeps one colour.
-                    if (tubeRun && (tubeRun.c !== col
-                        || tubeRun.tubeA !== tubeA
-                        || tubeRun.i1 !== i)) {
-                        flushTubeRun();
-                    }
-                    if (!tubeRun) {
-                        tubeRun = {
-                            pts: [], ext: [], zSum: 0, peSum: 0,
-                            c: col, tubeA, i0: i, i1: i,
-                        };
-                    } else {
-                        // consecutive intervals share this knot exactly
-                        pts.shift();
-                    }
-                    for (const A of pts) {
-                        tubeRun.pts.push(A);
-                        tubeRun.zSum += A[2];
-                        tubeRun.peSum += A[3];
-                    }
-                    tubeRun.i1 = iN;
-                    // ext is only a tangent aid; rebuilt after the merge
-                    tubeRun.ext = null;
-                } else {
-                    flushTubeRun();
-                }
+                tubeRun = _drEmitTubeInterval(
+                    tubeRun, i, iN, lo, hi, span, cyclic, isProt, widthScale,
+                    at, project, q0, col, registerJoint, prims
+                );
             }
         }
-        flushTubeRun();
+        if (tubeRun) _drFlushTubeRun(tubeRun, registerJoint, prims);
 }
 
 // SIDE CHAINS, LIGANDS AND CONTACTS: everything drawn as a STICK rather than
