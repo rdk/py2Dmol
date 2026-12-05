@@ -3339,6 +3339,7 @@ function initGL(cv) {
     // No page to report to from a shipping module: the caller gets false and
     // decides what to say about it.
     if (!gl) return false;
+    isSoftwareGL = !!softGLCache;
     shadowUniforms(gl);
     // 🔴 COMPILE EVERYTHING, THEN ASK. `getShaderParameter(COMPILE_STATUS)`
     // and `getProgramParameter(LINK_STATUS)` are the two calls that make a
@@ -10223,6 +10224,268 @@ function bufferFits(w, h) {
     return gl.drawingBufferWidth >= w && gl.drawingBufferHeight >= h;
 }
 
+let isSoftwareGL = false;
+let progSw = null;
+const swCache = new Map();
+
+const VS_SW_RIBBON = `#version 300 es
+precision highp float;
+precision highp int;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNorm;
+layout(location=2) in vec3 aCol;
+uniform mat3 uRot;
+uniform vec2 uSize, uZRange;
+uniform vec3 uShift;
+uniform float uScale, uFL;
+uniform int uPersp, uRich;
+out vec3 vCol;
+const vec3 LIGHT = normalize(vec3(-0.45, 0.6, 0.75));
+void main() {
+    vec3 v = uRot * (aPos + uShift);
+    float pe = uPersp == 1 ? (uFL / max(0.1, uFL - v.z)) : 1.0;
+    vec2 px = vec2(uSize.x * 0.5 + v.x * uScale * pe, uSize.y * 0.5 - v.y * uScale * pe);
+    vec2 ndc = vec2(px.x / uSize.x * 2.0 - 1.0, 1.0 - px.y / uSize.y * 2.0);
+    float t01 = clamp((v.z - uZRange.x) / max(1e-6, uZRange.y - uZRange.x), 0.0, 1.0);
+    gl_Position = vec4(ndc, 1.0 - 2.0 * t01, 1.0);
+    vec3 rn = normalize(uRot * aNorm);
+    vec3 vd = normalize(vec3(-v.x, -v.y, (uPersp == 1 ? uFL : 1e5) - v.z));
+    float a = abs(dot(rn, vd));
+    float nL = dot(rn, LIGHT);
+    float shadeAmt = uRich == 1 ? 0.7 : 1.0;
+    float q = 0.72 + 0.28 * max(0.0, nL);
+    float lum = 1.0 + (q - 1.0) * shadeAmt;
+    float knee = uRich == 1 ? 0.25 : 0.55;
+    if (nL > knee) lum += 0.66 * ((nL - knee) / (1.0 - knee)) * min(1.0, a / 0.35);
+    float tone = 1.0 + (0.72 + 0.28 * clamp(a / 0.4, 0.0, 1.0) - 1.0) * shadeAmt;
+    vec3 c = aCol * tone * min(1.0, lum);
+    if (lum > 1.0) c = c + (vec3(1.0) - c) * min(1.0, lum - 1.0);
+    vCol = c;
+}`;
+
+const FS_SW_RIBBON = `#version 300 es
+precision highp float;
+precision highp int;
+in vec3 vCol;
+out vec4 fragColor;
+void main() { fragColor = vec4(vCol, 1.0); }`;
+
+function ensureSwProg() {
+    if (progSw) return progSw;
+    const p = gl.createProgram();
+    const s1 = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(s1, VS_SW_RIBBON); gl.compileShader(s1);
+    const s2 = gl.createShader(gl.FRAGMENT_SHADER); gl.shaderSource(s2, FS_SW_RIBBON); gl.compileShader(s2);
+    gl.attachShader(p, s1); gl.attachShader(p, s2); gl.linkProgram(p);
+    progSw = p;
+    return p;
+}
+
+function buildSwRibbonEntry(renderer, colors, prm) {
+    const co = renderer.coords || [];
+    const n = co.length;
+    if (n < 2) return null;
+    const C = window.py2dmolCartoon;
+    const liveCols = (C && C.resolveSegmentColors) ? (C.resolveSegmentColors(renderer, colors) || colors) : colors;
+    const sec = (C && C.secondaryFor) ? C.secondaryFor(renderer) : null;
+    const segs = renderer.segmentIndices || [];
+    const rCol = new Float32Array(n), gCol = new Float32Array(n), bCol = new Float32Array(n);
+    const colCnt = new Uint8Array(n);
+    for (let k = 0; k < segs.length; k++) {
+        const sg = segs[k], c = liveCols && liveCols[k];
+        if (!sg || !c || sg.type === 'C') continue;
+        const i1 = sg.idx1, i2 = sg.idx2;
+        if (i1 >= 0 && i1 < n) { rCol[i1] = c.r / 255; gCol[i1] = c.g / 255; bCol[i1] = c.b / 255; colCnt[i1] = 1; }
+        if (i2 >= 0 && i2 < n && !colCnt[i2]) { rCol[i2] = c.r / 255; gCol[i2] = c.g / 255; bCol[i2] = c.b / 255; colCnt[i2] = 1; }
+    }
+    let cx = 0, cy = 0, cz = 0;
+    for (let i = 0; i < n; i++) { cx += co[i].x; cy += co[i].y; cz += co[i].z; }
+    cx /= n; cy /= n; cz /= n;
+    const sx = new Float32Array(n), sy = new Float32Array(n), sz = new Float32Array(n);
+    const ss = new Uint8Array(n);
+    const chainId = new Int32Array(n);
+    const chainMap = new Map();
+    let nextCid = 0, maxR2 = 1;
+    for (let i = 0; i < n; i++) {
+        const x = co[i].x - cx, y = co[i].y - cy, z = co[i].z - cz;
+        sx[i] = x; sy[i] = y; sz[i] = z;
+        const r2 = x * x + y * y + z * z;
+        if (r2 > maxR2) maxR2 = r2;
+        const sCh = sec ? sec[i] : 'C';
+        ss[i] = sCh === 'H' ? 1 : (sCh === 'E' ? 2 : 0);
+        const ch = co[i].chain || '';
+        let cid = chainMap.get(ch);
+        if (cid === undefined) { cid = nextCid++; chainMap.set(ch, cid); }
+        chainId[i] = cid;
+        if (!colCnt[i] && i > 0) { rCol[i] = rCol[i - 1]; gCol[i] = gCol[i - 1]; bCol[i] = bCol[i - 1]; }
+    }
+    const dist = (a, b) => Math.hypot(co[a].x - co[b].x, co[a].y - co[b].y, co[a].z - co[b].z);
+    for (let a = 0; a < n; ) {
+        if (ss[a] !== 2) { a++; continue; }
+        let b = a;
+        while (b + 1 < n && ss[b + 1] === 2 && chainId[b + 1] === chainId[b] && dist(b, b + 1) <= 4.6) b++;
+        const len = b - a + 1;
+        if (len >= 3) {
+            const px = new Float32Array(len), py = new Float32Array(len), pz = new Float32Array(len);
+            const tx = new Float32Array(len), ty = new Float32Array(len), tz = new Float32Array(len);
+            for (let q = 0; q < len; q++) { px[q] = sx[a + q]; py[q] = sy[a + q]; pz[q] = sz[a + q]; }
+            for (let cyc = 0; cyc < 4; cyc++) {
+                for (let q = 1; q + 1 < len; q++) {
+                    tx[q] = (px[q - 1] + px[q] + px[q + 1]) / 3;
+                    ty[q] = (py[q - 1] + py[q] + py[q + 1]) / 3;
+                    tz[q] = (pz[q - 1] + pz[q] + pz[q + 1]) / 3;
+                }
+                for (let q = 1; q + 1 < len; q++) { px[q] = tx[q]; py[q] = ty[q]; pz[q] = tz[q]; }
+            }
+            for (let q = 1; q < len - 1; q++) { sx[a + q] = px[q]; sy[a + q] = py[q]; sz[a + q] = pz[q]; }
+        }
+        a = b + 1;
+    }
+    const wx = new Float32Array(n), wy = new Float32Array(n), wz = new Float32Array(n);
+    const brk = new Uint8Array(n);
+    let pwx = 0, pwy = 1, pwz = 0;
+    for (let i = 0; i < n; i++) {
+        brk[i] = (i + 1 >= n || chainId[i + 1] !== chainId[i] || dist(i, i + 1) > 4.6) ? 1 : 0;
+        const i0 = (i > 0 && !brk[i - 1]) ? i - 1 : i;
+        const i1 = !brk[i] ? i + 1 : i;
+        let ax = sx[i1] - sx[i0], ay = sy[i1] - sy[i0], az = sz[i1] - sz[i0];
+        const al = Math.hypot(ax, ay, az) || 1;
+        ax /= al; ay /= al; az /= al;
+        let dx = pwx, dy = pwy, dz = pwz;
+        if (i > 0 && !brk[i - 1] && !brk[i]) {
+            if (ss[i] === 1) { dx = ax; dy = ay; dz = az; }
+            else {
+                const mx = (sx[i - 1] + sx[i + 1]) * 0.5 - sx[i], my = (sy[i - 1] + sy[i + 1]) * 0.5 - sy[i], mz = (sz[i - 1] + sz[i + 1]) * 0.5 - sz[i];
+                const bx = my * az - mz * ay, by = mz * ax - mx * az, bz = mx * ay - my * ax;
+                const bl = Math.hypot(bx, by, bz);
+                if (bl > 1e-4) { dx = bx / bl; dy = by / bl; dz = bz / bl; }
+            }
+        }
+        const d = dx * ax + dy * ay + dz * az;
+        dx -= d * ax; dy -= d * ay; dz -= d * az;
+        let wl = Math.hypot(dx, dy, dz);
+        if (wl < 1e-4) { const cx2 = ay, cy2 = -ax; wl = Math.hypot(cx2, cy2) || 1; dx = cx2 / wl; dy = cy2 / wl; dz = 0; }
+        else { dx /= wl; dy /= wl; dz /= wl; }
+        if (i > 0 && !brk[i - 1] && (dx * pwx + dy * pwy + dz * pwz) < 0) { dx = -dx; dy = -dy; dz = -dz; }
+        wx[i] = dx; wy[i] = dy; wz[i] = dz; pwx = dx; pwy = dy; pwz = dz;
+    }
+    const subdivs = n > 500 ? 1 : 2;
+    const out = new Float32Array((n - 1) * subdivs * 24 * 9);
+    let off = 0;
+    const rich = !!prm.rich;
+    const dims = (t) => rich ? (t === 1 ? [0.9667, 0.07] : t === 2 ? [1.1, 0.35] : [0.35, 0.35]) : (t === 1 ? [1.3, 0.5] : t === 2 ? [1.1, 0.5] : [0.42, 0.5]);
+    const cm = (p0, p1, p2, p3, t) => { const t2 = t * t, t3 = t2 * t; return 0.5 * ((2 * p1) + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3); };
+    const ct = (p0, p1, p2, p3, t) => { const t2 = t * t; return 0.5 * ((-p0 + p2) + 2 * (2 * p0 - 5 * p1 + 4 * p2 - p3) * t + 3 * (-p0 + 3 * p1 - 3 * p2 + p3) * t2); };
+    for (let i = 0; i < n - 1; i++) {
+        if (brk[i]) continue;
+        const i0 = (i > 0 && !brk[i - 1]) ? i - 1 : i;
+        const i3 = (i + 2 < n && !brk[i + 1]) ? i + 2 : i + 1;
+        const ssA = ss[i], ssB = ss[i + 1];
+        const isArr = ssA === 2 && ssB === 2 && (i + 2 >= n || brk[i + 1] || ss[i + 2] !== 2);
+        const [hwA, htA] = dims(ssA), [hwB, htB] = dims(ssB);
+        const stP = [], stW = [], stN = [], stHw = [], stHt = [], stC = [];
+        for (let s = 0; s <= subdivs; s++) {
+            const t = s / subdivs;
+            const px2 = cm(sx[i0], sx[i], sx[i + 1], sx[i3], t), py2 = cm(sy[i0], sy[i], sy[i + 1], sy[i3], t), pz2 = cm(sz[i0], sz[i], sz[i + 1], sz[i3], t);
+            let tx2 = ct(sx[i0], sx[i], sx[i + 1], sx[i3], t), ty2 = ct(sy[i0], sy[i], sy[i + 1], sy[i3], t), tz2 = ct(sz[i0], sz[i], sz[i + 1], sz[i3], t);
+            const tl = Math.hypot(tx2, ty2, tz2) || 1; tx2 /= tl; ty2 /= tl; tz2 /= tl;
+            let w0x = wx[i] + (wx[i + 1] - wx[i]) * t, w0y = wy[i] + (wy[i + 1] - wy[i]) * t, w0z = wz[i] + (wz[i + 1] - wz[i]) * t;
+            const wl = Math.hypot(w0x, w0y, w0z) || 1; w0x /= wl; w0y /= wl; w0z /= wl;
+            let nx = ty2 * w0z - tz2 * w0y, ny = tz2 * w0x - tx2 * w0z, nz = tx2 * w0y - ty2 * w0x;
+            const nl = Math.hypot(nx, ny, nz) || 1; nx /= nl; ny /= nl; nz /= nl;
+            w0x = ny * tz2 - nz * ty2; w0y = nz * tx2 - nx * tz2; w0z = nx * ty2 - ny * tx2;
+            stP.push([px2, py2, pz2]); stW.push([w0x, w0y, w0z]); stN.push([nx, ny, nz]);
+            stHw.push(isArr ? (hwA * 1.5 + (0.06 - hwA * 1.5) * t) : (hwA + (hwB - hwA) * t));
+            stHt.push(htA + (htB - htA) * t);
+            stC.push([rCol[i] + (rCol[i + 1] - rCol[i]) * t, gCol[i] + (gCol[i + 1] - gCol[i]) * t, bCol[i] + (bCol[i + 1] - bCol[i]) * t]);
+        }
+        for (let s = 0; s < subdivs; s++) {
+            const pA = stP[s], pB = stP[s + 1], w0 = stW[s], w1 = stW[s + 1], n0 = stN[s], n1 = stN[s + 1];
+            const hw0 = stHw[s], hw1 = stHw[s + 1], ht0 = stHt[s], ht1 = stHt[s + 1], c0 = stC[s], c1 = stC[s + 1];
+            const mk = (p, wv, nv, sw, sn, hw, ht) => [p[0] + wv[0] * sw * hw + nv[0] * sn * ht, p[1] + wv[1] * sw * hw + nv[1] * sn * ht, p[2] + wv[2] * sw * hw + nv[2] * sn * ht];
+            const a0 = mk(pA, w0, n0, 1, 1, hw0, ht0), a1 = mk(pA, w0, n0, -1, 1, hw0, ht0), a2 = mk(pA, w0, n0, -1, -1, hw0, ht0), a3 = mk(pA, w0, n0, 1, -1, hw0, ht0);
+            const b0 = mk(pB, w1, n1, 1, 1, hw1, ht1), b1 = mk(pB, w1, n1, -1, 1, hw1, ht1), b2 = mk(pB, w1, n1, -1, -1, hw1, ht1), b3 = mk(pB, w1, n1, 1, -1, hw1, ht1);
+            const pv = (p, fn, c) => { out[off++] = p[0]; out[off++] = p[1]; out[off++] = p[2]; out[off++] = fn[0]; out[off++] = fn[1]; out[off++] = fn[2]; out[off++] = c[0]; out[off++] = c[1]; out[off++] = c[2]; };
+            const pq = (q0, q1, q2, q3, fn0, fn1, qc0, qc1) => { pv(q0, fn0, qc0); pv(q1, fn0, qc0); pv(q2, fn1, qc1); pv(q0, fn0, qc0); pv(q2, fn1, qc1); pv(q3, fn1, qc1); };
+            const ic0 = (rich && ssA === 1) ? [c0[0] * 0.32 + 0.68, c0[1] * 0.32 + 0.68, c0[2] * 0.32 + 0.68] : c0;
+            const ic1 = (rich && ssA === 1) ? [c1[0] * 0.32 + 0.68, c1[1] * 0.32 + 0.68, c1[2] * 0.32 + 0.68] : c1;
+            const sc0 = (rich && ssA === 2) ? [0.957, 0.965, 0.941] : c0;
+            const sc1 = (rich && ssA === 2) ? [0.957, 0.965, 0.941] : c1;
+            pq(a0, a1, b1, b0, n0, n1, c0, c1);
+            pq(a2, a3, b3, b2, [-n0[0], -n0[1], -n0[2]], [-n1[0], -n1[1], -n1[2]], ic0, ic1);
+            pq(a3, a0, b0, b3, w0, w1, sc0, sc1);
+            pq(a1, a2, b2, b1, [-w0[0], -w0[1], -w0[2]], [-w1[0], -w1[1], -w1[2]], sc0, sc1);
+        }
+    }
+    const vertCount = off / 9;
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, out.subarray(0, off), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 36, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 36, 24);
+    gl.bindVertexArray(null);
+    return { vao, buf, vertCount, cx, cy, cz, rad: Math.sqrt(maxR2) + 4 };
+}
+
+function renderAppSw(renderer, ctx, displayWidth, displayHeight, colors, prm, targetInfo) {
+    const key = signatureOf(renderer, 0, 0, colors) + '|sw' + (prm.rich ? 1 : 0);
+    let entry = swCache.get(key);
+    if (!entry) {
+        entry = buildSwRibbonEntry(renderer, colors, prm);
+        if (!entry) return false;
+        swCache.set(key, entry);
+        while (swCache.size > Math.max(32, meshCacheMaxEntries)) {
+            const fk = swCache.keys().next().value;
+            const fe = swCache.get(fk);
+            swCache.delete(fk);
+            if (fe) { gl.deleteVertexArray(fe.vao); gl.deleteBuffer(fe.buf); }
+        }
+    } else {
+        swCache.delete(key);
+        swCache.set(key, entry);
+    }
+    const obj = (renderer.drawnStats && renderer.drawnStats()) || (renderer.objectsData && renderer.objectsData[renderer.currentObjectName]);
+    const scaleCss = renderer._viewportScale ? renderer._viewportScale(displayWidth, displayHeight, obj) : 1;
+    renderer._viewScale = scaleCss;
+    const scaleDev = scaleCss * (displayWidth > 0 ? activeW / displayWidth : 1);
+    const fr = viewSpanOf(renderer);
+    const R = currentRot();
+    const sh = [entry.cx - fr.centre[0], entry.cy - fr.centre[1], entry.cz - fr.centre[2]];
+    const dz = R[2][0] * sh[0] + R[2][1] * sh[1] + R[2][2] * sh[2];
+    const zMin = -entry.rad + dz, zMax = entry.rad + dz;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    setActiveViewport(activeVX, activeVY, activeW, activeH);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(true);
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.BACK);
+    clearToPaper();
+    gl.clearDepth(1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    const p = ensureSwProg();
+    gl.useProgram(p);
+    gl.uniformMatrix3fv(gl.getUniformLocation(p, 'uRot'), false, new Float32Array([
+        R[0][0], R[1][0], R[2][0], R[0][1], R[1][1], R[2][1], R[0][2], R[1][2], R[2][2],
+    ]));
+    gl.uniform2f(gl.getUniformLocation(p, 'uSize'), activeW, activeH);
+    gl.uniform2f(gl.getUniformLocation(p, 'uZRange'), zMin, zMax);
+    gl.uniform3f(gl.getUniformLocation(p, 'uShift'), sh[0], sh[1], sh[2]);
+    gl.uniform1f(gl.getUniformLocation(p, 'uScale'), scaleDev);
+    gl.uniform1f(gl.getUniformLocation(p, 'uFL'), focalLength());
+    gl.uniform1i(gl.getUniformLocation(p, 'uPersp'), isPersp() ? 1 : 0);
+    gl.uniform1i(gl.getUniformLocation(p, 'uRich'), prm.rich ? 1 : 0);
+    gl.bindVertexArray(entry.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, entry.vertCount);
+    gl.bindVertexArray(null);
+    gl.disable(gl.CULL_FACE);
+    finishRenderTarget(renderer, ctx, null, targetInfo);
+    return true;
+}
+
 function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) {
     if (!window.py2dmolCartoon || typeof document === 'undefined') return false;
     // ONE PAINTER OF A COMPOSED FRAME, when the caller says so: do not clear
@@ -10324,6 +10587,9 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
         const dark = renderer.backgroundColor === '#000000';
         setPaper(dark ? [0, 0, 0] : [255, 255, 255], dark ? 255 : 0);
         const prm = paramsFromRenderer(renderer);
+        if (isSoftwareGL && !compose) {
+            if (renderAppSw(renderer, ctx, displayWidth, displayHeight, colors, prm, targetInfo)) return true;
+        }
 
         // 🔴 THE CANVAS IS THE LAST TERM AND IT IS SEPARABLE, so a frame that
         // differs ONLY by the size of the box can be told apart from one that
@@ -13042,6 +13308,7 @@ function clearGL() {
     directGroupShown = false; directGroupDrew.clear();
     if (directGroup) { directGroup.geomDirty = true; directGroup.needsClear = true; }
     overlayMode = false; overlayGeom = ''; overlayScrollDirty = false; overlayDrawn.clear();
+    isSoftwareGL = false; progSw = null; swCache.clear();
 }
 function getShow() { return { ribbon: showRibbon, sticks: showSticks }; }
 function isCapturing() { return capturing; }
@@ -13054,6 +13321,7 @@ function getEdgeCount() { return edgeCount; }
 // call eventually costs a real renderer its context: the symptom was the GPU
 // checkbox quietly disappearing from the panel after a few reloads.
 let availCache = null;
+let softGLCache = false;
 function available() {
     if (availCache !== null) return availCache;
     if (typeof document === 'undefined') { availCache = false; return false; }
@@ -13061,6 +13329,9 @@ function available() {
         const c = document.createElement('canvas');
         const g = c.getContext('webgl2');
         if (g) {
+            const dbg = g.getExtension('WEBGL_debug_renderer_info');
+            const glRen = dbg ? String(g.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '') : '';
+            softGLCache = /swiftshader|subzero|llvmpipe|softpipe/i.test(glRen);
             const ext = g.getExtension('WEBGL_lose_context');
             if (ext) ext.loseContext();
         }
