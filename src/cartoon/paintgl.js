@@ -4876,32 +4876,33 @@ function _ribHashFromCollector(col, scale, hdrHash) {
 const _RC_E_F = 12, _RC_E_I = 6, _RC_E_RES = 5;
 const _RC_EB_NOINK = 2, _RC_EB_FULL = 8, _RC_EB_SEAM = 16, _RC_EB_OUTER = 32;
 const _RC_EB_COL = 64, _RC_EB_N0 = 128, _RC_EB_N1 = 256, _RC_EB_CROSS = 512, _RC_EB_ALONG = 1024;
+let _bmRcEmKV = new Int32Array(0);
 let _rc_retain = false;
 let _rc_gCap = 0, _rc_gN = 0, _rc_eCap = 0, _rc_eN = 0, _rc_emCap = 0, _rc_emMask = 0;
 let _rc_pRes = 0, _rc_pPal = -1;
-let _rc_gHead = null, _rc_gTail = null, _rc_emKey = null, _rc_emVal = null;
+let _rc_gHead = null, _rc_gTail = null, _rc_emKV = null;
 let _rc_eF = null, _rc_eCol = null, _rc_eIn = null, _rc_eHi = null, _rc_eNext = null;
 let _rc_ghCap = 0, _rc_ghN = 0, _rc_ghLo = null, _rc_ghHi = null, _rc_ghFi = null, _rc_ghMeta = null;
 
 function _rcEmGrow() {
-    const oldK = _rc_emKey, oldV = _rc_emVal, oldCap = _rc_emCap;
-    const nCap = oldCap * 2;
+    const oldKV = _rc_emKV, oldCap2 = _rc_emCap * 2;
+    const nCap = _rc_emCap * 2;
+    const nCap2 = nCap * 2;
+    const mask2 = nCap2 - 2;
     _rc_emCap = nCap;
-    _rc_emMask = nCap - 1;
-    const nk = _bmEmKey.length >= nCap ? _bmEmKey : new Uint32Array(nCap);
-    const nv = _bmEmVal.length >= nCap ? _bmEmVal : new Int32Array(nCap);
-    if (_rc_retain && nCap <= 262144) { _bmEmKey = nk; _bmEmVal = nv; }
-    nv.fill(-1, 0, nCap);
-    const mask = _rc_emMask;
-    for (let i = 0; i < oldCap; i++) {
-        const v = oldV[i];
+    _rc_emMask = mask2;
+    const nkv = _bmRcEmKV.length >= nCap2 ? _bmRcEmKV : new Int32Array(nCap2);
+    if (_rc_retain && nCap <= 262144) _bmRcEmKV = nkv;
+    nkv.fill(-1, 0, nCap2);
+    for (let i = 0; i < oldCap2; i += 2) {
+        const v = oldKV[i + 1];
         if (v < 0) continue;
-        const k = oldK[i];
-        let s = (Math.imul(k, 2654435761) >>> 0) & mask;
-        while (nv[s] >= 0) s = (s + 1) & mask;
-        nk[s] = k; nv[s] = v;
+        const k = oldKV[i];
+        let s = (Math.imul(k >>> 0, 2654435761) << 1) & mask2;
+        while (nkv[s + 1] >= 0) s = (s + 2) & mask2;
+        nkv[s] = k; nkv[s + 1] = v;
     }
-    _rc_emKey = nk; _rc_emVal = nv;
+    _rc_emKV = nkv;
 }
 function _rcGGrow() {
     if (typeof window !== 'undefined') window.__gGrow = (window.__gGrow || 0) + 1;
@@ -4943,18 +4944,19 @@ function _rcPushGhost(lo, other, p, meta) {
     _rc_ghN = n + 1;
 }
 function _rcPushEdge(lo, other, ax, ay, az, bx, by, bz, inx, iny, inz, addBits, colW) {
-    const emKey = _rc_emKey, emVal = _rc_emVal, mask = _rc_emMask;
-    let slot = (Math.imul(lo, 2654435761) >>> 0) & mask;
-    let g = emVal[slot];
-    while (g >= 0 && emKey[slot] !== lo) {
-        slot = (slot + 1) & mask;
-        g = emVal[slot];
+    const emKV = _rc_emKV, mask2 = _rc_emMask;
+    const loI32 = lo | 0;
+    let slot = (Math.imul(lo, 2654435761) << 1) & mask2;
+    let g = emKV[slot + 1];
+    while (g >= 0 && emKV[slot] !== loI32) {
+        slot = (slot + 2) & mask2;
+        g = emKV[slot + 1];
     }
     if (g < 0) {
         g = _rc_gN++;
         if (_rc_gN > _rc_gCap) _rcGGrow();
         _rc_gHead[g] = -1; _rc_gTail[g] = -1;
-        emKey[slot] = lo; emVal[slot] = g;
+        emKV[slot] = loI32; emKV[slot + 1] = g;
         if (_rc_gN * 2 >= _rc_emCap) _rcEmGrow();
     }
     const gHead = _rc_gHead, eHi = _rc_eHi, eNext = _rc_eNext;
@@ -5006,18 +5008,19 @@ function _rcPushEdge(lo, other, ax, ay, az, bx, by, bz, inx, iny, inz, addBits, 
     return e;
 }
 function _rcPushEdgePair(lo, other, ax, ay, az, bx, by, bz, n0x, n0y, n0z, n1x, n1y, n1z, addBits, colW) {
-    const emKey = _rc_emKey, emVal = _rc_emVal, mask = _rc_emMask;
-    let slot = (Math.imul(lo, 2654435761) >>> 0) & mask;
-    let g = emVal[slot];
-    while (g >= 0 && emKey[slot] !== lo) {
-        slot = (slot + 1) & mask;
-        g = emVal[slot];
+    const emKV = _rc_emKV, mask2 = _rc_emMask;
+    const loI32 = lo | 0;
+    let slot = (Math.imul(lo, 2654435761) << 1) & mask2;
+    let g = emKV[slot + 1];
+    while (g >= 0 && emKV[slot] !== loI32) {
+        slot = (slot + 2) & mask2;
+        g = emKV[slot + 1];
     }
     if (g < 0) {
         g = _rc_gN++;
         if (_rc_gN > _rc_gCap) _rcGGrow();
         _rc_gHead[g] = -1; _rc_gTail[g] = -1;
-        emKey[slot] = lo; emVal[slot] = g;
+        emKV[slot] = loI32; emKV[slot + 1] = g;
         if (_rc_gN * 2 >= _rc_emCap) _rcEmGrow();
     }
     const gHead = _rc_gHead, eHi = _rc_eHi, eNext = _rc_eNext;
@@ -5259,13 +5262,12 @@ function _rcPrepEdgeState(wantOutline, nFaces, nRibs, retainScratch) {
         if (gTail !== _bmGTail) _bmGTail = gTail;
     }
     const emCap = (gCap * 2 > 262144) ? _bmPow2(gCap * 3) : _bmPow2(gCap * 2);
-    const emKey = _bmEmKey.length >= emCap ? _bmEmKey : new Uint32Array(emCap);
-    const emVal = _bmEmVal.length >= emCap ? _bmEmVal : new Int32Array(emCap);
+    const emCap2 = emCap * 2;
+    const emKV = _bmRcEmKV.length >= emCap2 ? _bmRcEmKV : new Int32Array(emCap2);
     if (retainScratch && emCap <= 262144) {
-        if (emKey !== _bmEmKey) _bmEmKey = emKey;
-        if (emVal !== _bmEmVal) _bmEmVal = emVal;
+        if (emKV !== _bmRcEmKV) _bmRcEmKV = emKV;
     }
-    emVal.fill(-1, 0, emCap);
+    emKV.fill(-1, 0, emCap2);
     let eCap = gCap;
     const needEF = eCap * _RC_E_F, needEI = eCap * _RC_E_I;
     const eF = _bmEF.length >= needEF ? _bmEF : new Float32Array(needEF);
@@ -5283,9 +5285,9 @@ function _rcPrepEdgeState(wantOutline, nFaces, nRibs, retainScratch) {
         if (eNext !== _bmENext) _bmENext = eNext;
     }
     _rc_gCap = gCap; _rc_eCap = eCap;
-    _rc_emCap = emCap; _rc_emMask = emCap - 1;
+    _rc_emCap = emCap; _rc_emMask = emCap2 - 2;
     _rc_gHead = gHead; _rc_gTail = gTail;
-    _rc_emKey = emKey; _rc_emVal = emVal;
+    _rc_emKV = emKV;
     _rc_eF = eF; _rc_eCol = eCol; _rc_eIn = eIn; _rc_eHi = eHi; _rc_eNext = eNext;
 
     if (nRibs > 0) {
@@ -5772,19 +5774,20 @@ function _rcFillAndCollectEdges(col, vr00, vr01, vr02, vr10, vr11, vr12, vr20, v
 }
 
 function _rcResolveGhosts(col, richMode) {
-    const ghN = _rc_ghN, emMask = _rc_emMask;
-    const emKey = _rc_emKey, emVal = _rc_emVal;
+    const ghN = _rc_ghN, mask2 = _rc_emMask;
+    const emKV = _rc_emKV;
     const gHead = _rc_gHead, eHi = _rc_eHi, eNext = _rc_eNext;
     const eF = _rc_eF, eIn = _rc_eIn;
     const pI = col.pI, stW = _rcW, stN = _rcN;
     const ghLo = _rc_ghLo, ghHi = _rc_ghHi, ghFi = _rc_ghFi, ghMeta = _rc_ghMeta;
     for (let gi = 0; gi < ghN; gi++) {
         const lo = ghLo[gi];
-        let slot = (Math.imul(lo, 2654435761) >>> 0) & emMask;
-        let g = emVal[slot];
-        while (g >= 0 && emKey[slot] !== lo) {
-            slot = (slot + 1) & emMask;
-            g = emVal[slot];
+        const loI32 = lo | 0;
+        let slot = (Math.imul(lo, 2654435761) << 1) & mask2;
+        let g = emKV[slot + 1];
+        while (g >= 0 && emKV[slot] !== loI32) {
+            slot = (slot + 2) & mask2;
+            g = emKV[slot + 1];
         }
         if (g < 0) continue;
         const other = ghHi[gi];
@@ -5905,7 +5908,7 @@ function _rcEmitEdges(col, P0, wantOutline, richMode, nFaces, nRibs) {
         interiorDropped: 0, nonManifoldDropped: nNonManifold, ghostOnly: nGhostOnly,
         tableEdges: edgeTotal, groups: gN, caps: 0, ribs: nRibs };
     if (!_rc_retain) {
-        _rc_gHead = null; _rc_gTail = null; _rc_emKey = null; _rc_emVal = null;
+        _rc_gHead = null; _rc_gTail = null; _rc_emKV = null;
         _rc_eF = null; _rc_eCol = null; _rc_eIn = null; _rc_eHi = null; _rc_eNext = null;
         _rc_ghLo = null; _rc_ghHi = null; _rc_ghFi = null; _rc_ghMeta = null;
     }
