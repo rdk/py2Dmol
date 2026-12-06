@@ -4947,6 +4947,61 @@ function _rcPushGhost(lo, other, p, meta) {
     _rc_ghMeta[n] = meta;
     _rc_ghN = n + 1;
 }
+function _rcPushGhostInline(lo, other, ax, ay, az, bx, by, bz, inx, iny, inz, addBits) {
+    const emKV = _rc_emKV, mask2 = _rc_emMask;
+    const loI32 = lo | 0;
+    let slot = (Math.imul(lo, 2654435761) << 1) & mask2;
+    let g = emKV[slot + 1];
+    while (g >= 0 && emKV[slot] !== loI32) {
+        slot = (slot + 2) & mask2;
+        g = emKV[slot + 1];
+    }
+    if (g < 0) {
+        g = _rc_gN++;
+        if (_rc_gN > _rc_gCap) _rcGGrow();
+        _rc_gHead[g] = -1; _rc_gTail[g] = -1;
+        emKV[slot] = loI32; emKV[slot + 1] = g;
+        if (_rc_gN * 2 >= _rc_emCap) _rcEmGrow();
+    }
+    const gHead = _rc_gHead, eHi = _rc_eHi, eNext = _rc_eNext;
+    let e = -1;
+    for (let x = gHead[g]; x >= 0; x = eNext[x]) {
+        if (eHi[x] === other) { e = x; break; }
+    }
+    if (e < 0) {
+        e = _rc_eN++;
+        if (_rc_eN > _rc_eCap) _rcEGrow();
+        const f0 = e * _RC_E_F, i0 = e * _RC_E_I;
+        const eF = _rc_eF, eIn = _rc_eIn;
+        eF[f0] = ax; eF[f0 + 1] = ay; eF[f0 + 2] = az;
+        eF[f0 + 3] = bx; eF[f0 + 4] = by; eF[f0 + 5] = bz;
+        eF[f0 + 6] = inx; eF[f0 + 7] = iny; eF[f0 + 8] = inz;
+        eIn[i0] = 0; eIn[i0 + 1] = 1; eIn[i0 + 2] = 1;
+        eIn[i0 + 3] = _rc_pPal >= 0 ? _rc_pPal : -1;
+        eIn[i0 + 4] = addBits | _RC_EB_N0;
+        eIn[i0 + _RC_E_RES] = _rc_pRes;
+        _rc_eHi[e] = other; _rc_eNext[e] = -1;
+        const tail = _rc_gTail[g];
+        if (tail < 0) _rc_gHead[g] = e; else _rc_eNext[tail] = e;
+        _rc_gTail[g] = e;
+        return e;
+    }
+    const eb = e * _RC_E_I, ef = e * _RC_E_F;
+    const eIn = _rc_eIn, eF = _rc_eF;
+    let bits = eIn[eb + 4] | addBits;
+    if (eIn[eb + 3] < 0 && _rc_pPal >= 0) eIn[eb + 3] = _rc_pPal;
+    eIn[eb + 1]++;
+    const nc = eIn[eb + 2];
+    if (nc === 0) {
+        eF[ef + 6] = inx; eF[ef + 7] = iny; eF[ef + 8] = inz;
+        bits |= _RC_EB_N0; eIn[eb + 2] = 1;
+    } else if (nc === 1) {
+        eF[ef + 9] = inx; eF[ef + 10] = iny; eF[ef + 11] = inz;
+        bits |= _RC_EB_N1; eIn[eb + 2] = 2;
+    }
+    eIn[eb + 4] = bits;
+    return e;
+}
 function _rcPushEdge(lo, other, ax, ay, az, bx, by, bz, inx, iny, inz, addBits, colW) {
     const emKV = _rc_emKV, mask2 = _rc_emMask;
     const loI32 = lo | 0;
@@ -4989,7 +5044,6 @@ function _rcPushEdge(lo, other, ax, ay, az, bx, by, bz, inx, iny, inz, addBits, 
     }
     const eb = e * _RC_E_I, ef = e * _RC_E_F;
     const eIn = _rc_eIn, eF = _rc_eF;
-    eIn[eb + _RC_E_RES] = _rc_pRes;
     let bits = eIn[eb + 4] | addBits;
     eIn[eb]++;
     if (eIn[eb + 3] < 0 && _rc_pPal >= 0) eIn[eb + 3] = _rc_pPal;
@@ -5054,7 +5108,6 @@ function _rcPushEdgePair(lo, other, ax, ay, az, bx, by, bz, n0x, n0y, n0z, n1x, 
     }
     const eb = e * _RC_E_I, ef = e * _RC_E_F;
     const eIn = _rc_eIn, eF = _rc_eF;
-    eIn[eb + _RC_E_RES] = _rc_pRes;
     let bits = eIn[eb + 4] | addBits;
     eIn[eb] += 2;
     if (eIn[eb + 3] < 0 && _rc_pPal >= 0) eIn[eb + 3] = _rc_pPal;
@@ -5295,7 +5348,7 @@ function _rcPrepEdgeState(wantOutline, nFaces, nRibs, retainScratch) {
     _rc_eF = eF; _rc_eCol = eCol; _rc_eIn = eIn; _rc_eHi = eHi; _rc_eNext = eNext;
 
     if (nRibs > 0) {
-        const ghCap = Math.max(64, nRibs * 2);
+        const ghCap = 64;
         const ghLo = _bmGhLo.length >= ghCap ? _bmGhLo : new Uint32Array(ghCap);
         const ghHi = _bmGhHi.length >= ghCap ? _bmGhHi : new Uint32Array(ghCap);
         const ghFi = _bmGhFi.length >= ghCap ? _bmGhFi : new Uint32Array(ghCap);
@@ -5630,33 +5683,43 @@ function _rcFillAndCollectEdges(col, vr00, vr01, vr02, vr10, vr11, vr12, vr20, v
                     }
                     foIdx += 4;
 
-                    // 8 cross ghosts buffered in one capacity check (exact same order: si=0..3 c0,c2)
-                    let ghn = _rc_ghN;
-                    if (ghn + 8 > _rc_ghCap) _rcGhGrow(64);
-                    const gLo = _rc_ghLo, gHi = _rc_ghHi, gFi = _rc_ghFi, gMt = _rc_ghMeta;
-                    const gmBase = k << 4;
-                    gLo[ghn] = hA0 < hA2 ? hA0 : hA2; gHi[ghn] = hA0 < hA2 ? hA2 : hA0; gFi[ghn] = p; gMt[ghn] = gmBase;
-                    gLo[ghn + 1] = hB2 < hB0 ? hB2 : hB0; gHi[ghn + 1] = hB2 < hB0 ? hB0 : hB2; gFi[ghn + 1] = p; gMt[ghn + 1] = gmBase | 2;
-                    gLo[ghn + 2] = hA1 < hA3 ? hA1 : hA3; gHi[ghn + 2] = hA1 < hA3 ? hA3 : hA1; gFi[ghn + 2] = p; gMt[ghn + 2] = gmBase | 4;
-                    gLo[ghn + 3] = hB3 < hB1 ? hB3 : hB1; gHi[ghn + 3] = hB3 < hB1 ? hB1 : hB3; gFi[ghn + 3] = p; gMt[ghn + 3] = gmBase | 6;
-                    gLo[ghn + 4] = hA0 < hA1 ? hA0 : hA1; gHi[ghn + 4] = hA0 < hA1 ? hA1 : hA0; gFi[ghn + 4] = p; gMt[ghn + 4] = gmBase | 8;
-                    gLo[ghn + 5] = hB1 < hB0 ? hB1 : hB0; gHi[ghn + 5] = hB1 < hB0 ? hB0 : hB1; gFi[ghn + 5] = p; gMt[ghn + 5] = gmBase | 10;
-                    gLo[ghn + 6] = hA2 < hA3 ? hA2 : hA3; gHi[ghn + 6] = hA2 < hA3 ? hA3 : hA2; gFi[ghn + 6] = p; gMt[ghn + 6] = gmBase | 12;
-                    gLo[ghn + 7] = hB3 < hB2 ? hB3 : hB2; gHi[ghn + 7] = hB3 < hB2 ? hB2 : hB3; gFi[ghn + 7] = p; gMt[ghn + 7] = gmBase | 14;
-                    _rc_ghN = ghn + 8;
-
-                    // 4 deduplicated rail edge pairs (4 hash probes instead of 8, preserving exact edge creation order: rail 2, 0, 3, 1)
                     const aB3 = sA * 3;
                     const nAx = stN[aB3], nAy = stN[aB3 + 1], nAz = stN[aB3 + 2];
                     const wAx = stW[aB3], wAy = stW[aB3 + 1], wAz = stW[aB3 + 2];
                     const r2lo = hA2 < hB2 ? hA2 : hB2, r2hi = hA2 < hB2 ? hB2 : hA2;
-                    _rcPushEdgePair(r2lo, r2hi, ax2, ay2, az2, bx2, by2, bz2, nAx, nAy, nAz, wAx, wAy, wAz, railBits, rgbBaseW);
                     const r0lo = hB0 < hA0 ? hB0 : hA0, r0hi = hB0 < hA0 ? hA0 : hB0;
-                    _rcPushEdgePair(r0lo, r0hi, bx0, by0, bz0, ax0, ay0, az0, nAx, nAy, nAz, -wAx, -wAy, -wAz, railBits, rgbBaseW);
                     const r3lo = hA3 < hB3 ? hA3 : hB3, r3hi = hA3 < hB3 ? hB3 : hA3;
-                    _rcPushEdgePair(r3lo, r3hi, ax3, ay3, az3, bx3, by3, bz3, -nAx, -nAy, -nAz, wAx, wAy, wAz, railBits, rgbBaseW);
                     const r1lo = hB1 < hA1 ? hB1 : hA1, r1hi = hB1 < hA1 ? hA1 : hB1;
-                    _rcPushEdgePair(r1lo, r1hi, bx1, by1, bz1, ax1, ay1, az1, -nAx, -nAy, -nAz, -wAx, -wAy, -wAz, railBits, rgbBaseW);
+                    if (k === 0 || k + 2 === ns) {
+                        const ghCrossBits = richMode ? _RC_EB_CROSS : _RC_EB_ALONG;
+                        const gb0 = gA ? (ghCrossBits | _RC_EB_SEAM) : ghCrossBits;
+                        const gb2 = gB ? (ghCrossBits | _RC_EB_SEAM) : ghCrossBits;
+                        // si=0: c0, r2, c2, r0
+                        if (k === 0) _rcPushGhostInline(hA0 < hA2 ? hA0 : hA2, hA0 < hA2 ? hA2 : hA0, ax0, ay0, az0, ax2, ay2, az2, nAx, nAy, nAz, gb0);
+                        _rcPushEdge(r2lo, r2hi, ax2, ay2, az2, bx2, by2, bz2, nAx, nAy, nAz, railBits, rgbBaseW);
+                        if (k + 2 === ns) _rcPushGhostInline(hB2 < hB0 ? hB2 : hB0, hB2 < hB0 ? hB0 : hB2, bx2, by2, bz2, bx0, by0, bz0, nAx, nAy, nAz, gb2);
+                        _rcPushEdge(r0lo, r0hi, bx0, by0, bz0, ax0, ay0, az0, nAx, nAy, nAz, railBits, rgbBaseW);
+                        // si=1: c0, r3, c2, r1
+                        if (k === 0) _rcPushGhostInline(hA1 < hA3 ? hA1 : hA3, hA1 < hA3 ? hA3 : hA1, ax1, ay1, az1, ax3, ay3, az3, -nAx, -nAy, -nAz, gb0);
+                        _rcPushEdge(r3lo, r3hi, ax3, ay3, az3, bx3, by3, bz3, -nAx, -nAy, -nAz, railBits, rgbBaseW);
+                        if (k + 2 === ns) _rcPushGhostInline(hB3 < hB1 ? hB3 : hB1, hB3 < hB1 ? hB1 : hB3, bx3, by3, bz3, bx1, by1, bz1, -nAx, -nAy, -nAz, gb2);
+                        _rcPushEdge(r1lo, r1hi, bx1, by1, bz1, ax1, ay1, az1, -nAx, -nAy, -nAz, railBits, rgbBaseW);
+                        // si=2: c0, r1, c2, r0
+                        if (k === 0) _rcPushGhostInline(hA0 < hA1 ? hA0 : hA1, hA0 < hA1 ? hA1 : hA0, ax0, ay0, az0, ax1, ay1, az1, -wAx, -wAy, -wAz, gb0);
+                        _rcPushEdge(r1lo, r1hi, ax1, ay1, az1, bx1, by1, bz1, -wAx, -wAy, -wAz, railBits, rgbSideW);
+                        if (k + 2 === ns) _rcPushGhostInline(hB1 < hB0 ? hB1 : hB0, hB1 < hB0 ? hB0 : hB1, bx1, by1, bz1, bx0, by0, bz0, -wAx, -wAy, -wAz, gb2);
+                        _rcPushEdge(r0lo, r0hi, bx0, by0, bz0, ax0, ay0, az0, -wAx, -wAy, -wAz, railBits, rgbSideW);
+                        // si=3: c0, r3, c2, r2
+                        if (k === 0) _rcPushGhostInline(hA2 < hA3 ? hA2 : hA3, hA2 < hA3 ? hA3 : hA2, ax2, ay2, az2, ax3, ay3, az3, wAx, wAy, wAz, gb0);
+                        _rcPushEdge(r3lo, r3hi, ax3, ay3, az3, bx3, by3, bz3, wAx, wAy, wAz, railBits, rgbSideW);
+                        if (k + 2 === ns) _rcPushGhostInline(hB3 < hB2 ? hB3 : hB2, hB3 < hB2 ? hB2 : hB3, bx3, by3, bz3, bx2, by2, bz2, wAx, wAy, wAz, gb2);
+                        _rcPushEdge(r2lo, r2hi, bx2, by2, bz2, ax2, ay2, az2, wAx, wAy, wAz, railBits, rgbSideW);
+                    } else {
+                        _rcPushEdgePair(r2lo, r2hi, ax2, ay2, az2, bx2, by2, bz2, nAx, nAy, nAz, wAx, wAy, wAz, railBits, rgbBaseW);
+                        _rcPushEdgePair(r0lo, r0hi, bx0, by0, bz0, ax0, ay0, az0, nAx, nAy, nAz, -wAx, -wAy, -wAz, railBits, rgbBaseW);
+                        _rcPushEdgePair(r3lo, r3hi, ax3, ay3, az3, bx3, by3, bz3, -nAx, -nAy, -nAz, wAx, wAy, wAz, railBits, rgbBaseW);
+                        _rcPushEdgePair(r1lo, r1hi, bx1, by1, bz1, ax1, ay1, az1, -nAx, -nAy, -nAz, -wAx, -wAy, -wAz, railBits, rgbBaseW);
+                    }
                     continue;
                 }
             }
@@ -5749,14 +5812,14 @@ function _rcFillAndCollectEdges(col, vr00, vr01, vr02, vr10, vr11, vr12, vr20, v
                         if (h0 !== h1 && h1 !== h2 && h2 !== h3 && h3 !== h0 && h0 !== h2 && h1 !== h3) {
                             if (!stepQuad) {
                                 const lo0 = h0 < h1 ? h0 : h1, hi0 = h0 < h1 ? h1 : h0;
-                                if (!fullOut) _rcPushGhost(lo0, hi0, p, (k << 4) | (si << 2));
+                                if (!fullOut) { if (k === 0) _rcPushGhostInline(lo0, hi0, x0, y0, z0, x1, y1, z1, inkX, inkY, inkZ, gA ? seamCrossBits : crossBits); }
                                 else _rcPushEdge(lo0, hi0, x0, y0, z0, x1, y1, z1, inkX, inkY, inkZ, gA ? seamCrossBits : crossBits, rgbW);
                             }
                             const lo1 = h1 < h2 ? h1 : h2, hi1 = h1 < h2 ? h2 : h1;
                             _rcPushEdge(lo1, hi1, x1, y1, z1, x2, y2, z2, inkX, inkY, inkZ, railBits, rgbW);
                             if (!stepQuad) {
                                 const lo2 = h2 < h3 ? h2 : h3, hi2 = h2 < h3 ? h3 : h2;
-                                if (!fullOut) _rcPushGhost(lo2, hi2, p, (k << 4) | (si << 2) | 2);
+                                if (!fullOut) { if (k + 2 === ns) _rcPushGhostInline(lo2, hi2, x2, y2, z2, x3, y3, z3, inkX, inkY, inkZ, gB ? seamCrossBits : crossBits); }
                                 else _rcPushEdge(lo2, hi2, x2, y2, z2, x3, y3, z3, inkX, inkY, inkZ, gB ? seamCrossBits : crossBits, rgbW);
                             }
                             const lo3 = h3 < h0 ? h3 : h0, hi3 = h3 < h0 ? h0 : h3;
@@ -5839,7 +5902,7 @@ function _rcEmitEdges(col, P0, wantOutline, richMode, nFaces, nRibs) {
         window.__edgeStats = { edges: 0, faces: nFaces, skipped: true };
         return { edges: null, edgeCount: 0 };
     }
-    _rcResolveGhosts(col, richMode);
+    if (_rc_ghN > 0) _rcResolveGhosts(col, richMode);
     const eF = _rc_eF, eCol = _rc_eCol, eIn = _rc_eIn;
 
     const edgeTotal = _rc_eN, gN = _rc_gN;
@@ -5854,7 +5917,8 @@ function _rcEmitEdges(col, P0, wantOutline, richMode, nFaces, nRibs) {
     const isLE = _IS_LE;
     let ei = 0, nBoundary = 0, nCrease = 0, nNonManifold = 0, nGhostOnly = 0;
     const edgeFlipFirst = !!(typeof window !== 'undefined' && window.__edgeFlipFirst);
-    for (let e = 0; e < edgeTotal; e++) {
+    const gHead = _rc_gHead, eNext = _rc_eNext;
+    for (let g = 0; g < gN; g++) for (let e = gHead[g]; e >= 0; e = eNext[e]) {
         const eb = e * _RC_E_I, ef = e * _RC_E_F, bits = eIn[eb + 4];
         if (!eIn[eb] || (bits & _RC_EB_NOINK) || (bits & _RC_EB_SEAM)) { nGhostOnly++; continue; }
         if (eIn[eb + 1] > 2) { nNonManifold++; continue; }
@@ -7181,7 +7245,7 @@ function buildMeshPart(faces, scale, prm, lines, rowsUnused, smOffset, computeKe
             }
             hasH.fill(0, 0, nFaces);
         }
-        const deferGhost = !stationDraw && !scProbeOn;
+        const deferGhost = !stationDraw && !scProbeOn && nFaces > 4096;
         const edgeFactor = deferGhost ? (nFaces > 4096 ? 1.65 : 2.5) : 2.5;
         _bmPrepEdgeState(nFaces, edgeFactor, retainScratch, scProbeOn);
         const wres = _bmWeldInterior(faces, M, hasM, nFaces, scProbeOn, wantOutline, hashQ, retainScratch, H, hasH);

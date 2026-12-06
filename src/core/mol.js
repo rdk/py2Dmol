@@ -13424,6 +13424,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 return;
             }
             this._renderToContext(this.ctx, this.displayWidth, this.displayHeight);
+            this._hasRenderedFirstFrame = true;
             if (this._inkSkipped) this._scheduleSettle();
         }
 
