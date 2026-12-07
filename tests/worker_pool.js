@@ -17,7 +17,7 @@ function loadEnv(workerMode) {
         console,
         Math, Number, String, Array, Object, Boolean, RegExp, Error, TypeError, RangeError,
         Set, Map, Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array,
-        Float32Array, Float64Array, ArrayBuffer, DataView, Promise, JSON,
+        Float32Array, Float64Array, ArrayBuffer, DataView, Promise, JSON, TextDecoder,
         setTimeout, clearTimeout,
         performance: { now: () => Date.now() },
         navigator: { hardwareConcurrency: 4 },
@@ -63,7 +63,7 @@ function loadEnv(workerMode) {
         const wRealm = {
             Math, Number, String, Array, Object, Boolean, RegExp, Error, TypeError, RangeError,
             Set, Map, Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array,
-            Float32Array, Float64Array, ArrayBuffer, DataView, JSON,
+            Float32Array, Float64Array, ArrayBuffer, DataView, JSON, TextDecoder,
             postMessage(msg, transferList) {
                 if (wSelf._dead) return;
                 if (Array.isArray(transferList)) {
@@ -116,7 +116,7 @@ function loadEnv(workerMode) {
     };
 
     vm.createContext(ctxObj);
-    for (const rel of ['src/io/math.js', 'src/io/sidechains.js', 'src/io/bonds.js', 'src/io/parse.js', 'src/cartoon/geom.js', 'src/io/worker_pool.js']) {
+    for (const rel of ['src/io/math.js', 'src/io/sidechains.js', 'src/io/bonds.js', 'src/io/bcif.js', 'src/io/parse.js', 'src/io/parse_bcif.js', 'src/cartoon/geom.js', 'src/io/worker_pool.js']) {
         vm.runInContext(fs.readFileSync(path.join(ROOT, rel), 'utf8'), ctxObj, { filename: rel });
     }
     return ctxObj;
@@ -228,7 +228,24 @@ function buildTestCif() {
     assert(statsAfterParse.completed >= 1 && statsAfterParse.fallbackCount === 0, 'Expected completed worker task with zero fallbacks');
     assert(statsAfterParse.transferredBytes > 0, 'Expected positive transferredBytes');
 
-    // 2. computeGeometryAsync Transferable check
+    // 2. BinaryCIF live worker parseAndConvertBCIF parity check
+    const bcifPath = path.resolve(ROOT, '../bcif-lite/tests/fixtures/1cbs_full.bcif');
+    if (fs.existsSync(bcifPath)) {
+        const bcifRaw = new envOk.Uint8Array(fs.readFileSync(bcifPath));
+        const beforeFallbacks = envOk.py2dmolWorkers.getStats().fallbackCount;
+        const wBcif = await envOk.py2dmolWorkers.parseTextAsync(bcifRaw, { biounit: true });
+        const afterFallbacks = envOk.py2dmolWorkers.getStats().fallbackCount;
+        assert.strictEqual(afterFallbacks, beforeFallbacks, 'Worker parseAndConvertBCIF should not fall back');
+        const mainBcif = envOk.parseBcifFramesDirect(bcifRaw, true);
+        assert.strictEqual(wBcif.length, 1);
+        assert.strictEqual(wBcif[0].coords.length, mainBcif.length ? mainBcif[0].coords.length : 0);
+        assert.deepStrictEqual(Array.from(wBcif[0].residue_numbers), Array.from(mainBcif[0].residue_numbers));
+        assert.strictEqual(bcifRaw.byteLength > 0, true, 'Caller BCIF buffer must not be detached');
+        console.log('PASS worker parseAndConvertBCIF matches main thread');
+        passed++;
+    }
+
+    // 3. computeGeometryAsync Transferable check
     const geomIn = new envOk.Float32Array([1, 2, 3, 4, 5, 6, 7, 8, 9]);
     const geomOut = await envOk.py2dmolWorkers.computeGeometryAsync(geomIn, 3, true);
     assert(geomOut && geomOut.ok && geomOut.frames && geomOut.frames.length === 27 && geomOut.summary && geomOut.summary[3] > 0, 'Expected valid computeGeometryAsync frames/summary');
@@ -237,7 +254,7 @@ function buildTestCif() {
     passed++;
     envOk.py2dmolWorkers.terminate();
 
-    // 3. CSP SecurityError synchronous block fallback
+    // 4. CSP SecurityError synchronous block fallback
     const envSyncCsp = loadEnv('csp-sync');
     let syncFbCalled = 0;
     const syncFb = await envSyncCsp.py2dmolWorkers.parseTextAsync(cifText, { format: 'cif' }, () => {
@@ -251,7 +268,7 @@ function buildTestCif() {
     console.log('PASS CSP synchronous SecurityError trips workerBlocked cleanly');
     passed++;
 
-    // 4. CSP async worker.onerror fallback before any task completes
+    // 5. CSP async worker.onerror fallback before any task completes
     const envAsyncCsp = loadEnv('csp-async');
     let asyncFbCalled = 0;
     const asyncFb = await envAsyncCsp.py2dmolWorkers.parseTextAsync(cifText, { format: 'cif' }, () => {
@@ -265,5 +282,5 @@ function buildTestCif() {
     console.log('PASS CSP asynchronous onerror fallback and cleanup');
     passed++;
 
-    console.log(`worker_pool.js: ${passed}/4 checks OK`);
+    console.log(`worker_pool.js: ${passed}/5 checks OK`);
 })();

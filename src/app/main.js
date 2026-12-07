@@ -1512,13 +1512,26 @@ async function buildPendingObject(text, name, paeData, targetObjectName, tempBat
 
     try {
         const wantBU = !!(window.viewerConfig && window.viewerConfig.ui?.biounit);
-        const isCIF = /^\s*data_/m.test(text) || /_atom_site\./.test(text);
+        const isBCIF = typeof isBinaryCifInput === 'function' && isBinaryCifInput(text);
+        const isCIF = isBCIF || /^\s*data_/m.test(text) || /_atom_site\./.test(text);
 
 
         // Parse all models first
         let parseResult;
 
-        if (isCIF) {
+        if (isBCIF) {
+            setStage('Reading BinaryCIF');
+            await yieldToBrowser();
+            const bcifBytes = (typeof isGzipBinaryInput === 'function' && isGzipBinaryInput(text))
+                ? await decompressGzipBinaryAsync(text)
+                : text;
+            parseResult = parseBcif(bcifBytes, wantBU);
+            models = parseResult.models;
+            cachedLoops = parseResult.loops;
+            chemCompMap = parseResult.chemCompMap;
+            structConn = parseResult.structConn;
+            chemCompBondMap = parseResult.chemCompBondMap;
+        } else if (isCIF) {
             setStage('Reading metadata');
             await yieldToBrowser();
             setStage('Reading atoms');
@@ -1568,13 +1581,17 @@ async function buildPendingObject(text, name, paeData, targetObjectName, tempBat
         if (wantBU && models.length > 0) {
 
             // Fast-negative: only scan for BU if the file hints it's present
-            const hasBiounitHints = isCIF
-                ? /_pdbx_struct_(assembly_gen|oper_list)\./.test(text)
-                : /REMARK 350/.test(text);
+            const hasBiounitHints = isBCIF
+                ? !!(cachedLoops && cachedLoops.length > 0)
+                : (isCIF
+                    ? /_pdbx_struct_(assembly_gen|oper_list)\./.test(text)
+                    : /REMARK 350/.test(text));
 
             // Extract operations ONCE for all models using unified function
             // Pass cached loops to avoid re-parsing
-            const operations = hasBiounitHints ? extractBiounitOperations(text, isCIF, cachedLoops) : null;
+            const operations = hasBiounitHints
+                ? extractBiounitOperations(isBCIF ? '' : text, isCIF, cachedLoops)
+                : null;
             if (hasBiounitHints) {
             }
 

@@ -70,11 +70,19 @@ let seq = 0;
  * chrome, `orient` for the best view on load, `select` for click-to-pick.
  * Pass `false` to any of them to get the bare behaviour back.
  */
+function _isValidStructureInput(input) {
+    if (typeof input === 'string') return input.trim().length > 0;
+    if (typeof isBinaryCifInput === 'function' && isBinaryCifInput(input)) {
+        return (input.byteLength | 0) > 0;
+    }
+    return false;
+}
+
 function show(target, text, options) {
     const el = typeof target === 'string' ? document.getElementById(target) : target;
     if (!el) throw new Error('py2Dmol.show: no such element: ' + target);
-    if (typeof text !== 'string' || !text.trim()) {
-        throw new Error('py2Dmol.show: needs the text of a PDB or mmCIF file');
+    if (!_isValidStructureInput(text)) {
+        throw new Error('py2Dmol.show: needs the text of a PDB/mmCIF file or BinaryCIF bytes');
     }
     const opts = options || {};
     if (opts.async) return showAsync(el, text, opts);
@@ -88,8 +96,8 @@ function show(target, text, options) {
 async function showAsync(target, text, options) {
     const el = typeof target === 'string' ? document.getElementById(target) : target;
     if (!el) throw new Error('py2Dmol.showAsync: no such element: ' + target);
-    if (typeof text !== 'string' || !text.trim()) {
-        throw new Error('py2Dmol.showAsync: needs the text of a PDB or mmCIF file');
+    if (!_isValidStructureInput(text)) {
+        throw new Error('py2Dmol.showAsync: needs the text of a PDB/mmCIF file or BinaryCIF bytes');
     }
     const opts = options || {};
     const id = el.id || ('py2dmol_embed_' + (++seq));
@@ -107,7 +115,8 @@ async function mountGridAsync(items, options) {
     }
     const parsedTasks = list.map((item) => {
         const merged = Object.assign({}, globalOpts, item.options || {});
-        return framesFromTextAsync(item.text, merged).then((frames) => ({ item, frames, merged }));
+        const payload = item.data !== undefined ? item.data : item.text;
+        return framesFromTextAsync(payload, merged).then((frames) => ({ item, frames, merged }));
     });
     const resolved = new Array(list.length);
     const pending = parsedTasks.map((p, idx) => p.then((val) => { resolved[idx] = val; }));
@@ -935,9 +944,39 @@ function loadFrames(renderer, frames, name, orient) {
  * not something an embed should have to know.
  */
 function framesFromText(text, opts) {
+    const wantBio = !opts || opts.biounit !== false;
+    if (typeof isBinaryCifInput === 'function' && isBinaryCifInput(text)) {
+        if (typeof isGzipBinaryInput === 'function' && isGzipBinaryInput(text)) {
+            throw new Error('py2Dmol: gzipped BinaryCIF input requires async parsing (showAsync / framesFromTextAsync)');
+        }
+        if (typeof parseBcifFramesDirect === 'function') {
+            const direct = parseBcifFramesDirect(text, wantBio);
+            if (direct) {
+                if (!direct.length) throw new Error('py2Dmol: that BinaryCIF has no atom records');
+                return direct;
+            }
+        }
+        if (typeof parseBcif !== 'function') {
+            throw new Error('py2Dmol: BinaryCIF parser is not loaded');
+        }
+        const p = parseBcif(text, wantBio);
+        if (!p.models || !p.models.length) {
+            throw new Error('py2Dmol: that BinaryCIF has no atom records');
+        }
+        let models = p.models;
+        if (wantBio && p.loops && p.loops.length) {
+            const ops = extractBiounitOperations('', true, p.loops);
+            if (ops && ops.length) {
+                models = models.map((m) => applyBiounitOperationsToAtoms(m, ops));
+            }
+        }
+        return models.map((model) => convertParsedToFrameData(
+            model, p.modresMap, p.chemCompMap, false,
+            p.conectMap, p.structConn ?? null, p.chemCompBondMap ?? null));
+    }
+
     const isCIF = /^\s*(#.*\n)*\s*data_/i.test(text.slice(0, 4096));
     if (isCIF && typeof parseCIFFramesDirect === 'function') {
-        const wantBio = !opts || opts.biounit !== false;
         // Fast direct CIF parse -> residues -> FrameData (handles no-biounit and 1-op identity assembly directly)
         const direct = parseCIFFramesDirect(text, wantBio);
         if (direct) {
@@ -962,7 +1001,7 @@ function framesFromText(text, opts) {
     // what the molecule actually is. A file with no assembly records is drawn
     // exactly as it is, so the cost of the default is a regex that finds
     // nothing.
-    if (!opts || opts.biounit !== false) {
+    if (wantBio) {
         const hasBiounitLoop = isCIF && p.loops && p.loops.some(([cols]) =>
             cols && cols[0] && (cols[0].startsWith('_pdbx_struct_assembly_gen.')
                 || cols[0].startsWith('_pdbx_struct_oper_list.')));
@@ -982,19 +1021,39 @@ function framesFromText(text, opts) {
 }
 
 /** The first model only, for a caller assembling frames itself. */
-function frameFromText(text) {
-    return framesFromText(text)[0];
+function frameFromText(text, opts) {
+    return framesFromText(text, opts)[0];
 }
 
 /** Async Web Worker Pool parse + convert returning Transferable-backed frames, with CSP/main fallback. */
 async function framesFromTextAsync(text, opts) {
+    let payload = text;
+    if (typeof isBinaryCifInput === 'function' && isBinaryCifInput(payload)
+        && typeof isGzipBinaryInput === 'function' && isGzipBinaryInput(payload)) {
+        payload = await decompressGzipBinaryAsync(payload);
+    }
     if (typeof window !== 'undefined' && window.py2dmolWorkers) {
-        return window.py2dmolWorkers.parseTextAsync(text, opts, framesFromText);
+        return window.py2dmolWorkers.parseTextAsync(payload, opts, framesFromText);
     }
     if (typeof py2dmolWorkers !== 'undefined' && py2dmolWorkers) {
-        return py2dmolWorkers.parseTextAsync(text, opts, framesFromText);
+        return py2dmolWorkers.parseTextAsync(payload, opts, framesFromText);
     }
-    return framesFromText(text, opts);
+    return framesFromText(payload, opts);
+}
+
+async function fetchBinaryStructure(id) {
+    const key = String(id || '').trim();
+    if (!key) throw new Error('py2Dmol.fetchBinary: needs a PDB or UniProt id');
+    const url = key.length === 4
+        ? `https://models.rcsb.org/${key.toUpperCase()}.bcif`
+        : `https://alphafold.ebi.ac.uk/files/AF-${key.toUpperCase()}-F1-model_v6.bcif`;
+    try {
+        const res = await fetch(url);
+        if (res.ok) return new Uint8Array(await res.arrayBuffer());
+    } catch (_) {
+        // Fall back to text mmCIF below when BinaryCIF endpoint is unavailable.
+    }
+    return fetchStructure(id);
 }
 
 function prewarmWorkers(count) {
@@ -1162,8 +1221,10 @@ function configure(opts) {
 }
 
 window.py2Dmol = {
-    show, showAsync, mountGridAsync, configure, fetch: fetchStructure,
+    show, showAsync, mountGridAsync, configure,
+    fetch: fetchStructure, fetchBinary: fetchBinaryStructure,
     frameFromText, framesFromText, framesFromTextAsync,
+    frameFromBinary: frameFromText, framesFromBinary: framesFromText,
     prewarmWorkers, workerStats, superpose, paeFromJSON,
     version: 1,
 };

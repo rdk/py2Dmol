@@ -394,7 +394,8 @@ function _py2dmolWorkerMain() {
     }
 
     function extractBiounit(text, loops) {
-        if (text.indexOf('_pdbx_struct_assembly_gen.') < 0 || text.indexOf('_pdbx_struct_oper_list.') < 0) return null;
+        if (text && (text.indexOf('_pdbx_struct_assembly_gen.') < 0 || text.indexOf('_pdbx_struct_oper_list.') < 0)) return null;
+        if (!text && (!loops || !loops.length)) return null;
         const asmL = loops.find(([cols]) => cols.includes('_pdbx_struct_assembly_gen.assembly_id'));
         const operL = loops.find(([cols]) => cols.includes('_pdbx_struct_oper_list.id'));
         let asmRows = asmL ? asmL[1] : null;
@@ -889,6 +890,199 @@ function _py2dmolWorkerMain() {
             });
         }
         let models = Array.from(modelMap.keys()).sort((a, b) => a - b).map((id) => modelMap.get(id));
+        return _convertWorkerModels(models, text, loops, structConn, chemCompBondMap, chemCompMap, opts);
+    }
+
+    function parseAndConvertBCIF(bytes, opts) {
+        if (typeof bcifLite === 'undefined' || !bcifLite || typeof bcifLite.parseBcif !== 'function') {
+            return { needMainThread: true, reason: 'no-bcif-lite' };
+        }
+        const wantBio = !opts || opts.biounit !== false;
+        const cats = wantBio
+            ? ['atom_site', 'struct_conn', 'chem_comp', 'chem_comp_bond', 'entity_poly_seq', 'pdbx_struct_assembly_gen', 'pdbx_struct_oper_list']
+            : ['atom_site', 'struct_conn', 'chem_comp', 'chem_comp_bond', 'entity_poly_seq'];
+        const file = bcifLite.parseBcif(bytes, { categories: cats });
+        const block = file && file.blocks && file.blocks[0];
+        if (!block) return { error: 'empty' };
+
+        const structConn = [], chemCompBondMap = new Map(), chemCompMap = new Map(), smallEntities = new Set(), loops = [];
+        const scCat = block.getCategory('struct_conn');
+        if (scCat && scCat.rowCount > 0) {
+            const cTp = scCat.getColumn('conn_type_id');
+            const cC1 = scCat.getColumn('ptnr1_label_asym_id'), cC1A = scCat.getColumn('ptnr1_auth_asym_id');
+            const cS1 = scCat.getColumn('ptnr1_label_seq_id'), cS1A = scCat.getColumn('ptnr1_auth_seq_id');
+            const cA1 = scCat.getColumn('ptnr1_label_atom_id');
+            const cC2 = scCat.getColumn('ptnr2_label_asym_id'), cC2A = scCat.getColumn('ptnr2_auth_asym_id');
+            const cS2 = scCat.getColumn('ptnr2_label_seq_id'), cS2A = scCat.getColumn('ptnr2_auth_seq_id');
+            const cA2 = scCat.getColumn('ptnr2_label_atom_id');
+            const pickS = (r, a, b) => (a && a.valueKind(r) === 0 && a.str(r)) || (b && b.valueKind(r) === 0 && b.str(r)) || '';
+            const pickN = (r, a, b) => (a && a.valueKind(r) === 0) ? a.int(r) : ((b && b.valueKind(r) === 0) ? b.int(r) : NaN);
+            for (let r = 0; r < scCat.rowCount; r++) {
+                const tp = (cTp ? cTp.str(r) : '').toLowerCase();
+                if (tp !== 'covale' && tp !== 'disulf') continue;
+                const ch1 = pickS(r, cC1, cC1A), ch2 = pickS(r, cC2, cC2A);
+                const seq1 = pickN(r, cS1, cS1A), seq2 = pickN(r, cS2, cS2A);
+                const atom1 = cA1 ? cA1.str(r) : '', atom2 = cA2 ? cA2.str(r) : '';
+                if (ch1 && ch2 && !isNaN(seq1) && !isNaN(seq2)) {
+                    structConn.push({ type: tp, ch1, seq1, atom1, ch2, seq2, atom2 });
+                }
+            }
+        }
+        const ccbCat = block.getCategory('chem_comp_bond');
+        if (ccbCat && ccbCat.rowCount > 0) {
+            const cC = ccbCat.getColumn('comp_id'), cA = ccbCat.getColumn('atom_id_1'), cB = ccbCat.getColumn('atom_id_2');
+            if (cC && cA && cB) {
+                for (let r = 0; r < ccbCat.rowCount; r++) {
+                    const cid = cC.str(r), a1 = cA.str(r), a2 = cB.str(r);
+                    if (!cid || !a1 || !a2) continue;
+                    let arr = chemCompBondMap.get(cid);
+                    if (!arr) { arr = []; chemCompBondMap.set(cid, arr); }
+                    arr.push([a1, a2]);
+                }
+            }
+        }
+        const ccCat = block.getCategory('chem_comp');
+        if (ccCat && ccCat.rowCount > 0) {
+            const cId = ccCat.getColumn('id'), cTp = ccCat.getColumn('type'), cPar = ccCat.getColumn('mon_nstd_parent_comp_id');
+            if (cId) {
+                for (let r = 0; r < ccCat.rowCount; r++) {
+                    const id = cId.str(r), tp = (cTp ? cTp.str(r) : '').toUpperCase();
+                    const par = (cPar && cPar.valueKind(r) === 0) ? cPar.str(r) : '';
+                    if (!id) continue;
+                    let resType = null;
+                    if (tp.includes('PEPTIDE')) resType = 'P';
+                    else if (tp.includes('DNA')) resType = 'D';
+                    else if (tp.includes('RNA')) resType = 'R';
+                    if (resType || par) chemCompMap.set(id, { type: resType, stdResName: par || null, parent: par || null });
+                }
+            }
+        }
+        const epsCat = block.getCategory('entity_poly_seq');
+        if (epsCat && epsCat.rowCount > 0) {
+            const cE = epsCat.getColumn('entity_id');
+            if (cE) {
+                const counts = new Map();
+                for (let r = 0; r < epsCat.rowCount; r++) {
+                    const e = cE.str(r);
+                    if (e) counts.set(e, (counts.get(e) || 0) + 1);
+                }
+                for (const [e, cnt] of counts) if (cnt <= 8) smallEntities.add(e);
+            }
+        }
+        if (wantBio) {
+            const addBio = (cat, prefix) => {
+                if (!cat || !cat.rowCount || !cat.columnNames.length) return;
+                const names = cat.columnNames;
+                const cols = names.map((nm) => prefix + nm);
+                const colObjs = names.map((nm) => cat.getColumn(nm));
+                const rows = new Array(cat.rowCount);
+                for (let r = 0; r < cat.rowCount; r++) {
+                    const row = new Array(names.length);
+                    for (let c = 0; c < names.length; c++) {
+                        const co = colObjs[c];
+                        row[c] = (co && co.valueKind(r) === 0) ? co.str(r) : '';
+                    }
+                    rows[r] = row;
+                }
+                loops.push([cols, rows]);
+            };
+            addBio(block.getCategory('pdbx_struct_assembly_gen'), '_pdbx_struct_assembly_gen.');
+            addBio(block.getCategory('pdbx_struct_oper_list'), '_pdbx_struct_oper_list.');
+        }
+
+        const atomSite = block.getCategory('atom_site');
+        if (!atomSite || !atomSite.rowCount) return { error: 'empty' };
+        const rowCount = atomSite.rowCount;
+        const cRec = atomSite.getColumn('group_PDB'), cAtom = atomSite.getColumn('label_atom_id');
+        const cRes = atomSite.getColumn('label_comp_id');
+        const cCh = atomSite.getColumn('label_asym_id') || atomSite.getColumn('auth_asym_id');
+        const cSeq = atomSite.getColumn('label_seq_id') || atomSite.getColumn('auth_seq_id');
+        const cAuthSeq = atomSite.getColumn('auth_seq_id');
+        const cX = atomSite.getColumn('Cartn_x'), cY = atomSite.getColumn('Cartn_y'), cZ = atomSite.getColumn('Cartn_z');
+        const cB = atomSite.getColumn('B_iso_or_equiv'), cEl = atomSite.getColumn('type_symbol');
+        const cMod = atomSite.getColumn('pdbx_PDB_model_num') || atomSite.getColumn('model_no');
+        const cEnt = smallEntities.size ? atomSite.getColumn('label_entity_id') : null;
+
+        const getDict = (col) => (col && typeof col.toStringDictionary === 'function') ? col.toStringDictionary() : null;
+        const dRec = getDict(cRec), dAtom = getDict(cAtom), dRes = getDict(cRes);
+        const dCh = getDict(cCh), dEl = getDict(cEl), dEnt = getDict(cEnt);
+        const xArr = cX ? cX.toFloat32Array() : null, yArr = cY ? cY.toFloat32Array() : null, zArr = cZ ? cZ.toFloat32Array() : null;
+        const bArr = cB ? cB.toFloat32Array() : null, bMask = cB ? cB.mask() : null;
+        const seqArr = cSeq ? cSeq.toInt32Array() : null, seqMask = cSeq ? cSeq.mask() : null;
+        const authSeqArr = (cAuthSeq && cAuthSeq !== cSeq) ? cAuthSeq.toInt32Array() : null;
+        const authSeqMask = (cAuthSeq && cAuthSeq !== cSeq) ? cAuthSeq.mask() : null;
+        const modArr = cMod ? cMod.toInt32Array() : null, modMask = cMod ? cMod.mask() : null;
+
+        let atomTags = null, resTags = null, entTags = null;
+        if (dAtom) {
+            atomTags = new Uint8Array(dAtom.values.length);
+            for (let i = 0; i < dAtom.values.length; i++) {
+                const v = dAtom.values[i];
+                if (v === 'N') atomTags[i] = 1;
+                else if (v === 'C' || v === 'O' || v === 'OXT') atomTags[i] = 2;
+            }
+        }
+        if (dRes) {
+            resTags = new Uint8Array(dRes.values.length);
+            for (let i = 0; i < dRes.values.length; i++) {
+                const v = dRes.values[i];
+                if (v === 'HOH') resTags[i] = 1;
+                else if (v === 'PRO') resTags[i] = 2;
+                else if (STD_AA.has(v)) resTags[i] = 3;
+            }
+        }
+        if (dEnt) {
+            entTags = new Uint8Array(dEnt.values.length);
+            for (let i = 0; i < dEnt.values.length; i++) if (smallEntities.has(dEnt.values[i])) entTags[i] = 1;
+        }
+
+        const modelMap = new Map();
+        let modelID = 1, curArr = null;
+        for (let i = 0; i < rowCount; i++) {
+            const rTag = resTags ? resTags[dRes.indices[i]] : 0;
+            const rnFallback = rTag ? '' : (dRes ? dRes.values[dRes.indices[i]] : (cRes ? cRes.str(i) : ''));
+            if (rTag === 1 || rnFallback === 'HOH') continue;
+            const rStdTag = rTag || (rnFallback === 'PRO' ? 2 : (STD_AA.has(rnFallback) ? 3 : 0));
+            if (rStdTag >= 2 && cAtom) {
+                const aTag = atomTags ? atomTags[dAtom.indices[i]] : (() => {
+                    const an = cAtom.str(i);
+                    return an === 'N' ? 1 : ((an === 'C' || an === 'O' || an === 'OXT') ? 2 : 0);
+                })();
+                if ((aTag === 1 && rStdTag !== 2) || aTag === 2) {
+                    const keepSmall = cEnt && smallEntities.size > 0 && (entTags ? entTags[dEnt.indices[i]] : smallEntities.has(cEnt.str(i)));
+                    if (!keepSmall) continue;
+                }
+            }
+            if (modArr && (!modMask || modMask[i] === 0)) {
+                const nm = modArr[i] | 0;
+                if (nm !== 0 && nm !== modelID) { modelID = nm; curArr = modelMap.get(modelID) || null; }
+            }
+            if (!curArr) {
+                curArr = modelMap.get(modelID);
+                if (!curArr) { curArr = []; modelMap.set(modelID, curArr); }
+            }
+            const rn = rTag ? dRes.values[dRes.indices[i]] : rnFallback;
+            let rs = 0;
+            if (seqArr) {
+                if (!seqMask || seqMask[i] === 0) rs = seqArr[i] | 0;
+                else if (authSeqArr && (!authSeqMask || authSeqMask[i] === 0)) rs = authSeqArr[i] | 0;
+            }
+            const rec = dRec ? (dRec.values[dRec.indices[i]] || 'ATOM') : (cRec ? (cRec.str(i) || 'ATOM') : 'ATOM');
+            const an = dAtom ? dAtom.values[dAtom.indices[i]] : (cAtom ? cAtom.str(i) : '');
+            const ch = dCh ? dCh.values[dCh.indices[i]] : (cCh ? cCh.str(i) : '');
+            const el = dEl ? dEl.values[dEl.indices[i]] : (cEl ? cEl.str(i) : '');
+            const bv = bArr ? ((!bMask || bMask[i] === 0) ? (bArr[i] || 0) : 0) : 0;
+            curArr.push({
+                record: rec, atomName: an, resName: rn, chain: ch, resSeq: rs,
+                x: xArr ? (xArr[i] || 0) : 0, y: yArr ? (yArr[i] || 0) : 0, z: zArr ? (zArr[i] || 0) : 0,
+                b: bv, element: el, res_name: rn, res_seq: rs,
+            });
+        }
+        const models = Array.from(modelMap.keys()).sort((a, b) => a - b).map((id) => modelMap.get(id));
+        return _convertWorkerModels(models, '', loops, structConn, chemCompBondMap, chemCompMap, opts);
+    }
+
+    function _convertWorkerModels(models, text, loops, structConn, chemCompBondMap, chemCompMap, opts) {
         if (!models.length) return { error: 'empty' };
         if (!opts || opts.biounit !== false) {
             const ops = extractBiounit(text, loops);
@@ -1278,13 +1472,22 @@ function _py2dmolWorkerMain() {
                 return;
             }
             if (msg.cmd === 'parseAndConvert') {
-                const text = msg.text || '';
-                const isCIF = /^\s*(#.*\n)*\s*data_/i.test(text.slice(0, 4096));
-                if (!isCIF) {
-                    self.postMessage({ id, ok: true, needMainThread: true, reason: 'pdb' });
+                let out;
+                if (msg.bcifBytes) {
+                    out = parseAndConvertBCIF(msg.bcifBytes, msg.opts);
+                } else {
+                    const text = msg.text || '';
+                    const isCIF = /^\s*(#.*\n)*\s*data_/i.test(text.slice(0, 4096));
+                    if (!isCIF) {
+                        self.postMessage({ id, ok: true, needMainThread: true, reason: 'pdb' });
+                        return;
+                    }
+                    out = parseAndConvertCIF(text, msg.opts);
+                }
+                if (out.needMainThread) {
+                    self.postMessage({ id, ok: true, needMainThread: true, reason: out.reason || 'main-thread' });
                     return;
                 }
-                const out = parseAndConvertCIF(text, msg.opts);
                 if (out.error) {
                     self.postMessage({ id, ok: false, error: out.error });
                     return;
@@ -1349,7 +1552,10 @@ function _createPy2dmolWorkerPool() {
 
     function ensureBlobUrl() {
         if (blobUrl) return blobUrl;
-        const src = '(' + _py2dmolWorkerMain.toString() + ')();';
+        const bcifInit = (typeof _py2dmolInitBcifLite === 'function')
+            ? 'var bcifLite = (' + _py2dmolInitBcifLite.toString() + ')();\n'
+            : '';
+        const src = bcifInit + '(' + _py2dmolWorkerMain.toString() + ')();';
         const blob = new Blob([src], { type: 'application/javascript' });
         blobUrl = URL.createObjectURL(blob);
         return blobUrl;
@@ -1538,14 +1744,27 @@ function _createPy2dmolWorkerPool() {
     }
 
     async function parseTextAsync(text, opts, mainFallbackFn) {
+        const isBin = typeof isBinaryCifInput === 'function' && isBinaryCifInput(text);
         const useWorker = !(opts && opts.noWorker) && updateSupported();
         if (useWorker) {
             try {
-                const res = await runTask('parseAndConvert', {
-                    text,
-                    opts: opts ? { biounit: opts.biounit !== false } : {},
-                    verifyTransfer: !!(opts && opts.verifyTransfer),
-                });
+                let res;
+                if (isBin) {
+                    const srcView = _toBcifUint8(text);
+                    const copy = new Uint8Array(srcView.byteLength);
+                    copy.set(srcView);
+                    res = await runTask('parseAndConvert', {
+                        bcifBytes: copy,
+                        opts: opts ? { biounit: opts.biounit !== false } : {},
+                        verifyTransfer: !!(opts && opts.verifyTransfer),
+                    }, [copy.buffer]);
+                } else {
+                    res = await runTask('parseAndConvert', {
+                        text,
+                        opts: opts ? { biounit: opts.biounit !== false } : {},
+                        verifyTransfer: !!(opts && opts.verifyTransfer),
+                    });
+                }
                 if (!res.needMainThread && res.frames && res.frames.length) {
                     return res.frames.map(unpackWorkerFrame);
                 }
