@@ -589,4 +589,9 @@ Control output cell behavior with the `persistence` parameter:
 **Styles**: `tube` (default), `richardson`, `ribbon`, `3d`  
 **SSE palettes**: `pymol` (default), `jmol`  
 **Outline modes**: `none`, `partial`, `full` (default)  
-**Formats**: PDB (.pdb), mmCIF (.cif); multi-model files load as frames.
+**Formats**: PDB (.pdb), mmCIF (.cif), BinaryCIF (.bcif); multi-model files load as frames.
+
+### Browser Examples & Interactive Showcase
+- [examples/surface-pointcloud-camera.html](examples/surface-pointcloud-camera.html) - standalone embed showcase covering Gaussian molecular surfaces (`molart` inspired), Beer-Lambert / Fresnel two-pass translucency, P2Rank-style SAS point clouds & IDW surface projection, portable v1 Camera JSON + synchronized viewports, and `superposeFrame`.
+- [dev_layers_p2rank.html](dev_layers_p2rank.html) - Mode A vs Mode B (`keepHeavyAtoms`) surface/point-cloud verification harness.
+- [examples/plugins.html](examples/plugins.html) & [examples/two-heatmaps.html](examples/two-heatmaps.html) - custom geometry plugin and dual-heatmap examples.

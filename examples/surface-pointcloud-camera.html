@@ -1,0 +1,1130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>py2Dmol Showcase - Gaussian Surface, Depth-Peel Translucency, P2Rank Point Clouds &amp; Camera JSON</title>
+<style>
+  :root {
+    --bg: #0c1118;
+    --panel: #131a24;
+    --panel-2: #192230;
+    --ink: #ecf2f8;
+    --muted: #93a1b5;
+    --border: #263345;
+    --accent: #4dd4b0;
+    --accent-bg: rgba(77, 212, 176, 0.14);
+    --warn: #fbbf24;
+    --danger: #f87171;
+    --code-bg: #0a0e14;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  body.light {
+    --bg: #f4f6f9;
+    --panel: #ffffff;
+    --panel-2: #eef2f6;
+    --ink: #16202d;
+    --muted: #526174;
+    --border: #d4dce6;
+    --accent: #0c8a6c;
+    --accent-bg: rgba(12, 138, 108, 0.11);
+    --warn: #b45309;
+    --danger: #b91c1c;
+    --code-bg: #f0f3f7;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 14px/1.55 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+  }
+  header.top {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 24px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  header.top h1 {
+    font-size: 17px;
+    margin: 0;
+    letter-spacing: -0.01em;
+  }
+  header.top .sub {
+    margin: 2px 0 0;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .top-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  main {
+    max-width: 1260px;
+    margin: 0 auto;
+    padding: 18px 20px 56px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+  section.card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px;
+  }
+  section.card h2 {
+    font-size: 16px;
+    margin: 0 0 4px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--accent-bg);
+    color: var(--accent);
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+  .lead {
+    margin: 0 0 14px;
+    font-size: 13px;
+    color: var(--muted);
+    max-width: 78ch;
+  }
+  .lead a { color: var(--accent); text-decoration: none; font-weight: 600; }
+  .lead a:hover { text-decoration: underline; }
+  .split {
+    display: grid;
+    grid-template-columns: minmax(340px, 500px) minmax(280px, 1fr);
+    gap: 18px;
+    align-items: start;
+  }
+  .dual-viewers {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(260px, 1fr));
+    gap: 14px;
+  }
+  @media (max-width: 900px) {
+    .split, .dual-viewers { grid-template-columns: 1fr; }
+  }
+  .viewer-box {
+    width: 100%;
+    height: 410px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    background: #000;
+    position: relative;
+  }
+  body.light .viewer-box { background: #fff; }
+  .viewer-box.tall { height: 430px; }
+  .viewer-cap {
+    font-size: 11.5px;
+    color: var(--muted);
+    margin: 5px 0 0;
+  }
+  .controls {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .ctrl-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+  }
+  .ctrl-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    min-width: 118px;
+  }
+  .seg {
+    display: inline-flex;
+    flex-wrap: wrap;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    overflow: hidden;
+    background: var(--panel);
+  }
+  .seg button, .btn {
+    font: inherit;
+    font-size: 12px;
+    font-weight: 550;
+    border: 0;
+    background: var(--panel);
+    color: var(--ink);
+    padding: 5px 10px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    transition: background 110ms ease, color 110ms ease;
+  }
+  .seg button + button { border-left: 1px solid var(--border); }
+  .seg button:hover, .btn:hover { background: var(--accent-bg); }
+  .seg button.active {
+    background: var(--accent);
+    color: #06211a;
+    font-weight: 700;
+  }
+  body.light .seg button.active { color: #ffffff; }
+  .btn {
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    text-decoration: none;
+  }
+  .btn.primary {
+    border-color: var(--accent);
+    background: var(--accent-bg);
+    color: var(--accent);
+    font-weight: 650;
+  }
+  select, input[type="range"] {
+    font: inherit;
+    font-size: 12px;
+  }
+  select {
+    background: var(--panel);
+    color: var(--ink);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 8px;
+  }
+  label.chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .swatch {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+  }
+  pre.status {
+    margin: 0;
+    padding: 9px 11px;
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--ink);
+    white-space: pre-wrap;
+    overflow-x: auto;
+  }
+  textarea.json-box {
+    width: 100%;
+    min-height: 112px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--code-bg);
+    color: var(--ink);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.4;
+    resize: vertical;
+  }
+  code {
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--code-bg);
+  }
+</style>
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>py2Dmol Layer Showcase: Gaussian Surface, Translucency, Point Clouds &amp; Camera JSON</h1>
+    <p class="sub">All examples run directly inside <code>py2Dmol.embed.min.js</code> with zero external dependencies and instant offline structures.</p>
+  </div>
+  <div class="top-actions">
+    <button type="button" class="btn primary" id="btnThemeToggle">Switch to Light Theme</button>
+    <a class="btn" href="../embed.html" style="text-decoration:none;">Core Embed API</a>
+    <a class="btn" href="plugins.html" style="text-decoration:none;">Plugins Showcase</a>
+  </div>
+</header>
+
+<main>
+  <!-- ====================================================================== -->
+  <!-- 1. GAUSSIAN SURFACE & TWO-PASS TRANSLUCENCY                             -->
+  <!-- ====================================================================== -->
+  <section class="card" id="sec-surf">
+    <h2>1. Gaussian Molecular Surface &amp; Depth-Peel Translucency <span class="badge">molart inspired</span></h2>
+    <p class="lead">
+      3D Gaussian density Surface Nets iso-meshing with 3-scale volumetric enclosure AO adapted from
+      <a href="https://github.com/martin-steinegger/molart" target="_blank" rel="noopener noreferrer">molart</a>
+      (Martin Steinegger, MIT License), paired with two-pass Beer-Lambert depth-peel Fresnel translucency and
+      dual Mode A (zero-burden analytical reconstruction) / Mode B (opt-in <code>keepHeavyAtoms</code>) atom sources.
+    </p>
+    <div class="split">
+      <div>
+        <div class="viewer-box tall" id="v-surf"></div>
+        <p class="viewer-cap">Drag to rotate, scroll to zoom, Shift+drag to pan. Surface draws into the shared WebGL2 depth/AO pipeline.</p>
+      </div>
+      <div class="controls">
+        <div class="ctrl-row">
+          <span class="ctrl-label">Surface Style</span>
+          <div class="seg" id="surfStyleSeg">
+            <button type="button" data-val="fresnel" class="active">Fresnel Glass</button>
+            <button type="button" data-val="shaded">Shaded AO</button>
+            <button type="button" data-val="flat">Flat Matte</button>
+            <button type="button" data-val="silhouette">Silhouette</button>
+          </div>
+        </div>
+        <div class="ctrl-row">
+          <span class="ctrl-label">Opacity</span>
+          <input type="range" id="surfOpacity" min="0.15" max="1.0" step="0.02" value="0.64" style="flex:1 1 160px;">
+          <code id="surfOpacityVal">0.64</code>
+        </div>
+        <div class="ctrl-row">
+          <span class="ctrl-label">Grid Preset</span>
+          <select id="surfPreset">
+            <option value="coarse">Coarse (1.45 A, fast)</option>
+            <option value="standard" selected>Standard (1.10 A)</option>
+            <option value="detailed">Detailed (0.85 A)</option>
+            <option value="sas">SAS Probe (softProbe)</option>
+          </select>
+          <span class="ctrl-label" style="min-width:auto;">Surface Color</span>
+          <select id="surfColorMode">
+            <option value="residue" selected>Residue / Chain</option>
+            <option value="solid">Solid Neutral</option>
+          </select>
+        </div>
+        <div class="ctrl-row">
+          <span class="ctrl-label">Cartoon Color</span>
+          <select id="surfCartoonColor">
+            <option value="chain" selected>Chain</option>
+            <option value="rainbow">Rainbow</option>
+            <option value="ss">Secondary Structure</option>
+            <option value="plddt">pLDDT / B-factor</option>
+          </select>
+          <label class="chk"><input type="checkbox" id="surfHideCartoon"> hideCartoon</label>
+          <label class="chk"><input type="checkbox" id="surfSoftProbe"> softProbe</label>
+        </div>
+        <div class="ctrl-row">
+          <span class="ctrl-label">Atom Source</span>
+          <label class="chk"><input type="checkbox" id="surfModeB"> Mode B: <code>keepHeavyAtoms</code> exact heavy atoms</label>
+        </div>
+        <div class="ctrl-row">
+          <span class="ctrl-label">Structure</span>
+          <button type="button" class="btn active" id="btnLoadDemo">Demo Pocket (Instant)</button>
+          <button type="button" class="btn" id="btnFetch1UBQ">Fetch 1UBQ (PDB)</button>
+          <button type="button" class="btn" id="btnFetch3PTB">Fetch 3PTB (PDB)</button>
+        </div>
+        <pre class="status" id="s-surf">Initializing surface viewer...</pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- 2. P2RANK-STYLE SAS POINT CLOUD, SURFACE PROJECTION & 3D-DDA PICKING    -->
+  <!-- ====================================================================== -->
+  <section class="card" id="sec-cloud">
+    <h2>2. P2Rank SAS Point Cloud, IDW Surface Projection &amp; 3D-DDA Picking <span class="badge">Instanced WebGL2</span></h2>
+    <p class="lead">
+      Renders labeled Solvent-Accessible Surface (SAS) point clouds with continuous channels (<code>prob</code>,
+      <code>hydrophobicity</code>, <code>protrusion</code>) and categorical <code>pocket</code> labels in one
+      instanced draw call, supports cached softened-IDW projection onto the surface mesh, pocket PCA orientation,
+      and 3D-DDA ray picking on pointer hover/click.
+    </p>
+    <div class="split">
+      <div>
+        <div class="viewer-box tall" id="v-cloud"></div>
+        <p class="viewer-cap">Hover or click any pocket glyph to inspect its channels via <code>pickPointCloud(x, y)</code>.</p>
+      </div>
+      <div class="controls">
+        <div class="ctrl-row">
+          <span class="ctrl-label">Glyph Shape</span>
+          <div class="seg" id="cloudShapeSeg">
+            <button type="button" data-val="sphere" class="active">Sphere</button>
+            <button type="button" data-val="disc">Disc</button>
+            <button type="button" data-val="surfel">Surfel</button>
+            <button type="button" data-val="glow">Glow</button>
+          </div>
+        </div>
+        <div class="ctrl-row">
+          <span class="ctrl-label">Color Mode</span>
+          <select id="cloudColorMode">
+            <option value="category" selected>Category (Pocket ID)</option>
+            <option value="scalar">Scalar Channel</option>
+            <option value="solid">Solid Accent</option>
+          </select>
+          <select id="cloudChannel">
+            <option value="prob" selected>prob (ligandability)</option>
+            <option value="hydrophobicity">hydrophobicity</option>
+            <option value="protrusion">protrusion</option>
+          </select>
+          <select id="cloudCmap">
+            <option value="viridis" selected>viridis</option>
+            <option value="coolwarm">coolwarm</option>
+            <option value="rwb">rwb</option>
+            <option value="turbo">turbo</option>
+            <option value="reds">reds</option>
+          </select>
+        </div>
+        <div class="ctrl-row">
+          <span class="ctrl-label">Filter min prob</span>
+          <input type="range" id="cloudProbMin" min="0" max="0.9" step="0.05" value="0.0" style="flex:1 1 160px;">
+          <code id="cloudProbMinVal">0.00</code>
+        </div>
+        <div class="ctrl-row">
+          <span class="ctrl-label">Pockets</span>
+          <label class="chk"><input type="checkbox" class="cat-chk" data-cat="1" checked><span class="swatch" style="background:#f97316;"></span> Pocket 1 (Catalytic)</label>
+          <label class="chk"><input type="checkbox" class="cat-chk" data-cat="2" checked><span class="swatch" style="background:#38bdf8;"></span> Pocket 2 (Allosteric)</label>
+          <label class="chk"><input type="checkbox" class="cat-chk" data-cat="-5" checked><span class="swatch" style="background:#94a3b8;"></span> Background SAS</label>
+        </div>
+        <div class="ctrl-row">
+          <span class="ctrl-label">Surface &amp; Focus</span>
+          <button type="button" class="btn primary" id="btnProjectChannel">Project Channel onto Surface</button>
+          <button type="button" class="btn" id="btnRestoreSurfRes">Surface Residue Color</button>
+          <button type="button" class="btn" id="btnOrientP1">Fly to Pocket 1</button>
+          <button type="button" class="btn" id="btnOrientP2">Fly to Pocket 2</button>
+        </div>
+        <pre class="status" id="s-cloud">Hover or click on a SAS sphere inside the viewer...</pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- 3. PORTABLE CAMERA JSON, SYNCED VIEWPORTS & ANIMATED BOOKMARKS          -->
+  <!-- ====================================================================== -->
+  <section class="card" id="sec-cam">
+    <h2>3. Portable Camera JSON (v1), Dual Viewport Sync &amp; Animated SLERP Bookmarks <span class="badge">Camera API</span></h2>
+    <p class="lead">
+      Two independent viewers linked via <code>onCameraChange</code> + silent <code>setCamera(..., { syncReason: 'camera-sync' })</code>,
+      with animated quaternion SLERP bookmark flights, orthogonal rotation validation (<code>validCamera</code>), and localStorage persistence.
+    </p>
+    <div class="dual-viewers">
+      <div>
+        <div class="viewer-box" id="v-cam-a"></div>
+        <p class="viewer-cap">Left: Cartoon + Fresnel Glass Surface (drag either viewport to sync)</p>
+      </div>
+      <div>
+        <div class="viewer-box" id="v-cam-b"></div>
+        <p class="viewer-cap">Right: Standalone Projected Surface (<code>hideCartoon: true</code>) + Pocket Cloud</p>
+      </div>
+    </div>
+    <div class="controls" style="margin-top:14px;">
+      <div class="ctrl-row">
+        <span class="ctrl-label">Bookmarks</span>
+        <button type="button" class="btn primary" id="btnCamPresetFront">Default Orient</button>
+        <button type="button" class="btn" id="btnCamPresetPocket1">Active Site Pocket 1</button>
+        <button type="button" class="btn" id="btnCamPresetOrtho">Orthographic Side</button>
+        <button type="button" class="btn" id="btnCamPresetTop">Top-Down Perspective</button>
+        <label class="chk" style="margin-left:auto;"><input type="checkbox" id="camSyncChk" checked> Sync both viewports</label>
+      </div>
+      <div class="ctrl-row">
+        <span class="ctrl-label">Camera JSON</span>
+        <button type="button" class="btn" id="btnCamCapture">Capture Current</button>
+        <button type="button" class="btn" id="btnCamApply">Apply JSON (Animated)</button>
+        <button type="button" class="btn" id="btnCamCopy">Copy JSON</button>
+        <button type="button" class="btn" id="btnCamSaveSlot">Save Bookmark Slot</button>
+        <button type="button" class="btn" id="btnCamRestoreSlot">Restore Bookmark Slot</button>
+      </div>
+      <textarea class="json-box" id="camJsonBox" spellcheck="false" aria-label="Camera JSON state"></textarea>
+      <pre class="status" id="s-cam">Ready</pre>
+    </div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- 4. RIGID SUPERPOSITION PRESERVING SIDECHAINS & HEAVY ATOMS              -->
+  <!-- ====================================================================== -->
+  <section class="card" id="sec-align">
+    <h2>4. Frame-Preserving Superposition (<code>superposeFrame</code>) &amp; Cartoon/Tube Interop <span class="badge">Zero Sidechain Loss</span></h2>
+    <p class="lead">
+      <code>py2Dmol.superposeFrame(mobileFrame, referenceFrame)</code> aligns a rigidly transformed conformer back onto
+      the reference while rotating loose sidechain coefficients and exact <code>heavyAtoms</code> coordinates in one pass.
+    </p>
+    <div class="split">
+      <div>
+        <div class="viewer-box" id="v-align"></div>
+        <p class="viewer-cap">Reference (teal) and superposed rotated conformer (amber) with sidechains and optional translucent surface.</p>
+      </div>
+      <div class="controls">
+        <div class="ctrl-row">
+          <span class="ctrl-label">Representation</span>
+          <div class="seg" id="alignStyleSeg">
+            <button type="button" data-val="richardson" class="active">Cartoon</button>
+            <button type="button" data-val="tube">Tube</button>
+          </div>
+          <label class="chk"><input type="checkbox" id="alignSidechains" checked> Show Sidechains</label>
+          <label class="chk"><input type="checkbox" id="alignSurface"> Surface Overlay</label>
+        </div>
+        <div class="ctrl-row">
+          <span class="ctrl-label">Actions</span>
+          <button type="button" class="btn primary" id="btnAlignRecompute">Rotate Conformer + Re-Superpose</button>
+        </div>
+        <pre class="status" id="s-align">Computing superposeFrame alignment...</pre>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script src="../py2Dmol/resources/bundles/py2Dmol.embed.min.js"></script>
+<script>
+(function () {
+  'use strict';
+  if (window.py2Dmol && typeof window.py2Dmol.configure === 'function') {
+    window.py2Dmol.configure({ gpuDirect: false });
+  }
+
+  let isDarkTheme = true;
+
+  // Build a deterministic 2-chain helical-hairpin + cleft + ligand all-atom CIF (~54 residues)
+  // so Mode A, Mode B keepHeavyAtoms, sidechains, and binding pocket clouds work offline instantly.
+  function makeShowcaseCIF() {
+    const lines = [
+      'data_showcase_complex',
+      '_cell.length_a 60',
+      'loop_',
+      '_atom_site.group_PDB',
+      '_atom_site.id',
+      '_atom_site.type_symbol',
+      '_atom_site.label_atom_id',
+      '_atom_site.label_comp_id',
+      '_atom_site.label_asym_id',
+      '_atom_site.label_seq_id',
+      '_atom_site.Cartn_x',
+      '_atom_site.Cartn_y',
+      '_atom_site.Cartn_z',
+      '_atom_site.B_iso_or_equiv',
+    ];
+    let id = 1;
+    const resNames = ['ALA', 'ARG', 'PHE', 'GLU', 'TRP', 'PRO', 'LEU', 'ASP', 'LYS', 'TYR', 'ILE', 'HIS'];
+    function pushRes(chain, seq, x, y, z, rn, b, flipSide) {
+      const dx = x * flipSide, dy = y * flipSide;
+      lines.push(`ATOM ${id++} N N ${rn} ${chain} ${seq} ${(x - 0.92).toFixed(3)} ${(y - 0.55).toFixed(3)} ${(z - 0.52).toFixed(3)} ${b.toFixed(1)}`);
+      lines.push(`ATOM ${id++} C CA ${rn} ${chain} ${seq} ${x.toFixed(3)} ${y.toFixed(3)} ${z.toFixed(3)} ${b.toFixed(1)}`);
+      lines.push(`ATOM ${id++} C C ${rn} ${chain} ${seq} ${(x + 0.84).toFixed(3)} ${(y + 0.62).toFixed(3)} ${(z + 0.56).toFixed(3)} ${b.toFixed(1)}`);
+      lines.push(`ATOM ${id++} O O ${rn} ${chain} ${seq} ${(x + 1.38).toFixed(3)} ${(y + 1.18).toFixed(3)} ${(z + 1.15).toFixed(3)} ${b.toFixed(1)}`);
+      if (rn !== 'GLY') {
+        const bx = x + (dx * 0.28 || 0.8), by = y + (dy * 0.28 || 0.6);
+        lines.push(`ATOM ${id++} C CB ${rn} ${chain} ${seq} ${bx.toFixed(3)} ${by.toFixed(3)} ${(z + 0.15).toFixed(3)} ${b.toFixed(1)}`);
+        if (rn === 'PHE' || rn === 'TRP' || rn === 'TYR' || rn === 'ARG' || rn === 'LYS' || rn === 'HIS') {
+          lines.push(`ATOM ${id++} C CG ${rn} ${chain} ${seq} ${(bx + dx * 0.22).toFixed(3)} ${(by + dy * 0.22).toFixed(3)} ${(z + 0.35).toFixed(3)} ${b.toFixed(1)}`);
+          if (rn === 'ARG' || rn === 'LYS') {
+            lines.push(`ATOM ${id++} N NZ ${rn} ${chain} ${seq} ${(bx + dx * 0.38).toFixed(3)} ${(by + dy * 0.38).toFixed(3)} ${(z + 0.55).toFixed(3)} ${b.toFixed(1)}`);
+          } else {
+            lines.push(`ATOM ${id++} C CE1 ${rn} ${chain} ${seq} ${(bx + dx * 0.35).toFixed(3)} ${(by + dy * 0.35).toFixed(3)} ${(z - 0.15).toFixed(3)} ${b.toFixed(1)}`);
+          }
+        }
+      }
+    }
+    // Chain A: curved 3-helix pocket wall around x = -3..5, y = -4..6, z = -14..14
+    for (let i = 1; i <= 32; i++) {
+      const t = (i - 1) / 31;
+      const ang = i * 1.745;
+      const arch = Math.sin(t * Math.PI) * 5.2;
+      const x = -4.2 + Math.cos(ang) * 2.3 + arch * 0.35;
+      const y = -2.2 + Math.sin(ang) * 2.3 + (t > 0.45 ? 3.5 : -2.0);
+      const z = (i - 16.5) * 1.48;
+      const b = 94 - Math.abs(i - 16) * 1.4;
+      pushRes('A', i, x, y, z, resNames[i % resNames.length], b, 1);
+    }
+    // Chain B: second helix across cleft forming catalytic & allosteric pockets
+    for (let i = 1; i <= 22; i++) {
+      const ang = i * 1.72;
+      const x = 6.2 + Math.cos(ang) * 2.25;
+      const y = 1.6 + Math.sin(ang) * 2.25;
+      const z = (i - 11.5) * 1.5;
+      const b = 90 - Math.abs(i - 11) * 1.6;
+      pushRes('B', i, x, y, z, resNames[(i + 4) % resNames.length], b, 1);
+    }
+    // Ligand ring near Pocket 1 cleft center (1.8, 0.5, -2.5)
+    for (let k = 0; k < 6; k++) {
+      const a = (k / 6) * Math.PI * 2;
+      const lx = 1.8 + Math.cos(a) * 1.4;
+      const ly = 0.5 + Math.sin(a) * 1.4;
+      const lz = -2.5 + (k % 2 ? 0.25 : -0.25);
+      lines.push(`HETATM ${id++} ${k === 0 ? 'N' : 'C'} C${k + 1} BEN L 1 ${lx.toFixed(3)} ${ly.toFixed(3)} ${lz.toFixed(3)} 95.0`);
+    }
+    return lines.join('\n') + '\n';
+  }
+
+  // Generate a dense ~220-point SAS pocket cloud hugging the cleft & secondary groove of a frame
+  function buildP2RankPocketSpec(frame) {
+    const pos = [];
+    const norm = [];
+    const prob = [];
+    const hydro = [];
+    const prot = [];
+    const pocket = [];
+    const c = [0, 0, 0];
+    let nProt = 0;
+    for (let i = 0; i < frame.coords.length; i++) {
+      if (frame.position_types && frame.position_types[i] === 'L') continue;
+      c[0] += frame.coords[i][0]; c[1] += frame.coords[i][1]; c[2] += frame.coords[i][2];
+      nProt++;
+    }
+    if (nProt > 0) { c[0] /= nProt; c[1] /= nProt; c[2] /= nProt; }
+
+    // 3 clusters on spherical shells around Pocket 1, Pocket 2, and Background SAS
+    const clusters = [
+      { id: 1, n: 88, cx: c[0] + 0.5, cy: c[1] + 0.2, cz: c[2] - 2.5, r: 4.1, pBase: 0.86, hBase: 0.72, qBase: 0.22 },
+      { id: 2, n: 68, cx: c[0] - 1.2, cy: c[1] - 0.8, cz: c[2] + 9.5, r: 3.6, pBase: 0.58, hBase: 0.15, qBase: 0.54 },
+      { id: -5, n: 64, cx: c[0] + 2.8, cy: c[1] + 3.2, cz: c[2] - 12.0, r: 5.5, pBase: 0.14, hBase: -0.65, qBase: 0.86 },
+    ];
+    for (const cl of clusters) {
+      for (let i = 0; i < cl.n; i++) {
+        // Fibonacci lattice point on sphere + gentle pocket modulation
+        const u = (i + 0.5) / cl.n;
+        const zDir = 1 - 2 * u;
+        const rXY = Math.sqrt(Math.max(0, 1 - zDir * zDir));
+        const phi = i * 2.39996323;
+        const nx = rXY * Math.cos(phi);
+        const ny = rXY * Math.sin(phi);
+        const nz = zDir;
+        const jit = 0.82 + 0.24 * Math.sin(i * 1.7);
+        pos.push(cl.cx + nx * cl.r * jit, cl.cy + ny * cl.r * jit, cl.cz + nz * cl.r * jit);
+        norm.push(nx, ny, nz);
+        const w = 0.08 * Math.cos(i * 0.9);
+        prob.push(Math.max(0.02, Math.min(0.99, cl.pBase + w)));
+        hydro.push(Math.max(-1, Math.min(1, cl.hBase + w * 2.2)));
+        prot.push(Math.max(0.05, Math.min(0.98, cl.qBase + w)));
+        pocket.push(cl.id);
+      }
+    }
+    return {
+      positions: pos,
+      normals: norm,
+      channels: { prob, hydrophobicity: hydro, protrusion: prot },
+      categories: {
+        pocket: {
+          ids: pocket,
+          colors: { 1: '#f97316', 2: '#38bdf8', '-5': '#94a3b8' },
+          labels: { 1: 'Pocket 1 (Catalytic)', 2: 'Pocket 2 (Allosteric)', '-5': 'Background SAS' },
+        },
+      },
+      activeChannel: 'prob',
+      activeCategory: 'pocket',
+      radius: 0.72,
+      sizeScale: 1.0,
+      shape: 'sphere',
+      colorMode: 'category',
+      colormap: 'viridis',
+      opacity: 0.95,
+    };
+  }
+
+  function showOpts(wrap, extra) {
+    const bg = isDarkTheme ? 'black' : 'white';
+    return Object.assign({
+      width: wrap.clientWidth || 460,
+      height: wrap.clientHeight || 410,
+      background: bg,
+      display: { background: bg },
+    }, extra || {});
+  }
+
+  function applyViewerTheme(v, dark) {
+    if (!v) return;
+    v.backgroundColor = dark ? '#000000' : '#ffffff';
+    v.colorsNeedUpdate = true;
+    v.plddtColorsNeedUpdate = true;
+    v.render('theme');
+  }
+
+  const DEMO_CIF = makeShowcaseCIF();
+  const allViewers = [];
+
+  // ========================================================================
+  // Example 1: Gaussian Surface & Depth-Peel Translucency
+  // ========================================================================
+  let currentSurfText = DEMO_CIF;
+  let currentSurfLabel = 'Demo Pocket Complex';
+  let vSurf = null;
+  const surfCfg = {
+    style: 'fresnel',
+    opacity: 0.64,
+    preset: 'standard',
+    colorMode: 'residue',
+    cartoonColor: 'chain',
+    hideCartoon: false,
+    softProbe: false,
+    keepHeavyAtoms: false,
+  };
+
+  function updateSurfStatus() {
+    const el = document.getElementById('s-surf');
+    if (!vSurf) return;
+    const s = vSurf.getSurface ? vSurf.getSurface() : null;
+    const fr = vSurf.objectsData[vSurf.currentObjectName]?.frames?.[0];
+    const heavyCount = fr && fr.heavyAtoms ? fr.heavyAtoms.owners.length : 0;
+    const occ = window.py2dmolCartoonGPU && window.py2dmolCartoonGPU.occStats
+      ? window.py2dmolCartoonGPU.occStats() : {};
+    const lStats = window.py2dmolLayers && window.py2dmolLayers.stats
+      ? window.py2dmolLayers.stats() : {};
+    el.textContent = [
+      `Structure: ${currentSurfLabel} (${fr ? fr.coords.length : 0} CA/lig residues, Mode B heavyAtoms=${heavyCount})`,
+      `Surface: ${s && s.enabled ? `${s.style} | preset=${s.preset} | opacity=${s.opacity.toFixed(2)} | color=${s.colorMode}` : 'off'}`,
+      `Mesh: ${s ? `${s.vertexCount} vertices, ${s.triCount} triangles (caOnly=${!!s.caOnly}, softProbe=${!!s.softProbe})` : 'pending'}`,
+      `GPU stats: occAllocs=${occ.occAllocs ?? 0}, hasLayerFbo=${!!lStats.hasFbo}, meshCache=${lStats.meshLruCount ?? 0}`,
+    ].join('\n');
+  }
+
+  async function mountSurfViewer(text, label) {
+    currentSurfText = text;
+    currentSurfLabel = label;
+    const wrap = document.getElementById('v-surf');
+    if (vSurf && vSurf.dispose) {
+      const idx = allViewers.indexOf(vSurf);
+      if (idx >= 0) allViewers.splice(idx, 1);
+      vSurf.dispose();
+    }
+    wrap.innerHTML = '';
+    vSurf = py2Dmol.show(wrap, text, showOpts(wrap, {
+      height: wrap.clientHeight || 430,
+      keepHeavyAtoms: surfCfg.keepHeavyAtoms,
+    }));
+    allViewers.push(vSurf);
+    vSurf.setColor(surfCfg.cartoonColor);
+    await vSurf.setSurface({
+      style: surfCfg.style,
+      opacity: surfCfg.opacity,
+      preset: surfCfg.preset,
+      colorMode: surfCfg.colorMode,
+      hideCartoon: surfCfg.hideCartoon,
+      softProbe: surfCfg.softProbe,
+    });
+    updateSurfStatus();
+  }
+
+  document.getElementById('surfStyleSeg').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-val]');
+    if (!btn) return;
+    surfCfg.style = btn.dataset.val;
+    document.querySelectorAll('#surfStyleSeg button').forEach((b) => b.classList.toggle('active', b === btn));
+    if (vSurf) { vSurf.updateSurfaceStyle({ style: surfCfg.style }); updateSurfStatus(); }
+  });
+  document.getElementById('surfOpacity').addEventListener('input', (e) => {
+    surfCfg.opacity = parseFloat(e.target.value);
+    document.getElementById('surfOpacityVal').textContent = surfCfg.opacity.toFixed(2);
+    if (vSurf) { vSurf.updateSurfaceStyle({ opacity: surfCfg.opacity }); updateSurfStatus(); }
+  });
+  document.getElementById('surfPreset').addEventListener('change', async (e) => {
+    surfCfg.preset = e.target.value;
+    surfCfg.softProbe = surfCfg.preset === 'sas';
+    document.getElementById('surfSoftProbe').checked = surfCfg.softProbe;
+    if (vSurf) {
+      await vSurf.setSurface({ preset: surfCfg.preset, softProbe: surfCfg.softProbe });
+      updateSurfStatus();
+    }
+  });
+  document.getElementById('surfColorMode').addEventListener('change', (e) => {
+    surfCfg.colorMode = e.target.value;
+    if (vSurf) { vSurf.updateSurfaceStyle({ colorMode: surfCfg.colorMode }); updateSurfStatus(); }
+  });
+  document.getElementById('surfCartoonColor').addEventListener('change', (e) => {
+    surfCfg.cartoonColor = e.target.value;
+    if (vSurf) { vSurf.setColor(surfCfg.cartoonColor); updateSurfStatus(); }
+  });
+  document.getElementById('surfHideCartoon').addEventListener('change', (e) => {
+    surfCfg.hideCartoon = e.target.checked;
+    if (vSurf) { vSurf.updateSurfaceStyle({ hideCartoon: surfCfg.hideCartoon }); updateSurfStatus(); }
+  });
+  document.getElementById('surfSoftProbe').addEventListener('change', async (e) => {
+    surfCfg.softProbe = e.target.checked;
+    if (vSurf) {
+      await vSurf.setSurface({ softProbe: surfCfg.softProbe });
+      updateSurfStatus();
+    }
+  });
+  document.getElementById('surfModeB').addEventListener('change', (e) => {
+    surfCfg.keepHeavyAtoms = e.target.checked;
+    void mountSurfViewer(currentSurfText, currentSurfLabel);
+  });
+  document.getElementById('btnLoadDemo').addEventListener('click', () => {
+    void mountSurfViewer(DEMO_CIF, 'Demo Pocket Complex');
+  });
+  async function loadPdbIntoSurf(pdbId) {
+    document.getElementById('s-surf').textContent = `Fetching ${pdbId} from RCSB PDB...`;
+    try {
+      const txt = await py2Dmol.fetch(pdbId);
+      await mountSurfViewer(txt, `RCSB PDB ${pdbId}`);
+    } catch (err) {
+      document.getElementById('s-surf').textContent = `Could not fetch ${pdbId} (${err && err.message ? err.message : err}); keeping current structure.`;
+    }
+  }
+  document.getElementById('btnFetch1UBQ').addEventListener('click', () => void loadPdbIntoSurf('1UBQ'));
+  document.getElementById('btnFetch3PTB').addEventListener('click', () => void loadPdbIntoSurf('3PTB'));
+
+  // ========================================================================
+  // Example 2: P2Rank Point Cloud, IDW Surface Projection & 3D-DDA Picking
+  // ========================================================================
+  let vCloud = null;
+  let cloudSpec = null;
+
+  async function mountCloudViewer() {
+    const wrap = document.getElementById('v-cloud');
+    vCloud = py2Dmol.show(wrap, DEMO_CIF, showOpts(wrap, {
+      height: wrap.clientHeight || 430,
+    }));
+    allViewers.push(vCloud);
+    vCloud.setColor('chain');
+    await vCloud.setSurface({ style: 'fresnel', opacity: 0.45, preset: 'standard', colorMode: 'residue' });
+    const fr = vCloud.objectsData[vCloud.currentObjectName].frames[0];
+    cloudSpec = buildP2RankPocketSpec(fr);
+    const sum = vCloud.setPointCloud('p2rank', cloudSpec);
+    document.getElementById('s-cloud').textContent =
+      `Mounted P2Rank cloud: ${sum.count} SAS points across 3 categories.\nHover or click a point inside the canvas to test 3D-DDA picking.`;
+
+    const handlePick = (ev) => {
+      if (!vCloud || !vCloud.pickPointCloud) return;
+      const rect = wrap.getBoundingClientRect();
+      const hit = vCloud.pickPointCloud(ev.clientX - rect.left, ev.clientY - rect.top, {
+        cloudId: 'p2rank',
+        minPickPx: 14,
+      });
+      if (!hit) return;
+      const pCat = hit.categories && hit.categories.pocket ? hit.categories.pocket : null;
+      document.getElementById('s-cloud').textContent = [
+        `Picked SAS point #${hit.index} (${pCat ? `${pCat.label} [id=${pCat.id}]` : 'pocket'})`,
+        `coord: [${hit.point.map((n) => n.toFixed(2)).join(', ')}] | rayDist=${hit.distance.toFixed(2)}`,
+        `prob=${hit.values.prob.toFixed(3)} | hydrophobicity=${hit.values.hydrophobicity.toFixed(3)} | protrusion=${hit.values.protrusion.toFixed(3)}`,
+      ].join('\n');
+    };
+    wrap.addEventListener('mousemove', handlePick);
+    wrap.addEventListener('click', handlePick);
+  }
+
+  document.getElementById('cloudShapeSeg').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-val]');
+    if (!btn || !vCloud) return;
+    document.querySelectorAll('#cloudShapeSeg button').forEach((b) => b.classList.toggle('active', b === btn));
+    vCloud.updatePointCloudStyle('p2rank', { shape: btn.dataset.val });
+  });
+  document.getElementById('cloudColorMode').addEventListener('change', (e) => {
+    if (vCloud) vCloud.updatePointCloudStyle('p2rank', { colorMode: e.target.value });
+  });
+  document.getElementById('cloudChannel').addEventListener('change', (e) => {
+    if (vCloud) vCloud.updatePointCloudStyle('p2rank', { activeChannel: e.target.value });
+  });
+  document.getElementById('cloudCmap').addEventListener('change', (e) => {
+    if (vCloud) vCloud.updatePointCloudStyle('p2rank', { colormap: e.target.value });
+  });
+  document.getElementById('cloudProbMin').addEventListener('input', (e) => {
+    const minP = parseFloat(e.target.value);
+    document.getElementById('cloudProbMinVal').textContent = minP.toFixed(2);
+    if (vCloud) {
+      vCloud.updatePointCloudStyle('p2rank', {
+        filterChannel: minP > 0 ? 'prob' : null,
+        filterRange: minP > 0 ? [minP, 1.0] : null,
+      });
+    }
+  });
+  document.querySelectorAll('.cat-chk').forEach((chk) => {
+    chk.addEventListener('change', () => {
+      if (!vCloud) return;
+      const vis = {};
+      document.querySelectorAll('.cat-chk').forEach((box) => {
+        vis[box.dataset.cat] = box.checked;
+      });
+      vCloud.setPointCloudCategoryState('p2rank', { visible: vis });
+    });
+  });
+  document.getElementById('btnProjectChannel').addEventListener('click', async () => {
+    if (!vCloud) return;
+    const ch = document.getElementById('cloudChannel').value;
+    const cmap = document.getElementById('cloudCmap').value;
+    const res = await vCloud.projectPointCloudToSurface('p2rank', ch, { colormap: cmap });
+    document.getElementById('s-cloud').textContent =
+      res ? `Projected '${ch}' (${res.values.length} surface vertices, cmap=${cmap}, range=${res.vmin.toFixed(2)}..${res.vmax.toFixed(2)}).` : 'Projection unavailable.';
+  });
+  document.getElementById('btnRestoreSurfRes').addEventListener('click', () => {
+    if (vCloud) vCloud.updateSurfaceStyle({ colorMode: 'residue' });
+  });
+  document.getElementById('btnOrientP1').addEventListener('click', () => {
+    if (vCloud) vCloud.orientToPocket('p2rank', 1, { animate: true, padding: 1.25 });
+  });
+  document.getElementById('btnOrientP2').addEventListener('click', () => {
+    if (vCloud) vCloud.orientToPocket('p2rank', 2, { animate: true, padding: 1.25 });
+  });
+
+  // ========================================================================
+  // Example 3: Portable Camera JSON, Dual Sync & Bookmarks
+  // ========================================================================
+  let vCamA = null, vCamB = null;
+  let camInSync = false;
+  const CAM_SLOT_KEY = 'py2dmol.showcase.cameraSlot.v1';
+  const camJsonBox = document.getElementById('camJsonBox');
+  const sCam = document.getElementById('s-cam');
+
+  function refreshCamJsonBox() {
+    if (!vCamA) return;
+    camJsonBox.value = vCamA.exportCameraJSON(true);
+    const parsed = JSON.parse(camJsonBox.value);
+    sCam.textContent = `validCamera=${vCamA.validCamera(parsed)} | zoom=${parsed.zoom.toFixed(2)} | ortho=${(parsed.ortho ?? 0).toFixed(2)}`;
+  }
+
+  async function mountCameraDualViewers() {
+    const wA = document.getElementById('v-cam-a');
+    const wB = document.getElementById('v-cam-b');
+    vCamA = py2Dmol.show(wA, DEMO_CIF, showOpts(wA));
+    vCamB = py2Dmol.show(wB, DEMO_CIF, showOpts(wB));
+    allViewers.push(vCamA, vCamB);
+    vCamA.setColor('chain');
+    await vCamA.setSurface({ style: 'fresnel', opacity: 0.6, preset: 'standard', colorMode: 'residue' });
+
+    const frB = vCamB.objectsData[vCamB.currentObjectName].frames[0];
+    const specB = buildP2RankPocketSpec(frB);
+    specB.shape = 'glow';
+    specB.opacity = 0.7;
+    specB.sizeScale = 1.25;
+    await vCamB.setSurface({ style: 'shaded', opacity: 1.0, preset: 'standard', hideCartoon: true });
+    vCamB.setPointCloud('p2rank', specB);
+    await vCamB.projectPointCloudToSurface('p2rank', 'prob', { colormap: 'viridis' });
+
+    const initialCam = vCamA.getCamera();
+    if (initialCam) vCamB.setCamera(initialCam, { animate: false, silent: true, syncReason: 'camera-sync' });
+
+    const syncPair = (src, dst) => {
+      src.onCameraChange((cam, reason) => {
+        if (reason === 'camera-sync') return;
+        refreshCamJsonBox();
+        if (!document.getElementById('camSyncChk').checked || camInSync) return;
+        camInSync = true;
+        try {
+          dst.setCamera(cam, { animate: false, silent: true, syncReason: 'camera-sync' });
+        } finally {
+          camInSync = false;
+        }
+      }, { debounceMs: 16 });
+    };
+    syncPair(vCamA, vCamB);
+    syncPair(vCamB, vCamA);
+    refreshCamJsonBox();
+  }
+
+  function applyCamPreset(camSpec) {
+    if (!vCamA) return;
+    vCamA.setCamera(camSpec, { animate: true, durationMs: 400, keepSpin: false });
+    if (vCamB && document.getElementById('camSyncChk').checked) {
+      vCamB.setCamera(camSpec, { animate: true, durationMs: 400, silent: true, keepSpin: false });
+    }
+    setTimeout(refreshCamJsonBox, 430);
+  }
+
+  document.getElementById('btnCamPresetFront').addEventListener('click', () => {
+    if (!vCamA) return;
+    vCamA.orient({ animate: false });
+    const cam = vCamA.getCamera();
+    if (vCamB && document.getElementById('camSyncChk').checked && cam) {
+      vCamB.setCamera(cam, { animate: false, silent: true, syncReason: 'camera-sync' });
+    }
+    refreshCamJsonBox();
+  });
+  document.getElementById('btnCamPresetPocket1').addEventListener('click', () => {
+    if (!vCamB) return;
+    vCamB.orientToPocket('p2rank', 1, { animate: false, padding: 1.3 });
+    const target = vCamB.getCamera();
+    if (target) applyCamPreset(target);
+  });
+  document.getElementById('btnCamPresetOrtho').addEventListener('click', () => {
+    const base = vCamA && vCamA.getCamera();
+    if (!base) return;
+    applyCamPreset({
+      v: 1,
+      rotation: [[0, 0, 1], [0, 1, 0], [-1, 0, 0]],
+      zoom: 1.15,
+      ortho: 1.0,
+      center: base.center || null,
+      extent: base.extent || null,
+    });
+  });
+  document.getElementById('btnCamPresetTop').addEventListener('click', () => {
+    const base = vCamA && vCamA.getCamera();
+    if (!base) return;
+    applyCamPreset({
+      v: 1,
+      rotation: [[1, 0, 0], [0, 0, 1], [0, -1, 0]],
+      zoom: 1.25,
+      ortho: 0.25,
+      center: base.center || null,
+      extent: base.extent || null,
+    });
+  });
+  document.getElementById('btnCamCapture').addEventListener('click', refreshCamJsonBox);
+  document.getElementById('btnCamApply').addEventListener('click', () => {
+    if (!vCamA) return;
+    let parsed;
+    try { parsed = JSON.parse(camJsonBox.value); } catch (e) {
+      sCam.textContent = `Invalid JSON syntax: ${e.message}`;
+      return;
+    }
+    if (!vCamA.validCamera(parsed)) {
+      sCam.textContent = 'Invalid v1 camera schema or non-orthonormal rotation matrix.';
+      return;
+    }
+    const ok = vCamA.importCameraJSON(camJsonBox.value, { animate: true, durationMs: 360 });
+    if (vCamB && document.getElementById('camSyncChk').checked) {
+      vCamB.importCameraJSON(camJsonBox.value, { animate: true, durationMs: 360, silent: true });
+    }
+    sCam.textContent = ok ? 'Applied validated v1 Camera JSON (animated).' : 'Camera import rejected.';
+  });
+  document.getElementById('btnCamCopy').addEventListener('click', () => {
+    if (!camJsonBox.value.trim()) refreshCamJsonBox();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(camJsonBox.value).then(() => {
+        sCam.textContent = 'Copied Camera JSON to clipboard.';
+      }).catch(() => {
+        sCam.textContent = 'Clipboard write blocked; copy from the textarea.';
+      });
+    }
+  });
+  document.getElementById('btnCamSaveSlot').addEventListener('click', () => {
+    if (!vCamA) return;
+    localStorage.setItem(CAM_SLOT_KEY, vCamA.exportCameraJSON(false));
+    sCam.textContent = `Saved current view into localStorage["${CAM_SLOT_KEY}"].`;
+  });
+  document.getElementById('btnCamRestoreSlot').addEventListener('click', () => {
+    if (!vCamA) return;
+    const ok = vCamA.restoreStoredCamera(CAM_SLOT_KEY);
+    if (ok && vCamB && document.getElementById('camSyncChk').checked) {
+      vCamB.restoreStoredCamera(CAM_SLOT_KEY);
+    }
+    if (ok) refreshCamJsonBox();
+    else sCam.textContent = `No saved bookmark yet in "${CAM_SLOT_KEY}". Click Save Bookmark Slot first.`;
+  });
+
+  // ========================================================================
+  // Example 4: superposeFrame Preserving Sidechains & Heavy Atoms
+  // ========================================================================
+  let vAlign = null;
+  let alignSpinPhase = 0;
+
+  function runAlignDemo() {
+    const wrap = document.getElementById('v-align');
+    const style = document.querySelector('#alignStyleSeg button.active')?.dataset.val || 'richardson';
+    const wantSc = document.getElementById('alignSidechains').checked;
+    const wantSurf = document.getElementById('alignSurface').checked;
+
+    const frames = py2Dmol.framesFromText(DEMO_CIF, { keepHeavyAtoms: true });
+    const refFrame = frames[0];
+    alignSpinPhase += 0.7;
+    const a = alignSpinPhase;
+    const c = Math.cos(a), s = Math.sin(a);
+    // Rigid rotation + translation + mild conformational drift on chain B C-terminus
+    const mobInit = py2Dmol.transformFrame(refFrame, {
+      u: [c, -s, 0, s, c, 0, 0, 0, 1],
+      t: [18, -9, 12],
+    });
+    const protIdx = [];
+    for (let i = 0; i < refFrame.coords.length; i++) {
+      if (!refFrame.position_types || refFrame.position_types[i] === 'P') protIdx.push(i);
+    }
+    const coreIdx = protIdx.slice(0, Math.max(3, Math.floor(protIdx.length * 0.68)));
+    for (let k = Math.floor(protIdx.length * 0.68); k < protIdx.length; k++) {
+      const pi = protIdx[k];
+      mobInit.coords[pi] = [
+        mobInit.coords[pi][0] + 2.4 * Math.sin(k * 0.5),
+        mobInit.coords[pi][1] + 2.0 * Math.cos(k * 0.5),
+        mobInit.coords[pi][2] + 0.8,
+      ];
+    }
+
+    const alignedFrame = py2Dmol.superposeFrame(mobInit, refFrame, { from: coreIdx, to: coreIdx });
+    let sumSq = 0;
+    for (const i of protIdx) {
+      const dx = alignedFrame.coords[i][0] - refFrame.coords[i][0];
+      const dy = alignedFrame.coords[i][1] - refFrame.coords[i][1];
+      const dz = alignedFrame.coords[i][2] - refFrame.coords[i][2];
+      sumSq += dx * dx + dy * dy + dz * dz;
+    }
+    const rmsd = Math.sqrt(sumSq / Math.max(1, protIdx.length));
+
+    if (!vAlign) {
+      vAlign = py2Dmol.show(wrap, DEMO_CIF, showOpts(wrap, {
+        keepHeavyAtoms: true,
+      }));
+      allViewers.push(vAlign);
+    }
+    if (vAlign.objectsData.conformer) delete vAlign.objectsData.conformer;
+    vAlign.addObject('conformer');
+    vAlign.addFrame(alignedFrame, 'conformer');
+    const refName = Object.keys(vAlign.objectsData)[0];
+    vAlign.showObjects([refName, 'conformer']);
+    vAlign.setStyle(style);
+    applyViewerTheme(vAlign, isDarkTheme);
+    vAlign.setColor('#38bdf8', { object: refName, range: [0, refFrame.coords.length] });
+    vAlign.setColor('#f59e0b', { object: 'conformer', range: [0, alignedFrame.coords.length] });
+    if (wantSc) vAlign.showSidechains();
+    else vAlign.hideSidechains();
+    if (wantSurf) {
+      void vAlign.setSurface({ style: 'fresnel', opacity: 0.55, preset: 'standard', colorMode: 'residue' });
+    } else {
+      vAlign.clearSurface();
+    }
+    vAlign.orient({ animate: false });
+
+    const scKeys = alignedFrame.sidechains && alignedFrame.sidechains.coef ? alignedFrame.sidechains.coef.length : 0;
+    const haLen = alignedFrame.heavyAtoms && alignedFrame.heavyAtoms.owners ? alignedFrame.heavyAtoms.owners.length : 0;
+    document.getElementById('s-align').textContent = [
+      `superposeFrame aligned ${protIdx.length} protein residues (fit core=${coreIdx.length}) -> RMSD ${rmsd.toFixed(3)} A`,
+      `Preserved on aligned frame: sidechain entries=${scKeys}, heavyAtoms=${haLen}`,
+    ].join('\n');
+  }
+
+  document.getElementById('alignStyleSeg').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-val]');
+    if (!btn || !vAlign) return;
+    document.querySelectorAll('#alignStyleSeg button').forEach((b) => b.classList.toggle('active', b === btn));
+    vAlign.setStyle(btn.dataset.val);
+    applyViewerTheme(vAlign, isDarkTheme);
+  });
+  document.getElementById('alignSidechains').addEventListener('change', (e) => {
+    if (!vAlign) return;
+    if (e.target.checked) vAlign.showSidechains();
+    else vAlign.hideSidechains();
+  });
+  document.getElementById('alignSurface').addEventListener('change', (e) => {
+    if (!vAlign) return;
+    if (e.target.checked) void vAlign.setSurface({ style: 'fresnel', opacity: 0.55, preset: 'standard', colorMode: 'residue' });
+    else vAlign.clearSurface();
+  });
+  document.getElementById('btnAlignRecompute').addEventListener('click', runAlignDemo);
+
+  // Theme switch updates all 5 viewers cleanly
+  document.getElementById('btnThemeToggle').addEventListener('click', () => {
+    isDarkTheme = !isDarkTheme;
+    document.body.classList.toggle('light', !isDarkTheme);
+    document.getElementById('btnThemeToggle').textContent = isDarkTheme ? 'Switch to Light Theme' : 'Switch to Dark Theme';
+    for (const v of allViewers) applyViewerTheme(v, isDarkTheme);
+  });
+
+  window.addEventListener('load', async () => {
+    await mountSurfViewer(DEMO_CIF, 'Demo Pocket Complex');
+    await mountCloudViewer();
+    await mountCameraDualViewers();
+    runAlignDemo();
+    window.__showcaseReady = true;
+  });
+}());
+</script>
+</body>
+</html>
