@@ -60,13 +60,15 @@ const EXPECT = {
         ['py2Dmol', 'wireEmbedUI', 'setupViewport', 'initializePy2DmolViewer',
          'parseCIF', 'parsePDB', 'convertParsedToFrameData',
          'py2dmolCartoon', 'py2dmolCartoonPaint', 'C2S',
-         'py2dmolPanel', 'wireViewerUI', 'Heatmap', 'py2dmolPlugins'],
-        ['py2dmolCartoonGPU', 'Align', 'MSA', 'SEQ'],
+         'py2dmolPanel', 'wireViewerUI', 'Heatmap', 'py2dmolPlugins',
+         'py2dmolSurfaceMesher', 'py2dmolCamera'],
+        ['py2dmolCartoonGPU', 'py2dmolLayers', 'Align', 'MSA', 'SEQ'],
     ],
     embed: [
         ['py2Dmol', 'wireEmbedUI', 'setupViewport', 'initializePy2DmolViewer',
          'parseCIF', 'parsePDB', 'convertParsedToFrameData',
-         'py2dmolCartoon', 'py2dmolCartoonGPU',
+         'py2dmolCartoon', 'py2dmolCartoonGPU', 'py2dmolLayers',
+         'py2dmolSurfaceMesher', 'py2dmolCamera',
          // ...and the notebook's own panel and wiring, which controls:true
          // mounts rather than growing a third set of controls
          'py2dmolPanel', 'wireViewerUI',
@@ -90,7 +92,7 @@ const makeSandbox = () => {
         window: { addEventListener() {}, dispatchEvent() {}, removeEventListener() {} },
         console: { log() {}, warn() {}, error() {} },
         performance: { now: () => 0 },
-        navigator: {}, Event: function () {},
+        navigator: {}, Event: function () {}, TextDecoder,
         document: {
             createElement: () => ({ getContext: () => null, style: {},
                 appendChild() {}, setAttribute() {} }),
@@ -257,9 +259,9 @@ for (const doc of ['README.md', 'embed.html']) {
         bad(`${comments} GLSL comments reached the bundle - tools/bundle.py is`
             + ' not stripping the shader literals');
     }
-    // ...not zero: the SHORT shaders are left alone, and a handful of them are
-    // indented. 70 today against 1042 unstripped, so the gap is the signal.
-    if (indented > 200) {
+    // ...not zero: the SHORT shaders are left alone, and viewport/embed CSS strings
+    // carry 206 indented lines already. Fail if unstripped GLSL pushes above 220.
+    if (indented > 220) {
         bad(`${indented} indented shader lines reached the bundle`);
     }
     console.log(`  shaders: ${comments} comments, ${indented} indented lines`

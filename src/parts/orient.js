@@ -405,35 +405,13 @@ function orientToBestView(renderer, options) {
 
     // Get canvas dimensions to determine longest axis
     const canvas = renderer.canvas;
-    const canvasWidth = canvas ? (parseInt(canvas.style.width) || canvas.width) : null;
-    const canvasHeight = canvas ? (parseInt(canvas.style.height) || canvas.height) : null;
+    const canvasWidth = canvas ? (parseInt(canvas.style.width) || renderer.displayWidth || canvas.width) : null;
+    const canvasHeight = canvas ? (parseInt(canvas.style.height) || renderer.displayHeight || canvas.height) : null;
 
     // Use filtered coordinates (selected positions only) for best view rotation
     const Rtarget = bestViewTargetRotation_relaxed_AUTO(coordsForBestView, Rcur, canvasWidth, canvasHeight);
 
-    // HOW WIDE AND HOW TALL, UNDER THE ROTATION JUST CHOSEN.
-    //
-    // The renderer fits the structure to a SQUARE of side min(w, h): it sets
-    // xProjectedExtent and yProjectedExtent to the same isotropic radius, so a
-    // 598x298 viewer drew a rod across 280px of its 598 - laid out correctly,
-    // and using 47% of the space. This is the missing half: the extent says
-    // HOW BIG and this says HOW IT IS SHAPED, normalised so the longer axis is
-    // 1 and today's answer is what an isotropic structure still gets.
-    //
-    // Measured HERE, once, and stored beside the extent rather than recomputed
-    // per frame. Per frame would mean the picture growing and shrinking as the
-    // reader drags, and a tumbling trajectory breathing. The cost of settling
-    // it once is that the view span belongs to THIS rotation: turn a long
-    // structure end-on afterwards and it can overrun the edges, which is what
-    // PyMOL's orient does too. Press Orient again to reframe.
     let targetAspect = (() => {
-        // 🔴 ABOUT THE CENTRE, NOT THE ORIGIN. The first version took
-        // max|x| of the rotated coordinates as written, and a PDB sits
-        // wherever its file put it - 1UBQ is centred near (30, 29, 15), so
-        // both spans came out dominated by that offset and their ratio meant
-        // nothing. It read as ~1:1 for a rod and pushed a globular structure
-        // to the edge of the canvas. The synthetic fixture hid it by being
-        // centred on its own long axis.
         if (!visibleCenter) return null;
         let hx = 0; let hy = 0;
         for (const c of coordsForBestView) {
@@ -445,47 +423,16 @@ function orientToBestView(renderer, options) {
             if (Math.abs(x) > hx) hx = Math.abs(x);
             if (Math.abs(y) > hy) hy = Math.abs(y);
         }
-        // NORMALISED TO THE LONGER AXIS, so the longer one keeps exactly the
-        // fit it has always had and only the shorter one is given back the
-        // room it was not using. That is what makes this safe: the binding
-        // axis is untouched, so nothing that fitted before can stop fitting.
-        //
-        // It is deliberately not `hx / visibleExtent`, which would be the
-        // EXACT 2D fit. Two things are left on the table by that choice - the
-        // extent is a 3D radius, so a globular structure reserves room for the
-        // atom pointing at the camera; and at ortho < 1 the far side of the
-        // structure is foreshortened, so the drawn span is smaller than the
-        // measured one. Both are worth perhaps 20% more magnification and both
-        // need the margin to be worked out in PIXELS against the style's own
-        // line width, because fitting the points exactly clips the drawing
-        // around them. Measured, not guessed: 1UBQ came out touching the
-        // canvas edge on the first attempt at it.
-        // 🔴 NORMALISED BY THE EXTENT, WHICH MAKES IT THE EXACT 2D FIT.
-        //
-        // It used to normalise by max(hx, hy), which gives the longer axis a
-        // ratio of exactly 1 - so that axis reserved the whole 3D RADIUS for a
-        // span that is only as wide as the projection. That is safe and it is
-        // what left a quarter of the canvas unspent: on AF-Q5VSL9 the radius
-        // is 77.9 A and the half-spans are 58.0 and 61.2, so both axes
-        // reserved 1.27x what they needed and the model filled 0.67 of a 0.90
-        // padding. Dividing by the extent instead makes `extent * aspect.x`
-        // exactly hx, which is what _viewportScale wants.
-        //
-        // The comment this replaces was right that the exact fit CLIPS - the
-        // ink is wider than the points it is drawn around, and 1UBQ came out
-        // touching the edge. That is now paid for where it belongs, in
-        // _viewportScale, in the drawing's own half-width rather than by
-        // leaving a proportion of the extent unused.
         if (!(visibleExtent > 0) || !(Math.max(hx, hy) > 0)) return null;
         return { x: hx / visibleExtent, y: hy / visibleExtent };
     })();
 
     const angle = rotationAngleBetweenMatrices(Rcur, Rtarget);
     const deg = angle * 180 / Math.PI;
-    // Calculate duration based on rotation angle, with a minimum to ensure completion
-    // Use a slightly longer duration to ensure animation completes reliably
-    const baseDuration = deg * 12; // Slightly slower (12ms per degree instead of 10)
-    const duration = Math.max(400, Math.min(2500, baseDuration)); // Increased min/max for reliability
+    const baseDuration = deg * 12;
+    const duration = typeof opts.durationMs === 'number'
+        ? Math.max(0, opts.durationMs)
+        : Math.max(400, Math.min(2500, baseDuration));
 
     // Calculate target center and zoom based on final orientation
     let targetCenter = null;
@@ -493,34 +440,12 @@ function orientToBestView(renderer, options) {
     let targetZoom = renderer.viewerState.zoom;
     let baseHalf = null;
 
-    // Get canvas dimensions for zoom calculation (already retrieved above, but keep for clarity)
-    // canvasWidth and canvasHeight are already available from above
-
-    // `visibleExtent > 0`, not a truthiness test: a zero extent is a real
-    // answer (one position), not a missing one, and treating it as missing is
-    // what broke orienting on a single residue.
     if (visibleCenter && visibleExtent > 0 && coordsForBestView.length > 0) {
-        // Center is the same regardless of rotation (it's a 3D point)
-        // Use center and extent calculated from selected positions
         targetCenter = visibleCenter;
         targetExtent = visibleExtent;
         if (!selectedPositionIndices) {
             baseHalf = halfSpanOf(targetExtent, targetAspect);
         }
-        // ...AND WHEN THE TARGET IS EVERYTHING, EVERYTHING INCLUDES A PLUGIN'S
-        // GEOMETRY. _viewHalfSpan frames a plugin only while no span is set, and
-        // this sets one - the opening orient of every viewer lands here - so the
-        // floor has to go into the span written, or the plugin is cropped from the
-        // first frame. A SELECTION is not everything and gets the tight span it
-        // asked for: a focus on one residue zooms closer than a shell around it.
-        // The radius is measured about where the camera LANDS, not where it is:
-        // padding the current one by how far the centre moves was a bound that,
-        // after an orient to a few residues, framed a plugin 2.5x too loosely.
-        // A flight lands on visibleCenter, or on the object's own centre when a
-        // flight home clears it (null), so both are asked and the larger kept.
-        // The two differ only when the object's all-frames centre is not this
-        // frame's - a drifting trajectory - which no probe builds: dropping the
-        // second question passes tests/plugin_browser.py, the padding does not.
         if (!selectedPositionIndices && window.py2dmolPlugins && window.py2dmolPlugins.extent) {
             const vs = renderer.viewerState;
             const was = vs.center;
@@ -531,218 +456,318 @@ function orientToBestView(renderer, options) {
             const pr = Math.max(
                 about({ x: visibleCenter[0], y: visibleCenter[1], z: visibleCenter[2] }),
                 about(null));
-            renderer._computeViewCentre(object);   // _viewCenter back to the live centre
+            renderer._computeViewCentre(object);
             if (pr > 0) {
                 const floored = floorViewSpan(targetExtent, targetAspect, pr);
                 targetExtent = floored.extent;
                 targetAspect = floored.aspect;
             }
         }
-
-        // Calculate zoom adjustment based on final orientation and window dimensions
-        // The renderer now accounts for window aspect ratio, so we should set zoom to 1.0
-        // to let the renderer calculate the appropriate base scale based on selected positions extent
         targetZoom = 1.0;
     } else {
-        // When orienting to all positions, use the current frame's extent instead of object.maxExtent
-        // For multi-frame objects, object.maxExtent is across all frames, which can cause
-        // a mismatch with the current frame's actual extent, leading to zoom jumps
-        // We'll keep zoom the same since the extent should be consistent now
         targetZoom = renderer.viewerState.zoom;
-
-        // Store frame-specific extent for use during animation
-        // This ensures the renderer uses the correct extent for the current frame
-        if (frameExtent > 0) {
-            // Set temporary extent to the current frame's extent
-            // This will be used by the renderer instead of object.maxExtent
-            targetExtent = frameExtent;
-        }
+        if (frameExtent > 0) targetExtent = frameExtent;
     }
 
-    // STOP THE SPIN - BUT NOT WHEN NOBODY ASKED FOR THE ORIENT.
-    //
-    // A reader pressing Orient while the structure turns wants it framed and
-    // held; carrying on spinning past the angle just chosen makes the button
-    // look broken. That is the DELIBERATE orient, and it is what this default
-    // is for.
-    //
-    // The automatic one is the opposite case. Every surface orients itself
-    // when the first frame lands - parts/ui.js on the static payload,
-    // loadFrames in parts/embed.js - and turning the spin off there defeated
-    // `rotate` outright: py2Dmol.view(rotate=True) came up with
-    // config.display.rotate true, the constructor set autoRotate from it, the
-    // checkbox was ticked from that, and then the opening orient unticked it
-    // and dispatched a change. Nothing in the trace looks wrong until this
-    // line. Those callers pass keepSpin.
     if (renderer.autoRotate && !opts.keepSpin) {
-        renderer.autoRotate = false;
-        if (renderer.rotationCheckbox) {
-            renderer.rotationCheckbox.checked = false;
-            renderer.rotationCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-    }
-
-    renderer.spinVelocityX = 0;
-    renderer.spinVelocityY = 0;
-
-
-    // If animate is false, set values directly and render once
-    if (!animate) {
-        // Set rotation matrix directly
-        renderer.viewerState.rotation = Rtarget.map(row => [...row]);
-
-        // Set center and extent directly
-        if (targetCenter) {
-            renderer.viewerState.center = {
-                x: targetCenter[0],
-                y: targetCenter[1],
-                z: targetCenter[2]
-            };
-            setViewSpanFrom(renderer, targetExtent, targetAspect);
+        if (typeof renderer._setAutoRotate === 'function') {
+            renderer._setAutoRotate(false);
         } else {
-            renderer.viewerState.center = null;
-            if (targetExtent !== null && targetExtent !== undefined) {
-                setViewSpanFrom(renderer, targetExtent, targetAspect);
-            } else {
-                setViewSpanFrom(renderer, null, null);
+            renderer.autoRotate = false;
+            if (renderer.rotationCheckbox) {
+                renderer.rotationCheckbox.checked = false;
+                renderer.rotationCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
             }
         }
-        renderer.viewerState._wholeSceneSpan = !selectedPositionIndices;
-        renderer.viewerState._baseHalf = !selectedPositionIndices ? baseHalf : null;
+    }
 
-        // Set zoom directly
-        renderer.viewerState.zoom = targetZoom;
+    flyToCamera(renderer, {
+        rotation: Rtarget,
+        center: targetCenter,
+        extent: targetExtent,
+        aspect: targetAspect,
+        zoom: targetZoom,
+        wholeScene: !selectedPositionIndices,
+        baseHalf: !selectedPositionIndices ? baseHalf : null,
+    }, {
+        animate,
+        durationMs: duration,
+        keepSpin: !!opts.keepSpin,
+        reason: animate ? 'main.js: applyBestViewRotation' : 'main.js: applyBestViewRotation',
+        syncReason: opts.syncReason || (selectedPositionIndices ? 'orient-selection' : 'orient'),
+        object,
+        frame,
+    });
+}
 
+function _displayViewSize(renderer) {
+    const c = renderer && renderer.canvas;
+    if (!c) return { w: 0, h: 0 };
+    if (renderer.displayWidth > 0 && renderer.displayHeight > 0) {
+        return { w: renderer.displayWidth, h: renderer.displayHeight };
+    }
+    const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    const w = parseInt(c.style && c.style.width) || (c.width / dpr) || 0;
+    const h = parseInt(c.style && c.style.height) || (c.height / dpr) || 0;
+    return { w, h };
+}
 
-        // Render once with final state
-        // Render once with final state
-        renderer.render('main.js: applyBestViewRotation');
+function _resolveConcreteCenter(renderer, object, frame) {
+    const vc = renderer.viewerState && renderer.viewerState.center;
+    if (vc && Number.isFinite(vc.x) && Number.isFinite(vc.y) && Number.isFinite(vc.z)) {
+        return { x: vc.x, y: vc.y, z: vc.z };
+    }
+    if (typeof renderer._computeViewCentre === 'function') {
+        const computed = renderer._computeViewCentre(object);
+        if (computed && Number.isFinite(computed.x)) {
+            return { x: computed.x, y: computed.y, z: computed.z };
+        }
+    }
+    const coords = (renderer.coords && renderer.coords.length)
+        ? renderer.coords : (frame && frame.coords) || [];
+    if (coords.length > 0) {
+        let sx = 0, sy = 0, sz = 0;
+        for (let i = 0; i < coords.length; i++) {
+            const c = coords[i];
+            if (Array.isArray(c)) { sx += c[0]; sy += c[1]; sz += c[2]; }
+            else if (c) { sx += c.x; sy += c.y; sz += c.z; }
+        }
+        const inv = 1 / coords.length;
+        return { x: sx * inv, y: sy * inv, z: sz * inv };
+    }
+    return { x: 0, y: 0, z: 0 };
+}
+
+function _cancelAndNotifyExternal(renderer) {
+    if (!renderer) return;
+    if (typeof renderer._onExternalCameraSync === 'function') {
+        try { renderer._onExternalCameraSync(); } catch (_) {}
+    }
+    renderer._focusAnim = null;
+    renderer.spinVelocityX = 0;
+    renderer.spinVelocityY = 0;
+}
+
+function cancelOrient(renderer) {
+    if (!renderer) return;
+    if (renderer._orientAnim) renderer._orientAnim.active = false;
+    renderer.isOrientAnimating = false;
+}
+
+function _applyFinalCameraState(renderer, A) {
+    const vs = renderer.viewerState;
+    const doApply = () => {
+        vs.rotation = A.targetMatrix.map((row) => [row[0], row[1], row[2]]);
+        if (A.targetCenterExplicitNull) {
+            vs.center = null;
+        } else if (A.targetCenter) {
+            vs.center = { x: A.targetCenter.x, y: A.targetCenter.y, z: A.targetCenter.z };
+        }
+        const zFinal = (typeof A.targetZoom === 'number' && A.targetZoom > 0) ? A.targetZoom : (vs.zoom > 0 ? vs.zoom : 1);
+        vs.zoom = zFinal;
+        if (A.targetExtentExplicitNull) {
+            setViewSpan(vs, null);
+        } else if (A.targetHalf) {
+            setViewSpan(vs, { x: A.targetHalf.x * zFinal, y: A.targetHalf.y * zFinal });
+        }
+        vs._wholeSceneSpan = !!A.wholeScene;
+        vs._baseHalf = A.wholeScene ? (A.baseHalf || null) : null;
+
+        if (typeof A.targetOrtho === 'number' && Number.isFinite(A.targetOrtho)) {
+            const clampedO = Math.max(0, Math.min(1, A.targetOrtho));
+            vs.ortho = clampedO;
+            if (typeof A.targetFocalLength === 'number' && A.targetFocalLength > 0) {
+                vs.focalLength = A.targetFocalLength;
+            } else if (typeof focalLengthFor === 'function') {
+                const stats = (renderer.drawnStats && renderer.drawnStats()) || A.object;
+                vs.focalLength = focalLengthFor(stats, clampedO);
+            }
+            if (renderer.orthoSlider) {
+                renderer.orthoSlider.value = String(clampedO);
+            }
+        } else if (typeof A.targetFocalLength === 'number' && A.targetFocalLength > 0) {
+            vs.focalLength = A.targetFocalLength;
+        }
+
+        if (A.hasClip) {
+            renderer.clipAuto = null;
+            if (A.targetClip) {
+                const nz = Number(A.targetClip[0]), fz = Number(A.targetClip[1]);
+                if (Number.isFinite(nz) && Number.isFinite(fz)) {
+                    const MIN = 0.5;
+                    renderer.clipNear = Math.max(nz, fz + MIN);
+                    renderer.clipFar = Math.min(fz, renderer.clipNear - MIN);
+                    if (typeof A.targetClip[2] === 'number' && Number.isFinite(A.targetClip[2])) {
+                        renderer.clipFade = Math.max(0, Math.min(1, A.targetClip[2]));
+                    }
+                }
+            } else {
+                renderer.clipNear = null;
+                renderer.clipFar = null;
+            }
+            const curObj = renderer.objectsData && renderer.objectsData[renderer.currentObjectName];
+            if (curObj && curObj.viewerState) {
+                curObj.viewerState.clipNear = renderer.clipNear;
+                curObj.viewerState.clipFar = renderer.clipFar;
+                curObj.viewerState.clipFade = renderer.clipFade;
+            }
+            if (typeof renderer._syncClipButton === 'function') renderer._syncClipButton();
+        }
+        renderer.isOrientAnimating = false;
+        renderer.cachedShadows = null;
+        renderer.cachedTints = null;
+        renderer.lastShadowRotationMatrix = null;
+        if (A.silent) renderer._suppressCameraChange = true;
+    };
+    if (typeof renderer.batch === 'function') {
+        renderer.batch(() => {
+            doApply();
+            renderer.render(A.syncReason || A.reason || 'orient');
+        });
+    } else {
+        doApply();
+        renderer.render(A.syncReason || A.reason || 'orient');
+    }
+    if (A.silent) renderer._suppressCameraChange = false;
+}
+
+/**
+ * Fly smoothly or jump directly to a target camera specification.
+ * Resolves null center/extent into concrete concrete endpoints during 0 <= t < 1,
+ * restoring explicit null only upon arrival at t = 1.
+ */
+function flyToCamera(renderer, target, opts = {}) {
+    if (!renderer || !renderer.viewerState) return;
+    const rotationAnimation = animOf(renderer);
+    const animate = opts.animate !== false;
+    const object = opts.object
+        || (renderer.currentObjectName && renderer.objectsData && renderer.objectsData[renderer.currentObjectName])
+        || null;
+    const frame = opts.frame || (object && object.frames && object.frames[renderer.currentFrame >= 0 ? renderer.currentFrame : 0]) || null;
+
+    const Rcur = renderer.viewerState.rotation || [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    const Rtarget = (target && target.rotation)
+        ? target.rotation.map((r) => [r[0], r[1], r[2]])
+        : Rcur.map((r) => [r[0], r[1], r[2]]);
+
+    let targetCenter = null;
+    let targetCenterExplicitNull = false;
+    if (target && target.center === null) {
+        targetCenterExplicitNull = true;
+    } else if (target && target.center !== undefined) {
+        const c = target.center;
+        targetCenter = Array.isArray(c) ? { x: c[0], y: c[1], z: c[2] } : { x: c.x, y: c.y, z: c.z };
+    } else if (renderer.viewerState.center) {
+        const c = renderer.viewerState.center;
+        targetCenter = { x: c.x, y: c.y, z: c.z };
+    } else {
+        targetCenterExplicitNull = true;
+    }
+
+    const targetZoom = (target && typeof target.zoom === 'number' && target.zoom > 0)
+        ? target.zoom
+        : (renderer.viewerState.zoom > 0 ? renderer.viewerState.zoom : 1.0);
+
+    let targetHalf = null;
+    let targetExtentExplicitNull = false;
+    const tgtAspect = (target && target.aspect)
+        ? (Array.isArray(target.aspect) ? { x: target.aspect[0], y: target.aspect[1] } : target.aspect)
+        : null;
+    if (target && target.extent === null) {
+        targetExtentExplicitNull = true;
+    } else if (target && typeof target.extent === 'number' && target.extent > 0) {
+        targetHalf = halfSpanOf(target.extent, tgtAspect, targetZoom);
+    } else if (target && target.half && target.half.x > 0 && target.half.y > 0) {
+        targetHalf = { x: target.half.x, y: target.half.y };
+    } else if (renderer.viewerState.extent > 0) {
+        targetHalf = halfSpanOf(renderer.viewerState.extent, renderer.viewerState.extentAspect, targetZoom);
+    } else {
+        targetExtentExplicitNull = true;
+    }
+
+    const startConcreteCenter = _resolveConcreteCenter(renderer, object, frame);
+    const concreteTargetCenter = targetCenter
+        ? targetCenter
+        : (function () {
+            const was = renderer.viewerState.center;
+            renderer.viewerState.center = null;
+            try { return _resolveConcreteCenter(renderer, object, frame); }
+            finally { renderer.viewerState.center = was; }
+        })();
+
+    const framedStats = (renderer.drawnStats && renderer.drawnStats()) || object;
+    const maxExt = (framedStats && framedStats.maxExtent > 0) ? framedStats.maxExtent : 30.0;
+    const startHalf = (typeof renderer._viewHalfSpan === 'function' ? renderer._viewHalfSpan(object) : null)
+        || halfSpanOf(maxExt, null, renderer.viewerState.zoom || 1);
+    const concreteTargetHalf = targetHalf || halfSpanOf(maxExt, null, targetZoom);
+
+    const hasClip = target && target.clip !== undefined;
+    const targetClip = hasClip ? target.clip : undefined;
+    const targetOrtho = (target && typeof target.ortho === 'number') ? target.ortho : undefined;
+    const targetFocalLength = (target && typeof target.focalLength === 'number') ? target.focalLength : undefined;
+
+    const angle = rotationAngleBetweenMatrices(Rcur, Rtarget);
+    const defaultDur = Math.max(400, Math.min(2500, (angle * 180 / Math.PI) * 12));
+    const duration = (typeof opts.durationMs === 'number') ? opts.durationMs : defaultDur;
+
+    _cancelAndNotifyExternal(renderer);
+
+    const spec = {
+        api: { renderer },
+        object,
+        wholeScene: !!(target && target.wholeScene),
+        baseHalf: (target && target.baseHalf) || null,
+        startMatrix: Rcur.map((r) => [r[0], r[1], r[2]]),
+        targetMatrix: Rtarget,
+        startCenter: startConcreteCenter,
+        targetCenter: concreteTargetCenter,
+        targetCenterExplicitNull,
+        startHalf,
+        targetHalf,
+        concreteTargetHalf,
+        targetExtentExplicitNull,
+        startZoom: renderer.viewerState.zoom > 0 ? renderer.viewerState.zoom : 1.0,
+        targetZoom,
+        startOrtho: typeof renderer.viewerState.ortho === 'number' ? renderer.viewerState.ortho : 1.0,
+        targetOrtho,
+        startFocalLength: renderer.viewerState.focalLength > 0 ? renderer.viewerState.focalLength : 200.0,
+        targetFocalLength,
+        hasClip,
+        targetClip,
+        reason: opts.reason || 'camera-fly',
+        syncReason: opts.syncReason || opts.reason || 'camera-fly',
+        silent: !!opts.silent,
+        duration,
+        startTime: performance.now(),
+        active: false,
+    };
+
+    if (!animate || !(duration > 0) || typeof requestAnimationFrame !== 'function') {
+        rotationAnimation.active = false;
+        _applyFinalCameraState(renderer, spec);
         return;
     }
 
-    // Set up animation
-    // ...the stepper runs on its own rAF and needs the renderer back
-    rotationAnimation.api = { renderer };
-    rotationAnimation.wholeScene = !selectedPositionIndices;
-    rotationAnimation.baseHalf = !selectedPositionIndices ? baseHalf : null;
-    rotationAnimation.startMatrix = Rcur.map(row => [...row]);
-    rotationAnimation.targetMatrix = Rtarget.map(row => [...row]);
-    rotationAnimation.duration = duration;
-    rotationAnimation.startTime = performance.now();
-    rotationAnimation.object = object;
-
-    // Set up center and extent interpolation
-    if (targetCenter) {
-        // Calculate current center if temporaryCenter is not set
-        // This prevents jumps when orienting after PAE selection
-        let currentCenter = null;
-        if (renderer.viewerState.center) {
-            currentCenter = {
-                x: renderer.viewerState.center.x,
-                y: renderer.viewerState.center.y,
-                z: renderer.viewerState.center.z
-            };
-        } else {
-            // Calculate center from current frame coordinates (same as renderer does)
-            // This ensures smooth animation even when temporaryCenter was null
-            const currentCoords = frame.coords;
-            if (currentCoords && currentCoords.length > 0) {
-                const sum = [0, 0, 0];
-                for (const c of currentCoords) {
-                    sum[0] += c[0];
-                    sum[1] += c[1];
-                    sum[2] += c[2];
-                }
-                currentCenter = {
-                    x: sum[0] / currentCoords.length,
-                    y: sum[1] / currentCoords.length,
-                    z: sum[2] / currentCoords.length
-                };
-            }
-        }
-
-        rotationAnimation.startCenter = currentCenter;
-        rotationAnimation.targetCenter = {
-            x: targetCenter[0],
-            y: targetCenter[1],
-            z: targetCenter[2]
-        };
-    } else {
-        rotationAnimation.startCenter = renderer.viewerState.center ? {
-            x: renderer.viewerState.center.x,
-            y: renderer.viewerState.center.y,
-            z: renderer.viewerState.center.z
-        } : null;
-        rotationAnimation.targetCenter = null;
-    }
-
-    // Start animation
-    // 🔴 ONE PAIR, CAPTURED ONCE. Both branches recorded the same start
-    // extent and the same start aspect - identical code, twice - and the
-    // flight then interpolated an extent, a shape and a zoom separately.
-    // The view span the renderer actually draws from is one pair of
-    // half-spans, and _viewHalfSpan is where it comes from, so the flight
-    // starts from what is ON SCREEN rather than from a reconstruction of
-    // it.
-    //
-    // AND THE ZOOM SETTLES AT ONCE. It is the reader's multiplier, not a
-    // movement: the span already carries it, so writing the target zoom on
-    // the first frame changes how the framing is SPLIT between the two
-    // fields and not what is drawn. One fewer thing interpolating, and the
-    // geometric-versus-linear fight between them cannot recur.
-    rotationAnimation.startHalf = renderer._viewHalfSpan(object);
-    renderer.viewerState.zoom = targetZoom;
-    rotationAnimation.targetHalf =
-        halfSpanOf(targetExtent, targetAspect, targetZoom);
-
+    Object.assign(rotationAnimation, spec);
     rotationAnimation.active = true;
-    // Set renderer flag to skip shadow/tint updates during orient animation for large systems
-    if (renderer) {
-        renderer.isOrientAnimating = true;
-    }
-    // A BIG STRUCTURE JUMPS INSTEAD OF FLYING. A one-second orient is only a
-    // fly-to if the frames arrive; at 80 ms each it is twelve of them, which
-    // reads as the viewer stalling rather than as a camera move - and it is a
-    // second of the most expensive rendering the viewer ever does, for an
-    // effect nobody sees. renderer.smoothAnimationOk() is the same test that
-    // vetoes inertia: measured frame cost, with a segment count as the floor.
-    //
-    // Rather than skip the animation, START IT ALREADY FINISHED - wind the
-    // clock back by its own duration, so the first frame takes the normal
-    // completion path. Every bit of end-of-orient bookkeeping (final rotation,
-    // centre, extent, focal length, shadow and tint invalidation) then runs
-    // exactly as it always does, in one frame, instead of being duplicated here
-    // and drifting out of step with it later.
-    if (renderer && renderer.smoothAnimationOk && !renderer.smoothAnimationOk()) {
-        rotationAnimation.startTime = performance.now()
-            - (rotationAnimation.duration || 0);
+    renderer.viewerState.zoom = targetZoom;
+    renderer.isOrientAnimating = true;
+
+    if (renderer.smoothAnimationOk && !renderer.smoothAnimationOk()) {
+        rotationAnimation.startTime = performance.now() - duration;
     }
     requestAnimationFrame(() => animateRotation(rotationAnimation));
 }
 
 function animateRotation(rotationAnimation) {
     const viewerApi = rotationAnimation.api;
-    if (!rotationAnimation.active) {
-        // Animation ended, clear flag and cache
-        if (viewerApi && viewerApi.renderer) {
-            const renderer = viewerApi.renderer;
-            renderer.isOrientAnimating = false;
-            // Clear shadow/tint cache to force recalculation
-            renderer.cachedShadows = null;
-            renderer.cachedTints = null;
-            renderer.lastShadowRotationMatrix = null;
-        }
-        return;
-    }
-    if (!viewerApi || !viewerApi.renderer) {
+    if (!rotationAnimation.active || !viewerApi || !viewerApi.renderer) {
         rotationAnimation.active = false;
-    rotationAnimation.startHalf = null;
-    rotationAnimation.targetHalf = null;
-        // Clear orient animation flag and cache
+        rotationAnimation.startHalf = null;
+        rotationAnimation.targetHalf = null;
         if (viewerApi && viewerApi.renderer) {
             const renderer = viewerApi.renderer;
             renderer.isOrientAnimating = false;
-            // Clear shadow/tint cache to force recalculation
             renderer.cachedShadows = null;
             renderer.cachedTints = null;
             renderer.lastShadowRotationMatrix = null;
@@ -751,157 +776,304 @@ function animateRotation(rotationAnimation) {
     }
 
     const renderer = viewerApi.renderer;
+    const dur = rotationAnimation.duration;
     const now = performance.now();
     const elapsed = now - rotationAnimation.startTime;
-    let progress = elapsed / rotationAnimation.duration;
+    let progress = (dur > 0) ? (elapsed / dur) : 1.0;
 
-    // Ensure animation completes: if we're very close to the end or past it, force completion
-    // This handles timing edge cases and ensures we always reach the target
-    if (progress >= 0.99 || elapsed >= rotationAnimation.duration) {
-        progress = 1.0; // Force to completion
+    if (progress >= 0.99 || elapsed >= dur) {
+        progress = 1.0;
     }
 
     if (progress >= 1.0) {
-        // Zoom is already set in the interpolation section above
-        // Set rotation matrix and other parameters
-        renderer.viewerState.rotation = rotationAnimation.targetMatrix;
-
-        if (rotationAnimation.targetCenter) {
-            // Vec3 is defined in core/mol.js - access via window or use object literal
-            const target = rotationAnimation.targetCenter;
-            renderer.viewerState.center = { x: target.x, y: target.y, z: target.z };
-            setViewSpan(renderer.viewerState, rotationAnimation.targetHalf
-                ? { x: rotationAnimation.targetHalf.x * (renderer.viewerState.zoom || 1),
-                    y: rotationAnimation.targetHalf.y * (renderer.viewerState.zoom || 1) }
-                : null);
-        } else {
-            // Clear temporary center if orienting to all positions
-            renderer.viewerState.center = null;
-            // For multi-frame objects, keep the frame-specific extent to prevent zoom jumps
-            // Only clear if we don't            renderer.viewerState.center = null;
-            if (rotationAnimation.targetHalf) {
-                setViewSpan(renderer.viewerState, {
-                    x: rotationAnimation.targetHalf.x * (renderer.viewerState.zoom || 1),
-                    y: rotationAnimation.targetHalf.y * (renderer.viewerState.zoom || 1) });
-            } else {
-                setViewSpan(renderer.viewerState, null);
-            }
-        }
-        renderer.viewerState._wholeSceneSpan = !!rotationAnimation.wholeScene;
-        renderer.viewerState._baseHalf = rotationAnimation.wholeScene ? rotationAnimation.baseHalf : null;
-
-
-        // Clear orient animation flag before rendering
-        renderer.isOrientAnimating = false;
-        // Clear shadow/tint cache to force recalculation with new rotation
-        renderer.cachedShadows = null;
-        renderer.cachedTints = null;
-        renderer.lastShadowRotationMatrix = null;
-        // Ensure all parameters are set before rendering
-        renderer.render();
         rotationAnimation.active = false;
-        // Clear stored values
+        _applyFinalCameraState(renderer, rotationAnimation);
         rotationAnimation.startCenter = null;
         rotationAnimation.targetCenter = null;
+        rotationAnimation.startHalf = null;
+        rotationAnimation.targetHalf = null;
+        rotationAnimation.concreteTargetHalf = null;
         rotationAnimation.object = null;
-
         return;
     }
 
-    // Cubic easing - ensure smooth interpolation
-    // Clamp progress to [0, 1] to prevent any edge cases
-    const clampedProgress = Math.max(0, Math.min(1, progress));
-    const eased = clampedProgress < 0.5 ?
-        4 * clampedProgress * clampedProgress * clampedProgress :
-        1 - Math.pow(-2 * clampedProgress + 2, 3) / 2;
+    const clamped = Math.max(0, Math.min(1, progress));
+    const eased = clamped < 0.5
+        ? 4 * clamped * clamped * clamped
+        : 1 - Math.pow(-2 * clamped + 2, 3) / 2;
 
-    // If we're at the end, use exact target matrix to avoid any interpolation errors
-    if (progress >= 1.0) {
-        renderer.viewerState.rotation = rotationAnimation.targetMatrix;
-    } else {
-        // Use camera controller's internal lerp method (we'll need to add this)
-        // For now, use the existing lerpRotationMatrix function
-        const lerped = lerpRotationMatrix(
-            rotationAnimation.startMatrix,
-            rotationAnimation.targetMatrix,
-            eased
-        );
-        renderer.viewerState.rotation = lerped;
-    }
+    renderer.viewerState.rotation = lerpRotationMatrix(
+        rotationAnimation.startMatrix,
+        rotationAnimation.targetMatrix,
+        eased
+    );
 
-    // ...the zoom is cameraAt's now (see its header); all that is left is
-    // landing on the target exactly rather than on k^1.
-    if (progress >= 1.0 && rotationAnimation.targetZoom !== undefined
-        && rotationAnimation.startZoom !== null) {
-        renderer.viewerState.zoom = rotationAnimation.targetZoom;
-    }
-
-
-    // ONE CAMERA PATH, COMPUTED ONCE. This was four branches - centre and
-    // extent each interpolated separately, an exact-target branch at
-    // progress 1, and a fourth that cleared the centre near the end - and each
-    // wrote viewerState directly. They disagreed about which fields moved
-    // together, which is how the shape came to be assigned only on completion.
-    //
-    // cameraAt is the whole of the movement now: geometric in the extent,
-    // screen-even in the pan, and the aspect carried on the same weight. See
-    // its header for why those are the right curves.
-    const A = rotationAnimation;
-    const goingHome = !A.targetCenter;
-    const ownHalf = () => {
-        const e = (A.object && A.object.maxExtent > 0) ? A.object.maxExtent : 30.0;
-        return { x: e, y: e };
-    };
-    const startHalf = A.startHalf || ownHalf();
-    // ...a flight back to everything has no view span of its own: it is the
-    // object's, which is what the viewer falls back to once the temporary one
-    // is cleared.
-    const targetHalf = A.targetHalf || (goingHome ? ownHalf() : startHalf);
-
-    const at = cameraAt(startHalf, targetHalf, A.startCenter, A.targetCenter,
+    const view = _displayViewSize(renderer);
+    const at = cameraAt(
+        rotationAnimation.startHalf,
+        rotationAnimation.concreteTargetHalf || rotationAnimation.startHalf,
+        rotationAnimation.startCenter,
+        rotationAnimation.targetCenter,
         eased,
-        (() => {
-            // the viewport in DISPLAY pixels, the units _viewportScale works in
-            const c = renderer.canvas;
-            const dpr = (typeof window !== 'undefined' && window.devicePixelRatio)
-                || 1;
-            return c ? { w: c.width / dpr, h: c.height / dpr } : { w: 0, h: 0 };
-        })());
-
-    // ...and back into the two fields, times the zoom, because _viewHalfSpan
-    // divides by it on the way out. The zoom has not moved since the flight
-    // began, so this is one multiplication and not a second animation.
+        view
+    );
     const z = (renderer.viewerState.zoom > 0) ? renderer.viewerState.zoom : 1;
-    setViewSpan(renderer.viewerState,
-        { x: at.half.x * z, y: at.half.y * z });
+    setViewSpan(renderer.viewerState, { x: at.half.x * z, y: at.half.y * z });
     if (at.centre) renderer.viewerState.center = at.centre;
 
-    if (progress >= 1.0 && A.targetCenter) {
-        // ...land on the target exactly rather than on k^1, which is the same
-        // number up to floating point and not worth a reader wondering about.
-        renderer.viewerState.center = {
-            x: A.targetCenter.x, y: A.targetCenter.y, z: A.targetCenter.z };
-        if (A.targetHalf) {
-            setViewSpan(renderer.viewerState,
-                { x: A.targetHalf.x * z, y: A.targetHalf.y * z });
+    // Smoothly interpolate perspective (via 1/focalLength to avoid ortho 0.999->1 jumps)
+    if (typeof rotationAnimation.targetOrtho === 'number' && Number.isFinite(rotationAnimation.targetOrtho)) {
+        const o0 = rotationAnimation.startOrtho;
+        const o1 = Math.max(0, Math.min(1, rotationAnimation.targetOrtho));
+        const oCur = o0 + (o1 - o0) * eased;
+        renderer.viewerState.ortho = oCur;
+        const stats = (renderer.drawnStats && renderer.drawnStats()) || rotationAnimation.object;
+        const flEnd = (typeof rotationAnimation.targetFocalLength === 'number' && rotationAnimation.targetFocalLength > 0)
+            ? rotationAnimation.targetFocalLength
+            : (typeof focalLengthFor === 'function' ? focalLengthFor(stats, o1) : rotationAnimation.startFocalLength);
+        const fl0 = rotationAnimation.startFocalLength > 0 ? rotationAnimation.startFocalLength : flEnd;
+        if (fl0 > 0 && flEnd > 0) {
+            const invFl = (1 / fl0) + ((1 / flEnd) - (1 / fl0)) * eased;
+            if (invFl > 1e-6) renderer.viewerState.focalLength = 1 / invFl;
         }
-        renderer.viewerState._wholeSceneSpan = !!A.wholeScene;
-        renderer.viewerState._baseHalf = A.wholeScene ? A.baseHalf : null;
-    }
-    // A FLIGHT BACK TO EVERYTHING ENDS WITH NO TEMPORARY VIEW SPAN AT ALL. The
-    // centre and the span go back to null so the viewer uses the object's own,
-    // which is what "orient to all" means.
-    if (goingHome && progress >= 0.99) {
-        renderer.viewerState.center = null;
-        if (!A.targetHalf) {
-            setViewSpan(renderer.viewerState, null);
-        }
-        renderer.viewerState._wholeSceneSpan = !!A.wholeScene;
-        renderer.viewerState._baseHalf = A.wholeScene ? A.baseHalf : null;
     }
 
-    renderer.render();
+    renderer.render(rotationAnimation.reason || 'orient-frame');
     requestAnimationFrame(() => animateRotation(rotationAnimation));
+}
+
+function _norm3v(v) {
+    const l = Math.hypot(v[0], v[1], v[2]);
+    return l > 1e-9 ? [v[0] / l, v[1] / l, v[2] / l] : null;
+}
+
+function _cross3v(a, b) {
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+}
+
+/** Build right-handed SO(3) matrix facing outwardDir (+Z) with in-plane PCA axes. */
+function _rotationFromOutwardAndPCA(pts, center, outwardDir, Rcur, canvasW, canvasH) {
+    const zAxis = _norm3v(outwardDir);
+    if (!zAxis) return bestViewTargetRotation_relaxed_AUTO(pts, Rcur, canvasW, canvasH);
+
+    // Arbitrary orthonormal basis (e1, e2) orthogonal to zAxis
+    const seed = Math.abs(zAxis[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0];
+    const e1 = _norm3v(_cross3v(seed, zAxis));
+    const e2 = _cross3v(zAxis, e1);
+
+    // 2D projected covariance onto (e1, e2)
+    let c11 = 0, c12 = 0, c22 = 0;
+    for (let i = 0; i < pts.length; i++) {
+        const dx = pts[i][0] - center[0];
+        const dy = pts[i][1] - center[1];
+        const dz = pts[i][2] - center[2];
+        const u = dx * e1[0] + dy * e1[1] + dz * e1[2];
+        const v = dx * e2[0] + dy * e2[1] + dz * e2[2];
+        c11 += u * u; c12 += u * v; c22 += v * v;
+    }
+    const ang2d = (Math.abs(c12) < 1e-12 && Math.abs(c11 - c22) < 1e-12)
+        ? 0 : 0.5 * Math.atan2(2 * c12, c11 - c22);
+    const cosA = Math.cos(ang2d), sinA = Math.sin(ang2d);
+    let maj = _norm3v([e1[0] * cosA + e2[0] * sinA, e1[1] * cosA + e2[1] * sinA, e1[2] * cosA + e2[2] * sinA]);
+    // Ensure lambda_maj >= lambda_min
+    const varA = c11 * cosA * cosA + 2 * c12 * cosA * sinA + c22 * sinA * sinA;
+    const varB = c11 * sinA * sinA - 2 * c12 * cosA * sinA + c22 * cosA * cosA;
+    if (varB > varA) {
+        maj = _norm3v([-e1[0] * sinA + e2[0] * cosA, -e1[1] * sinA + e2[1] * cosA, -e1[2] * sinA + e2[2] * cosA]);
+    }
+
+    const wantWideX = !(canvasW && canvasH) || canvasW >= canvasH;
+    // Choose sign of maj minimizing rotation distance from Rcur
+    let bestR = null;
+    let bestAng = Infinity;
+    for (const sgn of [1, -1]) {
+        const v = [maj[0] * sgn, maj[1] * sgn, maj[2] * sgn];
+        let r0, r1;
+        if (wantWideX) {
+            r0 = v;
+            r1 = _norm3v(_cross3v(zAxis, r0));
+        } else {
+            r1 = v;
+            r0 = _norm3v(_cross3v(r1, zAxis));
+        }
+        const cand = [r0, r1, zAxis];
+        const a = Rcur ? rotationAngleBetweenMatrices(Rcur, cand) : 0;
+        if (a < bestAng) { bestAng = a; bestR = cand; }
+    }
+    return bestR;
+}
+
+/**
+ * Orient camera to an arbitrary set of 3D points without requiring object.frames.
+ */
+function orientToPoints(renderer, xyzInput, options = {}) {
+    if (!renderer || !xyzInput) return renderer;
+    const opts = options || {};
+    const pts = [];
+    if (ArrayBuffer.isView(xyzInput) && xyzInput.length >= 3) {
+        for (let i = 0; i + 2 < xyzInput.length; i += 3) {
+            const x = xyzInput[i], y = xyzInput[i + 1], z = xyzInput[i + 2];
+            if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) pts.push([x, y, z]);
+        }
+    } else if (Array.isArray(xyzInput)) {
+        if (xyzInput.length >= 3 && typeof xyzInput[0] === 'number') {
+            for (let i = 0; i + 2 < xyzInput.length; i += 3) {
+                const x = xyzInput[i], y = xyzInput[i + 1], z = xyzInput[i + 2];
+                if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) pts.push([x, y, z]);
+            }
+        } else {
+            for (let i = 0; i < xyzInput.length; i++) {
+                const p = xyzInput[i];
+                if (!p) continue;
+                const x = Array.isArray(p) ? p[0] : p.x;
+                const y = Array.isArray(p) ? p[1] : p.y;
+                const z = Array.isArray(p) ? p[2] : p.z;
+                if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) pts.push([x, y, z]);
+            }
+        }
+    }
+    if (!pts.length) return renderer;
+
+    let sx = 0, sy = 0, sz = 0;
+    for (let i = 0; i < pts.length; i++) { sx += pts[i][0]; sy += pts[i][1]; sz += pts[i][2]; }
+    const cx = sx / pts.length, cy = sy / pts.length, cz = sz / pts.length;
+    const center = [cx, cy, cz];
+
+    const Rcur = renderer.viewerState.rotation || [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    const view = _displayViewSize(renderer);
+    const Rtarget = (opts.outwardDir && Array.isArray(opts.outwardDir))
+        ? _rotationFromOutwardAndPCA(pts, center, opts.outwardDir, Rcur, view.w, view.h)
+        : bestViewTargetRotation_relaxed_AUTO(pts, Rcur, view.w, view.h);
+
+    let hx = 0, hy = 0;
+    for (let i = 0; i < pts.length; i++) {
+        const dx = pts[i][0] - cx, dy = pts[i][1] - cy, dz = pts[i][2] - cz;
+        const px = Math.abs(Rtarget[0][0] * dx + Rtarget[0][1] * dy + Rtarget[0][2] * dz);
+        const py = Math.abs(Rtarget[1][0] * dx + Rtarget[1][1] * dy + Rtarget[1][2] * dz);
+        if (px > hx) hx = px;
+        if (py > hy) hy = py;
+    }
+    const pad = (typeof opts.padding === 'number' && opts.padding > 0) ? opts.padding : 1.15;
+    const minExt = (typeof opts.minExtent === 'number' && opts.minExtent > 0) ? opts.minExtent : 4.0;
+    const fx = Math.max(hx * pad, minExt);
+    const fy = Math.max(hy * pad, minExt);
+    const ext = Math.max(fx, fy);
+
+    if (renderer.autoRotate && !opts.keepSpin && typeof renderer._setAutoRotate === 'function') {
+        renderer._setAutoRotate(false);
+    }
+
+    flyToCamera(renderer, {
+        rotation: Rtarget,
+        center,
+        extent: ext,
+        aspect: { x: fx / ext, y: fy / ext },
+        zoom: 1.0,
+        wholeScene: false,
+        baseHalf: null,
+    }, {
+        animate: opts.animate !== false,
+        durationMs: opts.durationMs,
+        keepSpin: opts.keepSpin !== undefined ? !!opts.keepSpin : true,
+        reason: 'orient-points',
+        syncReason: opts.syncReason || 'orient-points',
+        silent: !!opts.silent,
+    });
+    return renderer;
+}
+
+/**
+ * Orient camera to inspect a predicted binding pocket inside a point cloud.
+ * Resolves outward mouth viewing direction via local SAS normals when available,
+ * falling back to hemispherical protein-atom occlusion testing (and global COM
+ * only when unoccluded and far from COM).
+ */
+function orientToPocket(renderer, cloudId, pocketId, options = {}) {
+    if (!renderer || !renderer._pointLayers) return renderer;
+    const layer = renderer._pointLayers.get(cloudId);
+    if (!layer || typeof layer.collectCategoryPoints !== 'function') return renderer;
+    const collected = layer.collectCategoryPoints(renderer, pocketId);
+    if (!collected || !collected.points || !collected.points.length) return renderer;
+
+    const pts = collected.points;
+    const norms = collected.normals;
+    let cx = 0, cy = 0, cz = 0;
+    for (let i = 0; i < pts.length; i++) { cx += pts[i][0]; cy += pts[i][1]; cz += pts[i][2]; }
+    cx /= pts.length; cy /= pts.length; cz /= pts.length;
+
+    let outwardDir = null;
+    if (options.outwardDir === null) {
+        outwardDir = null;
+    } else if (norms && norms.length === pts.length) {
+        let nx = 0, ny = 0, nz = 0;
+        for (let i = 0; i < norms.length; i++) {
+            nx += norms[i][0]; ny += norms[i][1]; nz += norms[i][2];
+        }
+        const nLen = Math.hypot(nx, ny, nz);
+        if (nLen > 0.15 * norms.length) {
+            outwardDir = [nx / nLen, ny / nLen, nz / nLen];
+        }
+    }
+
+    if (!outwardDir && options.outwardDir !== null) {
+        // Hemisphere protein-atom occlusion check over +/- PCA axes + radial COM
+        const cands = [];
+        const Rcur = renderer.viewerState.rotation || [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+        const pcaR = bestViewTargetRotation_relaxed_AUTO(pts, Rcur, 100, 100);
+        for (let row = 0; row < 3; row++) {
+            cands.push([pcaR[row][0], pcaR[row][1], pcaR[row][2]]);
+            cands.push([-pcaR[row][0], -pcaR[row][1], -pcaR[row][2]]);
+        }
+        // Global COM radial candidate
+        const coords = renderer.coords || [];
+        let comDir = null;
+        if (coords.length > 0) {
+            let px = 0, py = 0, pz = 0;
+            for (let i = 0; i < coords.length; i++) {
+                const c = coords[i];
+                if (Array.isArray(c)) { px += c[0]; py += c[1]; pz += c[2]; }
+                else if (c) { px += c.x; py += c.y; pz += c.z; }
+            }
+            px /= coords.length; py /= coords.length; pz /= coords.length;
+            const dLen = Math.hypot(cx - px, cy - py, cz - pz);
+            if (dLen > 5.0) {
+                comDir = [(cx - px) / dLen, (cy - py) / dLen, (cz - pz) / dLen];
+                cands.unshift(comDir);
+            }
+        }
+        if (coords.length > 0) {
+            const step = Math.max(1, Math.floor(coords.length / 2000));
+            const occRadSq = 18.0 * 18.0;
+            let bestOcc = Infinity;
+            let bestCand = cands[0];
+            for (let ci = 0; ci < cands.length; ci++) {
+                const dir = cands[ci];
+                let occ = 0;
+                for (let k = 0; k < coords.length; k += step) {
+                    const c = coords[k];
+                    const ax = Array.isArray(c) ? c[0] : c.x;
+                    const ay = Array.isArray(c) ? c[1] : c.y;
+                    const az = Array.isArray(c) ? c[2] : c.z;
+                    const dx = ax - cx, dy = ay - cy, dz = az - cz;
+                    const d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 < 4.0 || d2 > occRadSq) continue;
+                    const d = Math.sqrt(d2);
+                    const cosT = (dx * dir[0] + dy * dir[1] + dz * dir[2]) / d;
+                    if (cosT > 0.25) occ += (cosT - 0.25) / Math.max(4.0, d2);
+                }
+                if (occ < bestOcc) { bestOcc = occ; bestCand = dir; }
+            }
+            outwardDir = bestCand;
+        } else {
+            outwardDir = comDir;
+        }
+    }
+
+    return orientToPoints(renderer, pts, Object.assign({
+        padding: 1.25,
+        minExtent: 6.0,
+        syncReason: 'orient-pocket',
+    }, options, { outwardDir }));
 }
 /**
  * A SELECTOR IN, A CAMERA MOVE OUT - orientToBestView with the project's way
@@ -937,5 +1109,12 @@ function orientTo(renderer, request) {
     return renderer;
 }
 
-window.py2dmolOrient = { orientToBestView, orientTo };
+window.py2dmolOrient = {
+    orientToBestView,
+    orientTo,
+    orientToPoints,
+    orientToPocket,
+    flyToCamera,
+    cancelOrient,
+};
 }());

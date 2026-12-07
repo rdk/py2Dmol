@@ -63,6 +63,9 @@ const SOURCES = [
     'src/parts/savepanel.js',
     'src/parts/capture.js',
     'src/parts/clip.js',
+    'src/parts/camera.js',
+    'src/parts/surface.js',
+    'src/parts/pointcloud.js',
     // ...and the side-chain verbs, which own showSidechains/hideSidechains and
     // setSidechainColor. They were text-scanned and never lifted, so the file
     // was not here and L.method('setSidechainColor') came back "not found in"

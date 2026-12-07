@@ -912,24 +912,18 @@ function loadFrames(renderer, frames, name, orient) {
     //
     // NOT ANIMATED, for ui.js's reason: the viewer has only just appeared, and
     // something that opens mid-flight reads as a bug rather than a flourish.
-    if (orient !== false && window.py2dmolOrient) {
+    const persistKey = renderer.config && renderer.config.cameraStorageKey;
+    const restoredCam = !!(persistKey && typeof renderer.restoreStoredCamera === 'function'
+        && renderer.restoreStoredCamera(persistKey));
+    if (!restoredCam && orient !== false && window.py2dmolOrient) {
         window.py2dmolOrient.orientToBestView(
             renderer, { animate: false, name: on, keepSpin: true });
-        // ...AND THE CAMERA NOW ACCOUNTS FOR THIS OBJECT AND NOTHING ELSE.
-        //
-        // _framedObjects is the renderer's record of what the current framing
-        // takes in, and _applyShownObjects widens only for a name missing from
-        // it. Every array build ADDS to that record, so two structures loaded
-        // one after the other - each framed alone, on its own orient - both
-        // ended up marked as accounted for. Showing them together then widened
-        // nothing and left the second half out of shot.
-        //
-        // Reset here rather than in the record's own keeper, because this is
-        // the one place that KNOWS the camera was just pointed at a single
-        // object. Doing it there instead made hiding an object forget it, so
-        // switching an eye back on re-framed - which is the behaviour that
-        // record exists to prevent.
         if (renderer._framedObjects) renderer._framedObjects = new Set([on]);
+    } else if (restoredCam && renderer._framedObjects) {
+        renderer._framedObjects = new Set([on]);
+    }
+    if (persistKey && typeof renderer.enableCameraPersistence === 'function' && !renderer._cameraPersistUnsub) {
+        renderer._cameraPersistUnsub = renderer.enableCameraPersistence(persistKey);
     }
     renderer.render('py2Dmol.show');
     return renderer;
@@ -950,7 +944,7 @@ function framesFromText(text, opts) {
             throw new Error('py2Dmol: gzipped BinaryCIF input requires async parsing (showAsync / framesFromTextAsync)');
         }
         if (typeof parseBcifFramesDirect === 'function') {
-            const direct = parseBcifFramesDirect(text, wantBio);
+            const direct = parseBcifFramesDirect(text, wantBio, opts);
             if (direct) {
                 if (!direct.length) throw new Error('py2Dmol: that BinaryCIF has no atom records');
                 return direct;
@@ -959,7 +953,7 @@ function framesFromText(text, opts) {
         if (typeof parseBcif !== 'function') {
             throw new Error('py2Dmol: BinaryCIF parser is not loaded');
         }
-        const p = parseBcif(text, wantBio);
+        const p = parseBcif(text, wantBio, opts);
         if (!p.models || !p.models.length) {
             throw new Error('py2Dmol: that BinaryCIF has no atom records');
         }
@@ -972,19 +966,19 @@ function framesFromText(text, opts) {
         }
         return models.map((model) => convertParsedToFrameData(
             model, p.modresMap, p.chemCompMap, false,
-            p.conectMap, p.structConn ?? null, p.chemCompBondMap ?? null));
+            p.conectMap, p.structConn ?? null, p.chemCompBondMap ?? null, opts));
     }
 
     const isCIF = /^\s*(#.*\n)*\s*data_/i.test(text.slice(0, 4096));
     if (isCIF && typeof parseCIFFramesDirect === 'function') {
         // Fast direct CIF parse -> residues -> FrameData (handles no-biounit and 1-op identity assembly directly)
-        const direct = parseCIFFramesDirect(text, wantBio);
+        const direct = parseCIFFramesDirect(text, wantBio, opts);
         if (direct) {
             if (!direct.length) throw new Error('py2Dmol: that mmCIF has no atom records');
             return direct;
         }
     }
-    const p = isCIF ? parseCIF(text) : parsePDB(text);
+    const p = isCIF ? parseCIF(text, opts) : parsePDB(text, opts);
     if (!p.models || !p.models.length) {
         throw new Error(isCIF
             ? 'py2Dmol: that mmCIF has no atom records'
@@ -1017,7 +1011,7 @@ function framesFromText(text, opts) {
         model, p.modresMap, isCIF ? p.chemCompMap : null, false,
         // (a PDB's SSBOND and LINK are its struct_conn, read by the same rule)
         p.conectMap, p.structConn ?? null,
-        isCIF ? p.chemCompBondMap : null));
+        isCIF ? p.chemCompBondMap : null, opts));
 }
 
 /** The first model only, for a caller assembling frames itself. */
@@ -1132,7 +1126,7 @@ async function fetchStructure(id) {
  *     other, and both must be given or neither.
  * @returns {Array<Array<number>>} a new array; `mobile` is not touched.
  */
-function superpose(mobile, reference, options) {
+function _prepareSuperposePair(mobile, reference, options) {
     const opts = options || {};
     if (!Array.isArray(mobile) || !Array.isArray(reference)
         || !mobile.length || !reference.length) {
@@ -1154,9 +1148,6 @@ function superpose(mobile, reference, options) {
                 + ' points and `to` names ' + opts.to.length
                 + ' - a fit pairs them off, so they must match');
         }
-        // ...AND AN INDEX THAT IS NOT THERE IS AN ERROR, not an undefined that
-        // reaches the arithmetic and comes back NaN for every atom. A silently
-        // NaN structure draws as nothing at all.
         const pick = (coords, idx, which) => idx.map((i) => {
             const p = coords[i];
             if (!p) {
@@ -1176,7 +1167,86 @@ function superpose(mobile, reference, options) {
         throw new Error('py2Dmol.superpose: a rotation needs at least three'
             + ` points to be determined - got ${fitM.length}`);
     }
-    return align_a_to_b(mobile, fitM, fitR, opts.reflection === true);
+    return { fitM, fitR, allowReflection: opts.reflection === true };
+}
+
+function superpose(mobile, reference, options) {
+    const { fitM, fitR, allowReflection } = _prepareSuperposePair(mobile, reference, options);
+    return align_a_to_b(mobile, fitM, fitR, allowReflection);
+}
+
+/**
+ * Superpose mobile onto reference and return BOTH transformed coordinates
+ * and the rigid 3x3+t transform { t[3], u[9], R, det }.
+ */
+function superposeTransform(mobile, reference, options) {
+    const { fitM, fitR, allowReflection } = _prepareSuperposePair(mobile, reference, options);
+    const xf = kabschRigidTransform(fitM, fitR, allowReflection);
+    return { coords: applyRigidTransformPoints(mobile, xf), transform: xf };
+}
+
+/**
+ * Apply a rigid transform { t, u } (or translation { t }) to a frame while
+ * preserving and rotating loose sidechain world offsets and Mode B heavyAtoms.
+ */
+function transformFrame(frame, xf) {
+    if (!frame || !xf) return frame;
+    const u = xf.u || [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    const t = xf.t || [0, 0, 0];
+    const fc = frame.coords || [];
+    const coords = new Array(fc.length);
+    for (let i = 0; i < fc.length; i++) {
+        const c = fc[i];
+        if (!c) { coords[i] = c; continue; }
+        const x = c[0], y = c[1], z = c[2];
+        coords[i] = [
+            t[0] + u[0] * x + u[1] * y + u[2] * z,
+            t[1] + u[3] * x + u[4] * y + u[5] * z,
+            t[2] + u[6] * x + u[7] * y + u[8] * z,
+        ];
+    }
+    let sidechains = frame.sidechains;
+    if (sidechains && sidechains.frameOf && sidechains.coef) {
+        let loose = false;
+        for (let k = 0; k < sidechains.frameOf.length; k++) {
+            if (sidechains.frameOf[k] === -1) { loose = true; break; }
+        }
+        if (loose) {
+            const coef = Float32Array.from(sidechains.coef);
+            for (let k = 0; k < sidechains.frameOf.length; k++) {
+                if (sidechains.frameOf[k] !== -1) continue;
+                const x = coef[k * 3], y = coef[k * 3 + 1], z = coef[k * 3 + 2];
+                coef[k * 3] = u[0] * x + u[1] * y + u[2] * z;
+                coef[k * 3 + 1] = u[3] * x + u[4] * y + u[5] * z;
+                coef[k * 3 + 2] = u[6] * x + u[7] * y + u[8] * z;
+            }
+            sidechains = Object.assign({}, sidechains, { coef });
+        }
+    }
+    let heavyAtoms = frame.heavyAtoms;
+    if (heavyAtoms && heavyAtoms.coords && heavyAtoms.coords.length) {
+        const src = heavyAtoms.coords;
+        const dst = new Float32Array(src.length);
+        for (let k = 0; k + 2 < src.length; k += 3) {
+            const x = src[k], y = src[k + 1], z = src[k + 2];
+            dst[k] = t[0] + u[0] * x + u[1] * y + u[2] * z;
+            dst[k + 1] = t[1] + u[3] * x + u[4] * y + u[5] * z;
+            dst[k + 2] = t[2] + u[6] * x + u[7] * y + u[8] * z;
+        }
+        heavyAtoms = Object.assign({}, heavyAtoms, { coords: dst });
+    }
+    const out = Object.assign({}, frame, { coords, sidechains });
+    if (heavyAtoms !== undefined) out.heavyAtoms = heavyAtoms;
+    return out;
+}
+
+/** Superpose a full py2Dmol frame onto a reference frame while preserving sidechains and heavyAtoms. */
+function superposeFrame(mobileFrame, referenceFrame, options) {
+    if (!mobileFrame || !referenceFrame) {
+        throw new Error('py2Dmol.superposeFrame: mobileFrame and referenceFrame are required');
+    }
+    const res = superposeTransform(mobileFrame.coords, referenceFrame.coords, options);
+    return transformFrame(mobileFrame, res.transform);
 }
 
 /**
@@ -1225,7 +1295,8 @@ window.py2Dmol = {
     fetch: fetchStructure, fetchBinary: fetchBinaryStructure,
     frameFromText, framesFromText, framesFromTextAsync,
     frameFromBinary: frameFromText, framesFromBinary: framesFromText,
-    prewarmWorkers, workerStats, superpose, paeFromJSON,
+    prewarmWorkers, workerStats, superpose, superposeTransform,
+    superposeFrame, transformFrame, paeFromJSON,
     version: 1,
 };
 

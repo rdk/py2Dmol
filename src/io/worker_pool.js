@@ -497,11 +497,13 @@ function _py2dmolWorkerMain() {
                 const x = R[0] * a.x + R[1] * a.y + R[2] * a.z + t[0];
                 const y = R[3] * a.x + R[4] * a.y + R[5] * a.z + t[1];
                 const z = R[6] * a.x + R[7] * a.y + R[8] * a.z + t[2];
-                out.push({
+                const copy = {
                     record: a.record, atomName: a.atomName, resName: a.resName,
                     chain: suf ? (a.chain + suf) : a.chain, resSeq: a.resSeq,
                     x, y, z, b: a.b, element: a.element, res_name: a.resName, res_seq: a.resSeq,
-                });
+                };
+                if (a.altLoc) copy.altLoc = a.altLoc;
+                out.push(copy);
             }
         }
         return out;
@@ -808,6 +810,7 @@ function _py2dmolWorkerMain() {
         };
         extractMeta(loops);
 
+        const wantHeavy = !!(opts && (opts.keepHeavyAtoms || opts.keepBackbone));
         const idxRecord = headerMap['_atom_site.group_PDB'] >= 0 ? headerMap['_atom_site.group_PDB'] : -1;
         const idxAtomName = headerMap['_atom_site.label_atom_id'] >= 0 ? headerMap['_atom_site.label_atom_id'] : -1;
         const idxResName = headerMap['_atom_site.label_comp_id'] >= 0 ? headerMap['_atom_site.label_comp_id'] : -1;
@@ -821,16 +824,19 @@ function _py2dmolWorkerMain() {
         const idxZ = headerMap['_atom_site.Cartn_z'] >= 0 ? headerMap['_atom_site.Cartn_z'] : -1;
         const idxB = headerMap['_atom_site.B_iso_or_equiv'] >= 0 ? headerMap['_atom_site.B_iso_or_equiv'] : -1;
         const idxElement = headerMap['_atom_site.type_symbol'] >= 0 ? headerMap['_atom_site.type_symbol'] : -1;
+        const idxAltId = (wantHeavy && headerMap['_atom_site.label_alt_id'] >= 0) ? headerMap['_atom_site.label_alt_id'] : -1;
         const idxModelID = modelIDKey && headerMap[modelIDKey] >= 0 ? headerMap[modelIDKey] : -1;
         const idxEntity = smallEntities.size && headerMap['_atom_site.label_entity_id'] >= 0 ? headerMap['_atom_site.label_entity_id'] : -1;
 
         const minReqLen = Math.max(idxX, idxY, idxZ, idxChain, idxResSeq, idxResName, idxAtomName) + 1;
-        const strIdx = [idxRecord, idxAtomName, idxResName, idxChain, idxElement, idxEntity];
+        const strIdx = idxAltId >= 0
+            ? [idxRecord, idxAtomName, idxResName, idxChain, idxElement, idxEntity, idxAltId]
+            : [idxRecord, idxAtomName, idxResName, idxChain, idxElement, idxEntity];
         const numIdx = [idxResSeq, idxAuthSeq, idxX, idxY, idxZ, idxB, idxModelID];
         let maxWanted = -1;
         for (const w of strIdx) if (w >= 0 && w > maxWanted) maxWanted = w;
         for (const w of numIdx) if (w >= 0 && w > maxWanted) maxWanted = w;
-        const dropAfter = (idxAtomName >= 0 && idxResName >= 0) ? (Math.max(idxAtomName, idxResName, idxEntity) + 1) : -1;
+        const dropAfter = (!wantHeavy && idxAtomName >= 0 && idxResName >= 0) ? (Math.max(idxAtomName, idxResName, idxEntity) + 1) : -1;
         const wantMask = new Uint8Array(Math.max(0, maxWanted + 1));
         for (const w of strIdx) if (w >= 0) wantMask[w] = 1;
         for (const w of numIdx) if (w >= 0) wantMask[w] = 2;
@@ -859,6 +865,8 @@ function _py2dmolWorkerMain() {
             if (lineLen > 0 && text.charCodeAt(lineStart) === 59) continue;
             const nCols = readCIFAtomFast(text, lineStart, end, wantMask, values, numValues, dropAfter, idxRecord, idxAtomName, idxResName, idxEntity, smallEntities);
             if (nCols === -1 || nCols < minReqLen) continue;
+            const rn = (idxResName >= 0 && idxResName < nCols) ? values[idxResName] : '';
+            if (dropAfter < 0 && WATER_RES.has(rn)) continue;
             if (idxModelID >= 0 && idxModelID < nCols) {
                 const mv = numValues[idxModelID];
                 const nm = (mv === mv && mv) ? mv : modelID;
@@ -868,14 +876,13 @@ function _py2dmolWorkerMain() {
                 curArr = modelMap.get(modelID);
                 if (!curArr) { curArr = []; modelMap.set(modelID, curArr); }
             }
-            const rn = (idxResName >= 0 && idxResName < nCols) ? values[idxResName] : '';
             let rs = 0;
             if (idxResSeq >= 0 && idxResSeq < nCols) {
                 const v = numValues[idxResSeq];
                 if (v === v) rs = v || 0;
                 else if (idxAuthSeq >= 0 && idxAuthSeq < nCols) { const va = numValues[idxAuthSeq]; rs = (va === va) ? (va || 0) : 0; }
             }
-            curArr.push({
+            const atomObj = {
                 record: (idxRecord >= 0 && idxRecord < nCols) ? values[idxRecord] : 'ATOM',
                 atomName: (idxAtomName >= 0 && idxAtomName < nCols) ? values[idxAtomName] : '',
                 resName: rn,
@@ -887,7 +894,12 @@ function _py2dmolWorkerMain() {
                 b: (idxB >= 0 && idxB < nCols) ? (numValues[idxB] || 0) : 0,
                 element: (idxElement >= 0 && idxElement < nCols) ? values[idxElement] : '',
                 res_name: rn, res_seq: rs,
-            });
+            };
+            if (idxAltId >= 0 && idxAltId < nCols) {
+                const av = values[idxAltId];
+                if (av && av !== '.' && av !== '?') atomObj.altLoc = av;
+            }
+            curArr.push(atomObj);
         }
         let models = Array.from(modelMap.keys()).sort((a, b) => a - b).map((id) => modelMap.get(id));
         return _convertWorkerModels(models, text, loops, structConn, chemCompBondMap, chemCompMap, opts);
@@ -992,6 +1004,7 @@ function _py2dmolWorkerMain() {
 
         const atomSite = block.getCategory('atom_site');
         if (!atomSite || !atomSite.rowCount) return { error: 'empty' };
+        const wantHeavy = !!(opts && (opts.keepHeavyAtoms || opts.keepBackbone));
         const rowCount = atomSite.rowCount;
         const cRec = atomSite.getColumn('group_PDB'), cAtom = atomSite.getColumn('label_atom_id');
         const cRes = atomSite.getColumn('label_comp_id');
@@ -1000,12 +1013,13 @@ function _py2dmolWorkerMain() {
         const cAuthSeq = atomSite.getColumn('auth_seq_id');
         const cX = atomSite.getColumn('Cartn_x'), cY = atomSite.getColumn('Cartn_y'), cZ = atomSite.getColumn('Cartn_z');
         const cB = atomSite.getColumn('B_iso_or_equiv'), cEl = atomSite.getColumn('type_symbol');
+        const cAlt = wantHeavy ? atomSite.getColumn('label_alt_id') : null;
         const cMod = atomSite.getColumn('pdbx_PDB_model_num') || atomSite.getColumn('model_no');
         const cEnt = smallEntities.size ? atomSite.getColumn('label_entity_id') : null;
 
         const getDict = (col) => (col && typeof col.toStringDictionary === 'function') ? col.toStringDictionary() : null;
         const dRec = getDict(cRec), dAtom = getDict(cAtom), dRes = getDict(cRes);
-        const dCh = getDict(cCh), dEl = getDict(cEl), dEnt = getDict(cEnt);
+        const dCh = getDict(cCh), dEl = getDict(cEl), dAlt = getDict(cAlt), dEnt = getDict(cEnt);
         const xArr = cX ? cX.toFloat32Array() : null, yArr = cY ? cY.toFloat32Array() : null, zArr = cZ ? cZ.toFloat32Array() : null;
         const bArr = cB ? cB.toFloat32Array() : null, bMask = cB ? cB.mask() : null;
         const seqArr = cSeq ? cSeq.toInt32Array() : null, seqMask = cSeq ? cSeq.mask() : null;
@@ -1043,7 +1057,7 @@ function _py2dmolWorkerMain() {
             const rnFallback = rTag ? '' : (dRes ? dRes.values[dRes.indices[i]] : (cRes ? cRes.str(i) : ''));
             if (rTag === 1 || rnFallback === 'HOH') continue;
             const rStdTag = rTag || (rnFallback === 'PRO' ? 2 : (STD_AA.has(rnFallback) ? 3 : 0));
-            if (rStdTag >= 2 && cAtom) {
+            if (!wantHeavy && rStdTag >= 2 && cAtom) {
                 const aTag = atomTags ? atomTags[dAtom.indices[i]] : (() => {
                     const an = cAtom.str(i);
                     return an === 'N' ? 1 : ((an === 'C' || an === 'O' || an === 'OXT') ? 2 : 0);
@@ -1072,11 +1086,16 @@ function _py2dmolWorkerMain() {
             const ch = dCh ? dCh.values[dCh.indices[i]] : (cCh ? cCh.str(i) : '');
             const el = dEl ? dEl.values[dEl.indices[i]] : (cEl ? cEl.str(i) : '');
             const bv = bArr ? ((!bMask || bMask[i] === 0) ? (bArr[i] || 0) : 0) : 0;
-            curArr.push({
+            const atomObj = {
                 record: rec, atomName: an, resName: rn, chain: ch, resSeq: rs,
                 x: xArr ? (xArr[i] || 0) : 0, y: yArr ? (yArr[i] || 0) : 0, z: zArr ? (zArr[i] || 0) : 0,
                 b: bv, element: el, res_name: rn, res_seq: rs,
-            });
+            };
+            if (cAlt) {
+                const av = dAlt ? dAlt.values[dAlt.indices[i]] : cAlt.str(i);
+                if (av && av !== '.' && av !== '?') atomObj.altLoc = av;
+            }
+            curArr.push(atomObj);
         }
         const models = Array.from(modelMap.keys()).sort((a, b) => a - b).map((id) => modelMap.get(id));
         return _convertWorkerModels(models, '', loops, structConn, chemCompBondMap, chemCompMap, opts);
@@ -1088,6 +1107,24 @@ function _py2dmolWorkerMain() {
             const ops = extractBiounit(text, loops);
             if (ops && ops.length) models = models.map((m) => applyBiounit(m, ops));
         }
+
+        const wantHeavy = !!(opts && (opts.keepHeavyAtoms || opts.keepBackbone));
+        const isHeavyAtom = (a) => {
+            const el = (a.element || '').trim().toUpperCase();
+            if (el) return el !== 'H' && el !== 'D';
+            const nm = a.atomName || '';
+            return !(/^H\d*$|^H[A-Z0-9]+$/.test(nm) || /^[0-9]+[HD]/.test(nm));
+        };
+        const primaryAltOf = (atoms) => {
+            let best = null;
+            for (let i = 0; i < atoms.length; i++) {
+                const alt = atoms[i].altLoc;
+                if (alt && alt !== '.' && alt !== '?' && alt !== ' ') {
+                    if (best === null || alt < best) best = alt;
+                }
+            }
+            return best;
+        };
 
         const packedFrames = [];
         const transferSet = new Set();
@@ -1225,6 +1262,24 @@ function _py2dmolWorkerMain() {
 
             const coordsTmp = [], chainsTmp = [], typesTmp = [], namesTmp = [], resNumsTmp = [], elemsTmp = [], plddtTmp = [];
             const ligandIdx = [], ligChainAtoms = new Map(), scEntries = [];
+            const heavyOut = wantHeavy ? { coords: [], owners: [], chains: [], chainNames: [], chainMap: new Map() } : null;
+            const appendSingleHeavy = (a, ownerPos, fbChain, primAlt) => {
+                if (!heavyOut || !isHeavyAtom(a)) return;
+                const alt = a.altLoc;
+                if (alt && alt !== '.' && alt !== '?' && alt !== ' ' && primAlt && alt !== primAlt) return;
+                if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(a.z)) return;
+                const ch = (a.chain !== undefined && a.chain !== '') ? String(a.chain) : String(fbChain || 'A');
+                let cid = heavyOut.chainMap.get(ch);
+                if (cid === undefined) { cid = heavyOut.chainNames.length; heavyOut.chainNames.push(ch); heavyOut.chainMap.set(ch, cid); }
+                heavyOut.coords.push(a.x, a.y, a.z);
+                heavyOut.owners.push(ownerPos);
+                heavyOut.chains.push(cid);
+            };
+            const appendResHeavy = (atomsList, ownerPos, fbChain) => {
+                if (!heavyOut || !atomsList || !atomsList.length) return;
+                const pAlt = primaryAltOf(atomsList);
+                for (let ai = 0; ai < atomsList.length; ai++) appendSingleHeavy(atomsList[ai], ownerPos, fbChain, pAlt);
+            };
             const wantPolyIds = structConn.length > 0;
             const atomIdToIdx = new Map(), chainSeqToIndices = new Map();
             let validBCount = 0;
@@ -1246,6 +1301,7 @@ function _py2dmolWorkerMain() {
                         elemsTmp.push(''); addB(ca.b);
                         if (wantPolyIds) atomIdToIdx.set(ca.chain + ':' + ca.resSeq + ':' + ca.atomName, idx);
                         scEntries.push({ pos: idx, residue: r, nucleic: false });
+                        if (heavyOut) appendResHeavy(r.atoms, idx, ca.chain);
                     }
                     continue;
                 } else if (nt) {
@@ -1258,10 +1314,12 @@ function _py2dmolWorkerMain() {
                         elemsTmp.push(''); addB(c4.b);
                         if (wantPolyIds) atomIdToIdx.set(c4.chain + ':' + c4.resSeq + ':' + primed(c4.atomName), idx);
                         scEntries.push({ pos: idx, residue: r, nucleic: true });
+                        if (heavyOut) appendResHeavy(r.atoms, idx, c4.chain);
                     }
                     continue;
                 }
                 const list = [];
+                const ligAlt = heavyOut ? primaryAltOf(r.atoms) : null;
                 for (let ai = 0; ai < r.atoms.length; ai++) {
                     const a = r.atoms[ai];
                     const el = (a.element || '').toUpperCase();
@@ -1272,6 +1330,7 @@ function _py2dmolWorkerMain() {
                     chainsTmp.push(a.chain); typesTmp.push(3);
                     namesTmp.push(a.resName); resNumsTmp.push(a.resSeq);
                     elemsTmp.push(a.element || ''); addB(a.b);
+                    if (heavyOut) appendSingleHeavy(a, idx, a.chain, ligAlt);
                     ligandIdx.push(idx);
                     atomIdToIdx.set(a.chain + ':' + a.resSeq + ':' + a.atomName, idx);
                     const csk = a.chain + ':' + a.resSeq;
@@ -1412,6 +1471,16 @@ function _py2dmolWorkerMain() {
                 keptCov = covalentLinks.filter(([a, b, na, nb]) => (!na || known.has(a + ':' + na)) && (!nb || known.has(b + ':' + nb)));
             }
 
+            let heavyAtoms = null;
+            if (heavyOut && heavyOut.owners.length > 0) {
+                heavyAtoms = {
+                    coords: new Float32Array(heavyOut.coords),
+                    owners: new Int32Array(heavyOut.owners),
+                    chains: new Uint16Array(heavyOut.chains),
+                    chainNames: heavyOut.chainNames,
+                };
+            }
+
             addTransfer(coordsFlat); addTransfer(resNums); addTransfer(typeCodes);
             addTransfer(plddts); addTransfer(chP.idx); addTransfer(nmP.idx); addTransfer(elP.idx);
             addTransfer(bondsFlat);
@@ -1419,12 +1488,15 @@ function _py2dmolWorkerMain() {
                 addTransfer(sidechains.pos); addTransfer(sidechains.frameOf); addTransfer(sidechains.coef);
                 addTransfer(sidechains.bonds); addTransfer(sidechains.toBackbone); addTransfer(sidechains.onBackbone);
             }
+            if (heavyAtoms) {
+                addTransfer(heavyAtoms.coords); addTransfer(heavyAtoms.owners); addTransfer(heavyAtoms.chains);
+            }
             packedFrames.push({
                 n, coordsFlat, resNums, typeCodes, plddts,
                 chainIdx: chP.idx, chainDict: chP.dict,
                 nameIdx: nmP.idx, nameDict: nmP.dict,
                 elemIdx: elP.idx, elemDict: elP.dict,
-                bondsFlat, sidechains, covalentLinks: keptCov && keptCov.length ? keptCov : null,
+                bondsFlat, sidechains, heavyAtoms, covalentLinks: keptCov && keptCov.length ? keptCov : null,
             });
         }
         return { frames: packedFrames, transfers: Array.from(transferSet) };
@@ -1463,12 +1535,72 @@ function _py2dmolWorkerMain() {
         return { n, frames, summary: cx, transfers: [coordsF32.buffer, frames.buffer, cx.buffer] };
     }
 
+    const WEIGHT_CACHE = new Map();
+    const MAX_WEIGHT_CACHE = 4;
+    function cacheWeights(key, val) {
+        if (WEIGHT_CACHE.has(key)) WEIGHT_CACHE.delete(key);
+        WEIGHT_CACHE.set(key, val);
+        while (WEIGHT_CACHE.size > MAX_WEIGHT_CACHE) {
+            WEIGHT_CACHE.delete(WEIGHT_CACHE.keys().next().value);
+        }
+    }
+
     self.onmessage = function (ev) {
         const msg = ev.data || {};
         const id = msg.id;
         try {
             if (msg.cmd === 'ping') {
                 self.postMessage({ id, ok: true });
+                return;
+            }
+            if (msg.cmd === 'buildSurface') {
+                if (typeof surfaceMesher === 'undefined' || !surfaceMesher || typeof surfaceMesher.buildGaussianSurface !== 'function') {
+                    self.postMessage({ id, ok: true, needMainThread: true, reason: 'no-surface-mesher' });
+                    return;
+                }
+                const mesh = surfaceMesher.buildGaussianSurface(msg.atomData, msg.opts);
+                if (!mesh) {
+                    self.postMessage({ id, ok: true, mesh: null, transferBytes: 0 });
+                    return;
+                }
+                const tfs = [mesh.positions.buffer, mesh.normalsOct.buffer, mesh.enclosure.buffer, mesh.resIds.buffer, mesh.indices.buffer];
+                let transferBytes = 0;
+                for (let i = 0; i < tfs.length; i++) transferBytes += tfs[i].byteLength;
+                self.postMessage({ id, ok: true, mesh, transferBytes }, tfs);
+                return;
+            }
+            if (msg.cmd === 'projectToSurface') {
+                if (typeof surfaceMesher === 'undefined' || !surfaceMesher || typeof surfaceMesher.projectPointsToSurface !== 'function') {
+                    self.postMessage({ id, ok: true, needMainThread: true, reason: 'no-surface-mesher' });
+                    return;
+                }
+                const cacheKey = msg.cacheKey ? String(msg.cacheKey) : '';
+                const cachedW = cacheKey ? WEIGHT_CACHE.get(cacheKey) : null;
+                if (cacheKey && !cachedW && (!msg.surfPositions || !msg.cloudPositions)) {
+                    self.postMessage({ id, ok: true, cacheMiss: true });
+                    return;
+                }
+                const projOpts = Object.assign({}, msg.opts || {});
+                if (cachedW) {
+                    cacheWeights(cacheKey, cachedW);
+                    projOpts.weights = cachedW;
+                } else if (cacheKey) {
+                    projOpts.returnWeights = true;
+                }
+                const out = surfaceMesher.projectPointsToSurface(
+                    msg.surfPositions || new Float32Array((cachedW ? cachedW.vCount : 0) * 3),
+                    msg.surfCentre,
+                    msg.cloudPositions,
+                    msg.cloudValues,
+                    projOpts
+                );
+                if (!out || !out.values) {
+                    self.postMessage({ id, ok: true, values: null, transferBytes: 0 });
+                    return;
+                }
+                if (cacheKey && out.weights && !cachedW) cacheWeights(cacheKey, out.weights);
+                const tfs = [out.values.buffer];
+                self.postMessage({ id, ok: true, values: out.values, transferBytes: out.values.byteLength }, tfs);
                 return;
             }
             if (msg.cmd === 'parseAndConvert') {
@@ -1555,7 +1687,10 @@ function _createPy2dmolWorkerPool() {
         const bcifInit = (typeof _py2dmolInitBcifLite === 'function')
             ? 'var bcifLite = (' + _py2dmolInitBcifLite.toString() + ')();\n'
             : '';
-        const src = bcifInit + '(' + _py2dmolWorkerMain.toString() + ')();';
+        const mesherInit = (typeof _py2dmolInitSurfaceMesher === 'function')
+            ? 'var surfaceMesher = (' + _py2dmolInitSurfaceMesher.toString() + ')();\n'
+            : '';
+        const src = bcifInit + mesherInit + '(' + _py2dmolWorkerMain.toString() + ')();';
         const blob = new Blob([src], { type: 'application/javascript' });
         blobUrl = URL.createObjectURL(blob);
         return blobUrl;
@@ -1719,12 +1854,23 @@ function _createPy2dmolWorkerPool() {
                 names: s.names, elements: s.elements, onBackbone: s.onBackbone,
             };
         }
+        let heavyAtoms = null;
+        if (wf.heavyAtoms && wf.heavyAtoms.owners && wf.heavyAtoms.owners.length > 0) {
+            const h = wf.heavyAtoms;
+            heavyAtoms = {
+                coords: h.coords,
+                owners: h.owners,
+                chains: h.chains,
+                chainNames: h.chainNames || [],
+            };
+        }
         const frame = {
             coordsFlat: cf,
             chains, position_types: posTypes, position_names: posNames,
             residue_numbers: resNums, position_elements: posElems,
             plddts, pae: null, bonds, sidechains,
         };
+        if (heavyAtoms) frame.heavyAtoms = heavyAtoms;
         if (wf.covalentLinks) frame.covalentLinks = wf.covalentLinks;
         // Materialize legacy nested [x, y, z] array lazily only when a consumer accesses .coords.
         Object.defineProperty(frame, 'coords', {
@@ -1743,9 +1889,15 @@ function _createPy2dmolWorkerPool() {
         return frame;
     }
 
+    const knownProjectionKeys = new Set();
+
     async function parseTextAsync(text, opts, mainFallbackFn) {
         const isBin = typeof isBinaryCifInput === 'function' && isBinaryCifInput(text);
         const useWorker = !(opts && opts.noWorker) && updateSupported();
+        const workerOpts = opts ? {
+            biounit: opts.biounit !== false,
+            keepHeavyAtoms: !!(opts.keepHeavyAtoms || opts.keepBackbone),
+        } : {};
         if (useWorker) {
             try {
                 let res;
@@ -1755,13 +1907,13 @@ function _createPy2dmolWorkerPool() {
                     copy.set(srcView);
                     res = await runTask('parseAndConvert', {
                         bcifBytes: copy,
-                        opts: opts ? { biounit: opts.biounit !== false } : {},
+                        opts: workerOpts,
                         verifyTransfer: !!(opts && opts.verifyTransfer),
                     }, [copy.buffer]);
                 } else {
                     res = await runTask('parseAndConvert', {
                         text,
-                        opts: opts ? { biounit: opts.biounit !== false } : {},
+                        opts: workerOpts,
                         verifyTransfer: !!(opts && opts.verifyTransfer),
                     });
                 }
@@ -1792,6 +1944,85 @@ function _createPy2dmolWorkerPool() {
         }
     }
 
+    async function buildSurfaceAsync(atomData, opts) {
+        if (!atomData || !atomData.coords || !atomData.coords.length) return null;
+        const mesher = (typeof window !== 'undefined') ? window.py2dmolSurfaceMesher : null;
+        if (!(opts && opts.noWorker) && updateSupported()) {
+            try {
+                const cCopy = new Float32Array(atomData.coords);
+                const oCopy = new Int32Array(atomData.owners || []);
+                const chCopy = new Uint16Array(atomData.chains || []);
+                const tfs = [cCopy.buffer, oCopy.buffer, chCopy.buffer].filter((b) => b.byteLength > 0);
+                const res = await runTask('buildSurface', {
+                    atomData: {
+                        coords: cCopy,
+                        owners: oCopy,
+                        chains: chCopy,
+                        chainNames: atomData.chainNames || [],
+                        caOnly: !!atomData.caOnly,
+                        nResidues: atomData.nResidues | 0,
+                    },
+                    opts: opts || {},
+                }, tfs);
+                if (!res.needMainThread) return res.mesh || null;
+            } catch (_) {
+                // Fall through to synchronous main-thread mesher on CSP / worker failure.
+            }
+        }
+        stats.fallbackCount++;
+        return mesher ? mesher.buildGaussianSurface(atomData, opts) : null;
+    }
+
+    async function projectToSurfaceAsync(spec, opts) {
+        if (!spec || !spec.cloudValues) return null;
+        const mesher = (typeof window !== 'undefined') ? window.py2dmolSurfaceMesher : null;
+        const cacheKey = spec.cacheKey ? String(spec.cacheKey) : '';
+        const cv = spec.cloudValues instanceof Float32Array ? spec.cloudValues : new Float32Array(spec.cloudValues);
+        if (!(opts && opts.noWorker) && updateSupported()) {
+            try {
+                if (cacheKey && knownProjectionKeys.has(cacheKey)) {
+                    const valCopy = new Float32Array(cv);
+                    const fastRes = await runTask('projectToSurface', {
+                        cacheKey,
+                        surfCentre: spec.surfCentre || [0, 0, 0],
+                        cloudValues: valCopy,
+                        opts: opts || {},
+                    }, valCopy.buffer.byteLength > 0 ? [valCopy.buffer] : []);
+                    if (!fastRes.needMainThread && !fastRes.cacheMiss) {
+                        return fastRes.values || null;
+                    }
+                }
+                if (spec.surfPositions && spec.cloudPositions) {
+                    const spCopy = new Float32Array(spec.surfPositions);
+                    const cpCopy = new Float32Array(spec.cloudPositions);
+                    const valCopy = new Float32Array(cv);
+                    const tfs = [spCopy.buffer, cpCopy.buffer, valCopy.buffer].filter((b) => b.byteLength > 0);
+                    const res = await runTask('projectToSurface', {
+                        cacheKey,
+                        surfPositions: spCopy,
+                        surfCentre: spec.surfCentre || [0, 0, 0],
+                        cloudPositions: cpCopy,
+                        cloudValues: valCopy,
+                        opts: opts || {},
+                    }, tfs);
+                    if (!res.needMainThread) {
+                        if (cacheKey) {
+                            if (knownProjectionKeys.size > 12) knownProjectionKeys.clear();
+                            knownProjectionKeys.add(cacheKey);
+                        }
+                        return res.values || null;
+                    }
+                }
+            } catch (_) {
+                // Fall through cleanly to main-thread IDW projection.
+            }
+        }
+        stats.fallbackCount++;
+        if (!mesher || !spec.surfPositions || !spec.cloudPositions) return null;
+        const out = mesher.projectPointsToSurface(spec.surfPositions, spec.surfCentre, spec.cloudPositions, cv, opts);
+        return out ? out.values : null;
+    }
+
     function terminate() {
         while (workers.length) {
             const slot = workers.pop();
@@ -1799,6 +2030,7 @@ function _createPy2dmolWorkerPool() {
             slot.pending.clear();
         }
         stats.activeWorkers = 0;
+        knownProjectionKeys.clear();
         if (blobUrl) {
             try { URL.revokeObjectURL(blobUrl); } catch (_) {}
             blobUrl = null;
@@ -1812,6 +2044,8 @@ function _createPy2dmolWorkerPool() {
         runTask,
         parseTextAsync,
         computeGeometryAsync,
+        buildSurfaceAsync,
+        projectToSurfaceAsync,
         terminate,
         getStats: () => Object.assign({}, stats, { poolSize: workers.length }),
         resetStats: () => {

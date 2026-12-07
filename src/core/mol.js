@@ -528,7 +528,11 @@ function setViewSpan(viewerState, half) {
     viewerState.extent = e;
     viewerState.extentAspect = { x: half.x / e, y: half.y / e };
 }
-if (typeof window !== 'undefined') window.py2dmolSetViewSpan = setViewSpan;
+if (typeof window !== 'undefined') {
+    window.py2dmolSetViewSpan = setViewSpan;
+    window.py2dmolHalfSpanOf = halfSpanOf;
+    window.py2dmolFocalLengthFor = focalLengthFor;
+}
 
 // 'object' only means anything with more than one object merged in, and is what
 // 'auto' resolves to there - see setCoords.
@@ -2172,6 +2176,14 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             py2dmolScheduler.unregister(this);
             const gpu = (typeof window !== 'undefined') ? window.py2dmolCartoonGPU : null;
             if (gpu && typeof gpu.releaseOwner === 'function') gpu.releaseOwner(this);
+            const layers = (typeof window !== 'undefined') ? window.py2dmolLayers : null;
+            if (layers && typeof layers.releaseOwner === 'function') layers.releaseOwner(this);
+            if (this._cameraListeners) {
+                for (const entry of this._cameraListeners) {
+                    if (entry && entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+                }
+                this._cameraListeners = null;
+            }
             if (typeof window !== 'undefined' && window.py2dmol_viewers && this.viewerId) {
                 const reg = window.py2dmol_viewers[this.viewerId];
                 if (reg && reg.renderer === this) delete window.py2dmol_viewers[this.viewerId];
@@ -2657,6 +2669,9 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 // autoscroll and swallows the drag.
                 this.isPanning = (e.button === 1) || e.metaKey || e.ctrlKey;
                 if (this.isPanning) e.preventDefault();
+                if (typeof window !== 'undefined' && window.py2dmolOrient && window.py2dmolOrient.cancelOrient) {
+                    window.py2dmolOrient.cancelOrient(this);
+                }
 
                 this.isDragging = true;
                 this.spinVelocityX = 0;
@@ -2881,6 +2896,9 @@ function initializePy2DmolViewer(containerElement, viewerId) {
 
             this.canvas.addEventListener('wheel', (e) => {
                 e.preventDefault();
+                if (typeof window !== 'undefined' && window.py2dmolOrient && window.py2dmolOrient.cancelOrient) {
+                    window.py2dmolOrient.cancelOrient(this);
+                }
                 this.isZooming = true;
                 this.viewerState.zoom *= (1 - e.deltaY * 0.001);
                 this.viewerState.zoom = Math.max(0.1, Math.min(5, this.viewerState.zoom));
@@ -2912,6 +2930,9 @@ function initializePy2DmolViewer(containerElement, viewerId) {
 
             this.canvas.addEventListener('touchstart', (e) => {
                 e.preventDefault(); // Prevent page scroll
+                if (typeof window !== 'undefined' && window.py2dmolOrient && window.py2dmolOrient.cancelOrient) {
+                    window.py2dmolOrient.cancelOrient(this);
+                }
 
                 if (e.touches.length === 1) {
                     // Start of a drag
@@ -4619,8 +4640,41 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 && typeof align_a_to_b === 'function') {
                 const prev = object.frames[newFrameIndex - 1];
                 if (prev && prev.coords && prev.coords.length === data.coords.length) {
-                    data.coords = align_a_to_b(data.coords, data.coords, prev.coords,
-                        data.allow_reflection === true);
+                    if (typeof kabschRigidTransform === 'function' && typeof applyRigidTransformPoints === 'function') {
+                        const xf = kabschRigidTransform(data.coords, prev.coords, data.allow_reflection === true);
+                        data.coords = applyRigidTransformPoints(data.coords, xf);
+                        const u = xf.u, t = xf.t;
+                        if (data.sidechains && data.sidechains.frameOf && data.sidechains.coef) {
+                            const fo = data.sidechains.frameOf;
+                            let loose = false;
+                            for (let k = 0; k < fo.length; k++) if (fo[k] === -1) { loose = true; break; }
+                            if (loose) {
+                                const coef = Float32Array.from(data.sidechains.coef);
+                                for (let k = 0; k < fo.length; k++) {
+                                    if (fo[k] !== -1) continue;
+                                    const x = coef[k * 3], y = coef[k * 3 + 1], z = coef[k * 3 + 2];
+                                    coef[k * 3] = u[0] * x + u[1] * y + u[2] * z;
+                                    coef[k * 3 + 1] = u[3] * x + u[4] * y + u[5] * z;
+                                    coef[k * 3 + 2] = u[6] * x + u[7] * y + u[8] * z;
+                                }
+                                data.sidechains = Object.assign({}, data.sidechains, { coef });
+                            }
+                        }
+                        if (data.heavyAtoms && data.heavyAtoms.coords && data.heavyAtoms.coords.length) {
+                            const src = data.heavyAtoms.coords;
+                            const dst = new Float32Array(src.length);
+                            for (let k = 0; k + 2 < src.length; k += 3) {
+                                const x = src[k], y = src[k + 1], z = src[k + 2];
+                                dst[k] = t[0] + u[0] * x + u[1] * y + u[2] * z;
+                                dst[k + 1] = t[1] + u[3] * x + u[4] * y + u[5] * z;
+                                dst[k + 2] = t[2] + u[6] * x + u[7] * y + u[8] * z;
+                            }
+                            data.heavyAtoms = Object.assign({}, data.heavyAtoms, { coords: dst });
+                        }
+                    } else {
+                        data.coords = align_a_to_b(data.coords, data.coords, prev.coords,
+                            data.allow_reflection === true);
+                    }
                 }
             }
 
@@ -5505,6 +5559,43 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             }
         }
 
+        _remapHeavyAtoms(heavy, selectedIndices) {
+            if (!heavy || !heavy.coords || !heavy.owners || !heavy.owners.length) return null;
+            const renumber = new Map();
+            for (let i = 0; i < selectedIndices.length; i++) renumber.set(selectedIndices[i], i);
+            const srcCoords = heavy.coords;
+            const srcOwners = heavy.owners;
+            const srcChains = heavy.chains;
+            const srcChainNames = heavy.chainNames || [];
+            const outCoords = [];
+            const outOwners = [];
+            const outChains = [];
+            const chainDict = [];
+            const chainRemap = new Map();
+            for (let k = 0; k < srcOwners.length; k++) {
+                const mappedOwner = renumber.get(srcOwners[k]);
+                if (mappedOwner === undefined) continue;
+                const k3 = k * 3;
+                outCoords.push(srcCoords[k3], srcCoords[k3 + 1], srcCoords[k3 + 2]);
+                outOwners.push(mappedOwner);
+                const oldCid = srcChains ? srcChains[k] : 0;
+                let newCid = chainRemap.get(oldCid);
+                if (newCid === undefined) {
+                    newCid = chainDict.length;
+                    chainDict.push(srcChainNames[oldCid] !== undefined ? srcChainNames[oldCid] : 'A');
+                    chainRemap.set(oldCid, newCid);
+                }
+                outChains.push(newCid);
+            }
+            if (!outOwners.length) return null;
+            return {
+                coords: new Float32Array(outCoords),
+                owners: new Int32Array(outOwners),
+                chains: new Uint16Array(outChains),
+                chainNames: chainDict,
+            };
+        }
+
         _remapSidechains(sc, selectedIndices, srcCoords, dstCoords) {
             if (!sc || !sc.pos || !sc.pos.length) return null;
             const renumber = new Map();
@@ -6038,6 +6129,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
 
             extractedFrame.sidechains = this._remapSidechains(
                 frame.sidechains, selectedIndices, frame.coords, extractedFrame.coords);
+            extractedFrame.heavyAtoms = this._remapHeavyAtoms(frame.heavyAtoms, selectedIndices);
 
             // Filter PAE matrix if present (use resolved PAE data)
             // PAE can be Uint8Array (flattened, scaled x8) or 2D array (legacy)
@@ -7245,6 +7337,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             const sourceFrames = [];
             const sourceAutoColors = [];
             const sideRows = [];
+            const heavyRows = [];
             let firstPae;
 
             for (const name of list) {
@@ -7295,6 +7388,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                     bonds.push([b[0] + offset, b[1] + offset]);
                 }
                 sideRows.push({ table: frame.sidechains || null, offset });
+                heavyRows.push({ heavy: frame.heavyAtoms || null, offset, name });
                 if (firstPae === undefined) firstPae = frame.pae || null;
                 // EACH OBJECT RESOLVES ITS OWN AUTO COLOUR, from its own
                 // chains and its own PAE - a monomer rainbows, a complex
@@ -7331,6 +7425,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 pae,
                 bonds: bonds.length > 0 ? bonds : null,
                 sidechains: this._mergeSidechainTables(sideRows),
+                heavyAtoms: this._mergeHeavyAtoms(heavyRows),
                 sourceIdMap,
                 sourceNames,
                 sourceOffsets,
@@ -7338,6 +7433,47 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 sourceAutoColors,
                 autoColor
             };
+        }
+
+        _mergeHeavyAtoms(parts) {
+            const live = parts.filter(p => p.heavy && p.heavy.coords && p.heavy.owners && p.heavy.owners.length);
+            if (!live.length) return null;
+            if (live.length === 1 && live[0].offset === 0) return live[0].heavy;
+            let total = 0;
+            for (const p of live) total += p.heavy.owners.length;
+            const coords = new Float32Array(total * 3);
+            const owners = new Int32Array(total);
+            const chains = new Uint16Array(total);
+            const chainNames = [];
+            const chainMap = new Map();
+            const multi = parts.length > 1;
+            let cursor = 0;
+            for (const p of live) {
+                const h = p.heavy;
+                const m = h.owners.length;
+                coords.set(h.coords.subarray(0, m * 3), cursor * 3);
+                const srcNames = h.chainNames || [];
+                const cidRemap = new Uint16Array(Math.max(1, srcNames.length));
+                for (let ci = 0; ci < cidRemap.length; ci++) {
+                    const base = srcNames[ci] !== undefined ? srcNames[ci] : 'A';
+                    const key = multi ? `${p.name}:${base}` : base;
+                    let mapped = chainMap.get(key);
+                    if (mapped === undefined) {
+                        mapped = chainNames.length;
+                        chainNames.push(key);
+                        chainMap.set(key, mapped);
+                    }
+                    cidRemap[ci] = mapped;
+                }
+                const off = p.offset;
+                for (let k = 0; k < m; k++) {
+                    owners[cursor + k] = h.owners[k] + off;
+                    const oc = h.chains ? h.chains[k] : 0;
+                    chains[cursor + k] = oc < cidRemap.length ? cidRemap[oc] : 0;
+                }
+                cursor += m;
+            }
+            return { coords, owners, chains, chainNames };
         }
 
         /**
@@ -8113,6 +8249,18 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             this.isDragging = false;
             this.spinVelocityX = 0;
             this.spinVelocityY = 0;
+            this.clipAuto = null;
+            this.clipNear = null;
+            this.clipFar = null;
+            this.clipFade = 0.1;
+            if (this._syncClipButton) this._syncClipButton();
+            if (this._surfaceLayer || (this._pointLayers && this._pointLayers.size > 0)) {
+                this._surfaceLayer = null;
+                if (this._pointLayers) this._pointLayers.clear();
+                this._pointLayers = null;
+                const layers = (typeof window !== 'undefined') ? window.py2dmolLayers : null;
+                if (layers && typeof layers.releaseOwner === 'function') layers.releaseOwner(this);
+            }
 
             // Reset renderer state to defaults
             this.colorsNeedUpdate = true;
@@ -12292,17 +12440,27 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 if (object && object.totalPositions > 0) {
                     const s = object.globalCenterSum;
                     const tp = object.totalPositions;
+                    const xf = (!this.multiState || !this.multiState.enabled) ? object.alignTransform : null;
+                    const xt = xf && xf.t ? xf.t : null;
+                    const xu = xf && xf.u ? xf.u : null;
                     let gc = (this._gcObj === object) ? this._gcVal : null;
                     if (!gc || this._gcN !== tp || this._gcX !== s.x
-                        || this._gcY !== s.y || this._gcZ !== s.z) {
+                        || this._gcY !== s.y || this._gcZ !== s.z || this._gcXf !== xf) {
                         const inv = 1 / tp;
-                        gc = new Vec3(s.x * inv, s.y * inv, s.z * inv);
+                        const gx = s.x * inv, gy = s.y * inv, gz = s.z * inv;
+                        gc = (xt && xu)
+                            ? new Vec3(
+                                xt[0] + xu[0] * gx + xu[1] * gy + xu[2] * gz,
+                                xt[1] + xu[3] * gx + xu[4] * gy + xu[5] * gz,
+                                xt[2] + xu[6] * gx + xu[7] * gy + xu[8] * gz)
+                            : new Vec3(gx, gy, gz);
                         this._gcObj = object;
                         this._gcVal = gc;
                         this._gcN = tp;
                         this._gcX = s.x;
                         this._gcY = s.y;
                         this._gcZ = s.z;
+                        this._gcXf = xf;
                     }
                     c = gc;
                 } else {
@@ -12769,16 +12927,13 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             // behind it over a fifth of the pixels where the two overlap.
             // maxExtent is already the bounding radius of what is drawn; the
             // margin covers a capsule's bulge and a ribbon's thickness.
-            const R = ((framed && framed.maxExtent > 0) ? framed.maxExtent : 30) + 4;
+            const layers = (typeof window !== 'undefined') ? window.py2dmolLayers : null;
+            const layersActive = !!(layers && typeof layers.hasActiveLayers === 'function' && layers.hasActiveLayers(this));
+            const baseR = ((framed && framed.maxExtent > 0) ? framed.maxExtent : 30) + 4;
+            const R = (layersActive && typeof layers.expandRadius === 'function')
+                ? layers.expandRadius(this, baseR, framed) : baseR;
             const z = [-R, R];
             const keep = this.visiblePositions;
-            // ...AND EACH PAINTER DRAWS WITH ITS OWN STYLE'S SETTINGS. The
-            // thickness, the outline, the detail and the rest are single
-            // fields on the renderer holding whatever the style you last
-            // SELECTED left there - so with a tube object picked, the cartoon
-            // half of the picture was drawn with tube's numbers. Each style
-            // keeps its own set (see STYLE_SETTINGS); the frame installs one
-            // for each pass and puts back what it found.
             const keepStyle = this.style;
             this._keepStyleSettings(keepStyle);
             let prev = null;
@@ -12788,16 +12943,21 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 this.style = 'cartoon';
                 prev = this._installStyleProfile('cartoon');
                 const okC = G.render(this, ctx, displayWidth, displayHeight, colors,
-                    { keep: false, blit: false, z });
+                    { keep: false, blit: false, deferPresent: layersActive, z });
                 this.visiblePositions = this._styleMaskFor(tubeNames, 'tube', keep);
                 this.style = 'tube';
                 this._installStyleProfile('tube');
                 // ...and it only KEEPS the frame if there is one to keep
                 const okT = this._tubeGPUFrame(ctx, displayWidth, displayHeight,
-                    colors, object, { keep: !!okC, blit: true, z });
+                    colors, object, { keep: !!okC, blit: true, deferPresent: false, z });
                 // the tube declining after the cartoon drew would leave the
                 // frame on the offscreen canvas and never on the page
-                if (okC && !okT) G.blit(ctx);
+                if (okC && !okT) {
+                    if (layersActive && typeof layers.compositeDeferred === 'function') {
+                        layers.compositeDeferred(this, displayWidth, displayHeight, z);
+                    }
+                    G.blit(ctx);
+                }
                 drew = !!okC || !!okT;
                 // WHICH HALF DREW, for the probes: two painters that decline
                 // silently are indistinguishable from one that drew badly.
@@ -13426,6 +13586,9 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             this._renderToContext(this.ctx, this.displayWidth, this.displayHeight);
             this._hasRenderedFirstFrame = true;
             if (this._inkSkipped) this._scheduleSettle();
+            if (typeof this._onCameraRendered === 'function') {
+                this._onCameraRendered(reason);
+            }
         }
 
         // Core rendering logic - can render to any context (canvas, SVG, etc.)
@@ -14062,9 +14225,36 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             };
 
             // Check segment length
-            if (this.coords.length === 0 || this.segmentIndices.length === 0 || !this.currentObjectName) {
+            if (this._surfaceLayer && typeof this._syncSurfaceForCurrentFrame === 'function') {
+                this._syncSurfaceForCurrentFrame();
+            }
+            const layers = (typeof window !== 'undefined') ? window.py2dmolLayers : null;
+            const layersActive = !!(layers && typeof layers.hasActiveLayers === 'function' && layers.hasActiveLayers(this));
+            const hideCartoon = !!(this._surfaceLayer && this._surfaceLayer.enabled && this._surfaceLayer.hideCartoon);
+            if (this.coords.length === 0 || !this.currentObjectName) {
                 clearBg();
+                if (this.useGPU === true && !this.drawMode && layersActive
+                    && typeof layers.renderStandalone === 'function'
+                    && layers.renderStandalone(this, ctx, displayWidth, displayHeight)) {
+                    this.gpuDrewLastFrame = true;
+                    this._invalidateSelectionPreview();
+                    if (overlays) this._paintOverlays(ctx, this._exportPxScale || 1, true);
+                }
                 return;
+            }
+            if (this.segmentIndices.length === 0 || hideCartoon) {
+                if (this.useGPU === true && !this.drawMode && layersActive
+                    && typeof layers.renderStandalone === 'function'
+                    && layers.renderStandalone(this, ctx, displayWidth, displayHeight)) {
+                    this.gpuDrewLastFrame = true;
+                    this._invalidateSelectionPreview();
+                    if (overlays) this._paintOverlays(ctx, this._exportPxScale || 1, true);
+                    return;
+                }
+                if (this.segmentIndices.length === 0) {
+                    clearBg();
+                    return;
+                }
             }
 
             const object = this.objectsData[this.currentObjectName];
@@ -14824,9 +15014,8 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 }
             }
 
-            // 2. Handle auto-rotate (skip while actively dragging, or while the
-            // save panel is open - see _pauseForSavePanel)
-            if (!this.isDragging && this.autoRotate && !this._uiPaused
+            // 2. Handle auto-rotate (skip while actively dragging, orienting, or paused)
+            if (!this.isDragging && !this.isOrientAnimating && this.autoRotate && !this._uiPaused
                 && this.spinVelocityX === 0 && this.spinVelocityY === 0) {
                 const dtSpin = (this._schedulerThrottled && this._lastAutoRotateMs > 0)
                     ? (nowMs - this._lastAutoRotateMs) : 0;

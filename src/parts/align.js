@@ -75,7 +75,19 @@
                     sidechains = { ...sidechains, coef };
                 }
             }
-            return { ...frame, coords, sidechains };
+            let heavyAtoms = frame.heavyAtoms;
+            if (heavyAtoms && heavyAtoms.coords && heavyAtoms.coords.length) {
+                const src = heavyAtoms.coords;
+                const dst = new Float32Array(src.length);
+                for (let k = 0; k + 2 < src.length; k += 3) {
+                    const x = src[k], y = src[k + 1], z = src[k + 2];
+                    dst[k] = t[0] + u[0] * x + u[1] * y + u[2] * z;
+                    dst[k + 1] = t[1] + u[3] * x + u[4] * y + u[5] * z;
+                    dst[k + 2] = t[2] + u[6] * x + u[7] * y + u[8] * z;
+                }
+                heavyAtoms = { ...heavyAtoms, coords: dst };
+            }
+            return { ...frame, coords, sidechains, heavyAtoms };
         },
 
         /**

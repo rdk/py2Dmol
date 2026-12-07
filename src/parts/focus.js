@@ -644,6 +644,9 @@
          * read from where the camera actually is.
          */
         focusMoveTo(target, animate) {
+            if (typeof window !== 'undefined' && window.py2dmolOrient && window.py2dmolOrient.cancelOrient) {
+                window.py2dmolOrient.cancelOrient(this);
+            }
             const st = this.viewerState;
             const from = {
                 center: st.center ? Object.assign({}, st.center)

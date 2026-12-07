@@ -88,6 +88,7 @@ MODULES = [
     Mod('bcif',       'src/io/bcif.js',                          ['web']),
     Mod('parse',      'src/io/parse.js',                         ['web']),
     Mod('parse-bcif', 'src/io/parse_bcif.js',                    ['web']),
+    Mod('surface-mesher', 'src/surface/mesher.js',               ['web']),
     Mod('workerpool', 'src/io/worker_pool.js',                   ['web']),
     Mod('gif',        'src/io/gif.js',                           ['web']),
     Mod('svg',        'src/core/svg.js',        ['web']),
@@ -116,6 +117,9 @@ MODULES = [
     # ...turning a structure to face the reader. Needs src/io/math.js, which is
     # why that file is no longer web-only.
     Mod('orient',     'src/parts/orient.js',    ['web']),
+    Mod('camera',     'src/parts/camera.js',    ['web']),
+    Mod('surface',    'src/parts/surface.js',   ['web']),
+    Mod('pointcloud', 'src/parts/pointcloud.js', ['web']),
     Mod('slots',      'src/parts/slots.js',     ['web']),
     Mod('ui',         'src/parts/ui.js',        ['web']),
     # ...the other wirer. Not on the website, which has the panel; core/mol.js
@@ -131,7 +135,8 @@ MODULES = [
     Mod('mol',        'src/core/mol.js',        ['web']),
     Mod('geom',       'src/cartoon/geom.js',    ['web']),
     Mod('paint2d',    'src/cartoon/paint2d.js', ['web']),
-    Mod('paintgl',    'src/cartoon/paintgl.js', ['web']),
+    Mod('paintgl',        'src/cartoon/paintgl.js',        ['web']),
+    Mod('paintgl-layers', 'src/cartoon/paintgl_layers.js', ['web']),
     Mod('heatmap',    'src/panels/heatmap.js',  ['web']),
     Mod('plddt',      'src/panels/plddt.js',    ['web']),
     Mod('scatter',    'src/panels/scatter.js',  ['web']),
@@ -174,9 +179,9 @@ BUNDLES = {
     # Worth removing even though it is small, because the notebook bundle is
     # INLINED INTO THE .ipynb, uncompressed, once per show() cell. Bytes here
     # are paid again for every viewer in the document.
-    'notebook': ['math', 'sidechains', 'bonds', 'svg', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
+    'notebook': ['math', 'sidechains', 'bonds', 'surface-mesher', 'svg', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
                  'mol-sidechains', 'capture', 'savepanel', 'multi', 'panel', 'selpanel',
-                 'orient', 'slots', 'ui', 'plugins', 'mol', 'geom', 'paintgl', 'paint2d', 'heatmap', 'plddt', 'scatter'],
+                 'orient', 'camera', 'surface', 'pointcloud', 'slots', 'ui', 'plugins', 'mol', 'geom', 'paintgl', 'paintgl-layers', 'paint2d', 'heatmap', 'plddt', 'scatter'],
     # ONE NOTEBOOK BUNDLE, WITH BOTH PAINTERS. There were three - GPU, 2D, and
     # a tube-only one without the cartoon geometry - and they existed for one
     # reason: this file is inlined into the .ipynb, uncompressed, ONCE PER
@@ -198,9 +203,9 @@ BUNDLES = {
     # And a notebook that mixes the two stops paying twice: one gpu=True viewer
     # and one gpu=False used to carry 429 + 384 KB of two different libraries,
     # neither of which could serve the other.
-    'web': ['math', 'sidechains', 'bonds', 'bcif', 'parse', 'parse-bcif', 'workerpool', 'gif', 'svg', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
-            'mol-sidechains', 'capture', 'savepanel', 'mol-align', 'multi', 'panel', 'selpanel', 'orient', 'slots', 'ui', 'plugins', 'mol',
-            'geom', 'paint2d', 'paintgl', 'heatmap', 'plddt', 'scatter', 'seq', 'msa',
+    'web': ['math', 'sidechains', 'bonds', 'bcif', 'parse', 'parse-bcif', 'surface-mesher', 'workerpool', 'gif', 'svg', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
+            'mol-sidechains', 'capture', 'savepanel', 'mol-align', 'multi', 'panel', 'selpanel', 'orient', 'camera', 'surface', 'pointcloud', 'slots', 'ui', 'plugins', 'mol',
+            'geom', 'paint2d', 'paintgl', 'paintgl-layers', 'heatmap', 'plddt', 'scatter', 'seq', 'msa',
             'app', 'app-objects', 'app-fetch', 'app-scatter',
             'app-session'],
     # ONE PAINTER PER BUNDLE, AND OUTSIDE THE WEBSITE IT IS THE GPU.
@@ -250,9 +255,9 @@ BUNDLES = {
     # a capability in the bundle no interface reaches.
     # 15 KB minified, 6 KB gzipped over the wire, and it registers a global and
     # does nothing at all until a host page provides #heatmapContainer.
-    'embed': ['math', 'sidechains', 'bonds', 'bcif', 'parse', 'parse-bcif', 'workerpool', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
+    'embed': ['math', 'sidechains', 'bonds', 'bcif', 'parse', 'parse-bcif', 'surface-mesher', 'workerpool', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
               'mol-sidechains', 'capture', 'savepanel', 'multi', 'panel', 'selpanel',
-              'orient', 'slots', 'ui', 'embed', 'plugins', 'mol', 'geom', 'paintgl', 'heatmap', 'plddt'],
+              'orient', 'camera', 'surface', 'pointcloud', 'slots', 'ui', 'embed', 'plugins', 'mol', 'geom', 'paintgl', 'paintgl-layers', 'heatmap', 'plddt'],
     # ...and the same embed drawn on the CPU. THE SECOND ARTEFACT THAT EARNS ITS
     # KEEP, where embed-tube did not: it draws the same picture from the same
     # geometry - one geometry, two painters - so nothing is given up but speed on
@@ -263,9 +268,9 @@ BUNDLES = {
     #
     # NOT A FALLBACK. Neither bundle has anything behind it; parts/embed.js asks
     # which painter is present and refuses a request for the other one.
-    'embed.cpu': ['math', 'sidechains', 'bonds', 'bcif', 'parse', 'parse-bcif', 'workerpool', 'objstate', 'svg', 'viewport', 'shadow',
+    'embed.cpu': ['math', 'sidechains', 'bonds', 'bcif', 'parse', 'parse-bcif', 'surface-mesher', 'workerpool', 'objstate', 'svg', 'viewport', 'shadow',
                   'clip', 'focus', 'mol-sidechains', 'capture', 'savepanel', 'multi',
-                  'panel', 'selpanel', 'orient', 'slots', 'ui', 'embed', 'plugins', 'mol', 'geom', 'paint2d',
+                  'panel', 'selpanel', 'orient', 'camera', 'surface', 'pointcloud', 'slots', 'ui', 'embed', 'plugins', 'mol', 'geom', 'paint2d',
                   'heatmap', 'plddt'],
     # THE WEBSITE, PLUS THE EMBED API. Set-for-set this is exactly `web` plus
     # ONE module - parts/embed.js - so a page gets the whole app (the panels,
@@ -307,9 +312,9 @@ BUNDLES = {
     # method mol-align adds throws until that second script is loaded. This is
     # the one bundle whose page needs two <script> tags, and it is the same two
     # index.html has.
-    'full': ['math', 'sidechains', 'bonds', 'bcif', 'parse', 'parse-bcif', 'workerpool', 'gif', 'svg', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
-             'mol-sidechains', 'capture', 'savepanel', 'mol-align', 'multi', 'panel', 'selpanel', 'orient', 'slots', 'ui', 'embed', 'plugins', 'mol',
-             'geom', 'paint2d', 'paintgl', 'heatmap', 'plddt', 'scatter', 'seq', 'msa',
+    'full': ['math', 'sidechains', 'bonds', 'bcif', 'parse', 'parse-bcif', 'surface-mesher', 'workerpool', 'gif', 'svg', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
+             'mol-sidechains', 'capture', 'savepanel', 'mol-align', 'multi', 'panel', 'selpanel', 'orient', 'camera', 'surface', 'pointcloud', 'slots', 'ui', 'embed', 'plugins', 'mol',
+             'geom', 'paint2d', 'paintgl', 'paintgl-layers', 'heatmap', 'plddt', 'scatter', 'seq', 'msa',
              'app', 'app-objects', 'app-fetch', 'app-scatter',
              'app-session'],
 }
@@ -569,7 +574,7 @@ def strip_css(src):
 
 def source_for_bundle(path):
     text = open(os.path.join(ROOT, path)).read()
-    if path.endswith('cartoon/paintgl.js'):
+    if path.endswith(('cartoon/paintgl.js', 'cartoon/paintgl_layers.js')):
         return strip_glsl(text)
     if path.endswith('parts/panel.js'):
         return strip_css(text)

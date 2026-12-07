@@ -1612,10 +1612,16 @@ if ((window.py2dmol_staticData && window.py2dmol_staticData[viewerId]) && (windo
             // orienting before that framed one of them and then widened away
             // from the answer.
             if (config.shown_objects) applyShownObjects(config.shown_objects);
-            if (window.py2dmolOrient && !renderer.objectsData[
+            const restoredCam = !!(config.cameraStorageKey
+                && typeof renderer.restoreStoredCamera === 'function'
+                && renderer.restoreStoredCamera(config.cameraStorageKey));
+            if (!restoredCam && window.py2dmolOrient && !renderer.objectsData[
                     renderer.currentObjectName]?.rotation_matrix) {
                 window.py2dmolOrient.orientToBestView(
                     renderer, {animate: false, keepSpin: true});
+            }
+            if (config.cameraStorageKey && typeof renderer.enableCameraPersistence === 'function' && !renderer._cameraPersistUnsub) {
+                renderer._cameraPersistUnsub = renderer.enableCameraPersistence(config.cameraStorageKey);
             }
             // AN ASKED-FOR ORIENTATION REPLACES THE AUTOMATIC ONE. It runs
             // after it rather than instead of it because the automatic pass is

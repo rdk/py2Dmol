@@ -1,0 +1,309 @@
+// Camera state, SO(3) SLERP/Rodrigues, orient null-endpoint flight & pocket framing tests.
+//
+//   node tests/camera_state.js
+'use strict';
+
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+const L = require('./lift.js');
+
+const rafQueue = [];
+let nowMs = 100;
+const storageMap = new Map();
+
+const sandbox = {
+    console,
+    Math, Number, Array, Object, Set, Map, JSON, Float32Array, Int32Array, Uint16Array, Uint8Array, ArrayBuffer,
+    Error, TypeError, Event: function Event() {},
+    setTimeout, clearTimeout,
+    requestAnimationFrame(fn) { rafQueue.push(fn); return rafQueue.length; },
+    performance: { now: () => nowMs },
+    localStorage: {
+        getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => storageMap.set(k, String(v)),
+        removeItem: (k) => storageMap.delete(k),
+    },
+    window: null,
+    document: {
+        createElement: () => ({ getContext: () => null, style: {}, appendChild() {}, setAttribute() {} }),
+        addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+        querySelector: () => null, getElementById: () => null, body: { appendChild() {} },
+    },
+    SELECTOR_KEYS: ['object', 'chain', 'residues', 'range', 'type'],
+    positionsFor: () => [],
+};
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+
+// Evaluate math.js + lifted halfSpanOf/setViewSpan/focalLengthFor + orient.js + camera.js + embed helpers
+vm.runInContext(fs.readFileSync('src/io/math.js', 'utf8'), sandbox);
+vm.runInContext([
+    L.constLine('PERSPECTIVE_MIN_MULT'),
+    L.constLine('PERSPECTIVE_MAX_MULT'),
+    L.constLine('PERSPECTIVE_STD_DEV_MULT'),
+    L.constLine('PERSPECTIVE_DEFAULT_SIZE'),
+    L.topFunction('focalLengthFor'),
+    L.topFunction('halfSpanOf'),
+    L.topFunction('setViewSpan'),
+].join('\n'), sandbox);
+vm.runInContext(fs.readFileSync('src/parts/orient.js', 'utf8'), sandbox);
+vm.runInContext(fs.readFileSync('src/parts/camera.js', 'utf8'), sandbox);
+vm.runInContext(fs.readFileSync('src/parts/embed.js', 'utf8'), sandbox);
+
+function makeMockRenderer() {
+    const camPart = sandbox.window.py2dmolMolParts.find((p) => p.name === 'camera');
+    const r = {
+        viewerState: {
+            rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            zoom: 1.0,
+            ortho: 0.5,
+            focalLength: 200.0,
+            center: null,
+            extent: null,
+            extentAspect: null,
+            currentFrame: 0,
+        },
+        clipNear: null, clipFar: null, clipFade: 0.1, clipAuto: null,
+        orthoSlider: { value: '0.5' },
+        currentObjectName: 'prot',
+        currentFrame: 0,
+        canvas: { width: 400, height: 300, style: { width: '400px', height: '300px' } },
+        displayWidth: 400, displayHeight: 300,
+        coords: [[0, 0, 0], [10, 0, 0], [0, 10, 0], [-10, -10, 0]],
+        objectsData: {
+            prot: {
+                maxExtent: 25.0,
+                stdDev: 14.0,
+                center: [0, 0, 0],
+                totalPositions: 4,
+                globalCenterSum: { x: 0, y: 0, z: 0 },
+                viewerState: {},
+                frames: [{ coords: [[0, 0, 0], [10, 0, 0], [0, 10, 0], [-10, -10, 0]] }],
+            },
+        },
+        renders: [],
+        _batchDepth: 0,
+        _batchPendingReason: null,
+        extSyncCalls: 0,
+        _onExternalCameraSync() { this.extSyncCalls++; },
+        _syncClipButtonCalled: 0,
+        _syncClipButton() { this._syncClipButtonCalled++; },
+        drawnStats() { return this.objectsData.prot; },
+        _computeViewCentre(obj) { return (obj && obj.center) ? { x: obj.center[0], y: obj.center[1], z: obj.center[2] } : { x: 0, y: 0, z: 0 }; },
+        _viewHalfSpan(obj) {
+            const e = this.viewerState.extent || (obj ? obj.maxExtent : 30);
+            return sandbox.halfSpanOf(e, this.viewerState.extentAspect, this.viewerState.zoom);
+        },
+        clipSlabOn() { return typeof this.clipNear === 'number' && typeof this.clipFar === 'number'; },
+        batch(fn) {
+            this._batchDepth++;
+            try { return fn(this); }
+            finally {
+                this._batchDepth--;
+                if (this._batchDepth === 0 && this._batchPendingReason != null) {
+                    const p = this._batchPendingReason;
+                    this._batchPendingReason = null;
+                    this.render(p);
+                }
+            }
+        },
+        render(reason) {
+            if (this._batchDepth > 0) { this._batchPendingReason = reason; return; }
+            this.renders.push({
+                reason,
+                center: this.viewerState.center ? Object.assign({}, this.viewerState.center) : null,
+                extent: this.viewerState.extent,
+                ortho: this.viewerState.ortho,
+                zoom: this.viewerState.zoom,
+            });
+            if (typeof this._onCameraRendered === 'function') this._onCameraRendered(reason);
+        },
+    };
+    Object.defineProperties(r, Object.getOwnPropertyDescriptors(camPart.proto));
+    return r;
+}
+
+// 1. 180-degree antipodal lerpRotationMatrix (zero NaN, det === +1 at every t)
+{
+    const I = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    const R180 = [[1, 0, 0], [0, -1, 0], [0, 0, -1]];
+    for (const t of [0, 0.25, 0.5, 0.75, 1.0]) {
+        const M = sandbox.lerpRotationMatrix(I, R180, t);
+        for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) assert(Number.isFinite(M[i][j]), 'NaN at t=' + t);
+        const d = sandbox.mat3Det(M);
+        assert(Math.abs(d - 1) < 1e-6, 'det != +1 at t=' + t + ': ' + d);
+    }
+    const mid = sandbox.lerpRotationMatrix(I, R180, 0.5);
+    assert(Math.abs(sandbox.rotationAngleBetweenMatrices(I, mid) - Math.PI / 2) < 1e-6);
+    console.log('PASS 180-deg antipodal SLERP/Rodrigues');
+}
+
+// 2. Camera validation: det=-1 rejection, unclamped positive zoom, ortho <-> focalLength, clip
+{
+    const r = makeMockRenderer();
+    const okSet = r.setCamera({
+        v: 1,
+        rotation: [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+        center: [3, -2, 5],
+        extent: 18.5,
+        aspect: [0.8, 1.0],
+        zoom: 12.0,
+        ortho: 0.25,
+        clip: [10, -10, 0.2],
+    }, { animate: false });
+    assert.strictEqual(okSet, true);
+    const snap = r.getCamera();
+    assert.strictEqual(snap.zoom, 12.0, 'zoom must not be clamped to 5.0');
+    assert.strictEqual(snap.ortho, 0.25);
+    assert.strictEqual(r.orthoSlider.value, '0.25');
+    assert(Math.abs(snap.focalLength - sandbox.focalLengthFor(r.drawnStats(), 0.25)) < 1e-9);
+    assert.strictEqual(JSON.stringify(snap.clip), JSON.stringify([10, -10, 0.2]));
+    assert.strictEqual(JSON.stringify(snap.center), JSON.stringify([3, -2, 5]));
+    assert(r.renders.length === 1, 'setCamera must emit exactly 1 batched render');
+
+    // Improper reflection det = -1 must be rejected and preserve/recover lastGoodCamera
+    const badMirror = r.setCamera({
+        v: 1,
+        rotation: [[1, 0, 0], [0, 1, 0], [0, 0, -1]],
+        zoom: 2.0,
+    });
+    assert.strictEqual(badMirror, false, 'reflection matrix must be rejected');
+    assert.strictEqual(r.getCamera().zoom, 12.0, 'lastGoodCamera must remain intact after invalid import');
+    assert.strictEqual(r.validCamera({ v: 1, rotation: [[NaN, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 1 }), false);
+    assert.strictEqual(r.importCameraJSON('{bad json'), false);
+
+    // JSON round-trip with very small positive zoom
+    r.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 0.04, ortho: 0.8, clip: null });
+    const json = r.exportCameraJSON(true);
+    r.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 1.0, ortho: 1.0 });
+    assert.strictEqual(r.importCameraJSON(json), true);
+    assert.strictEqual(r.getCamera().zoom, 0.04);
+    assert.strictEqual(r.getCamera().clip, null);
+    console.log('PASS camera schema validation, reflection guard, unclamped zoom, JSON round-trip');
+}
+
+// 3. Flight interpolation with null endpoints & durationMs: 0
+{
+    const r = makeMockRenderer();
+    r.viewerState.center = { x: 10, y: 0, z: 0 };
+    r.viewerState.extent = 12;
+    r.viewerState.zoom = 2.0;
+
+    // durationMs <= 0 -> immediate finish, no NaN
+    r.setCamera({ v: 1, rotation: [[0, 0, 1], [0, 1, 0], [-1, 0, 0]], center: null, extent: null, zoom: 1.0 },
+        { animate: true, durationMs: 0 });
+    assert.strictEqual(r.isOrientAnimating, false);
+    assert.strictEqual(r.viewerState.center, null);
+    assert.strictEqual(r.viewerState.extent, null);
+    assert(Number.isFinite(r.viewerState.rotation[0][0]));
+
+    // Animated flight back to center:null must stay concrete during 0 < t < 1 and only become null at t = 1
+    r.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], center: [10, 0, 0], extent: 10, zoom: 1.0 },
+        { animate: false });
+    rafQueue.length = 0;
+    nowMs = 1000;
+    r.setCamera({ v: 1, rotation: [[0, -1, 0], [1, 0, 0], [0, 0, 1]], center: null, extent: null, zoom: 1.0 },
+        { animate: true, durationMs: 400 });
+    assert.strictEqual(r.isOrientAnimating, true);
+    assert(r.extSyncCalls > 0);
+    nowMs = 1200; // halfway (t = 0.5)
+    assert(rafQueue.length > 0);
+    rafQueue.shift()();
+    assert(r.viewerState.center !== null && r.viewerState.center.x > 0 && r.viewerState.center.x < 10,
+        'mid-flight center must smoothly interpolate instead of snapping to null');
+    assert(r.viewerState.extent !== null && r.viewerState.extent > 10 && r.viewerState.extent < 25,
+        'mid-flight extent must smoothly interpolate before restoring null');
+    nowMs = 1500; // complete (t = 1.0)
+    rafQueue.shift()();
+    assert.strictEqual(r.isOrientAnimating, false);
+    assert.strictEqual(r.viewerState.center, null, 'final center restores null upon arrival');
+    assert.strictEqual(r.viewerState.extent, null, 'final extent restores null upon arrival');
+    console.log('PASS animated null center/extent interpolation & durationMs=0');
+}
+
+// 4. orientToPoints & orientToPocket outward mouth orientation (empty object.frames ok!)
+{
+    const r = makeMockRenderer();
+    r.objectsData = {}; // no object frames needed for orientToPoints!
+    const pocketPts = [[20, 0, 0], [22, 3, 0], [22, -3, 0], [21, 0, 4], [21, 0, -4]];
+    const pocketNorms = [[1, 0, 0], [1, 0, 0], [1, 0, 0], [1, 0, 0], [1, 0, 0]];
+    r._pointLayers = new Map([
+        ['p2rank', {
+            collectCategoryPoints: (_ren, pid) => pid === 1 ? { points: pocketPts, normals: pocketNorms } : null,
+        }],
+    ]);
+    r.orientToPocket('p2rank', 1, { animate: false });
+    const R = r.viewerState.rotation;
+    // R[2] should align along +X outward normal [1, 0, 0]
+    assert(R[2][0] > 0.99 && Math.abs(sandbox.mat3Det(R) - 1) < 1e-6, 'orientToPocket faces outward normal +X');
+    assert.strictEqual(r.viewerState._wholeSceneSpan, false);
+    assert(Math.abs(r.viewerState.center.x - 21.2) < 1e-6);
+    console.log('PASS orientToPoints & orientToPocket outward mouth + empty-frames');
+}
+
+// 5. superposeFrame & transformFrame preserve sidechains (frameOf === -1) & heavyAtoms
+{
+    const mCoords = [[0, 0, 0], [4, 0, 0], [4, 3, 0], [0, 3, 0]];
+    const rCoords = [[10, 20, 0], [10, 24, 0], [7, 24, 0], [7, 20, 0]]; // +90 deg about Z + translate(10,20,0)
+    const mobileFrame = {
+        coords: mCoords,
+        sidechains: {
+            pos: new Int32Array([0]),
+            frameOf: new Int32Array([-1]),
+            coef: new Float32Array([1, 0, 0]),
+            onBackbone: new Uint8Array([0]),
+        },
+        heavyAtoms: {
+            coords: new Float32Array([0, 0, 0, 4, 3, 0]),
+            owners: new Int32Array([0, 2]),
+            chains: new Uint16Array([0, 0]),
+        },
+    };
+    const out = sandbox.window.py2Dmol.superposeFrame(mobileFrame, { coords: rCoords });
+    assert(out.sidechains && out.sidechains.coef instanceof Float32Array);
+    // [1, 0, 0] rotated +90 deg around Z -> [0, 1, 0]
+    assert(Math.abs(out.sidechains.coef[0]) < 1e-5 && Math.abs(out.sidechains.coef[1] - 1) < 1e-5);
+    assert(out.heavyAtoms && Math.abs(out.heavyAtoms.coords[0] - 10) < 1e-5 && Math.abs(out.heavyAtoms.coords[1] - 20) < 1e-5);
+    assert(Math.abs(out.heavyAtoms.coords[3] - 7) < 1e-5 && Math.abs(out.heavyAtoms.coords[4] - 24) < 1e-5);
+    console.log('PASS superposeFrame preserves & transforms sidechains + heavyAtoms');
+}
+
+// 6. resetAll() clears clipNear/clipFar & layers (lifted check on real mol.js)
+{
+    const resetBody = L.method('resetAll');
+    assert(/this\.clipNear\s*=\s*null/.test(resetBody), 'resetAll clears clipNear');
+    assert(/this\.clipFar\s*=\s*null/.test(resetBody), 'resetAll clears clipFar');
+    assert(/py2dmolLayers/.test(resetBody), 'resetAll releases auxiliary layers');
+    console.log('PASS resetAll clip & layer cleanup');
+}
+
+// 7. onCameraChange sync suppression + opt-in cameraStorageKey persistence
+{
+    const r = makeMockRenderer();
+    let calls = 0;
+    const unsub = r.onCameraChange(() => { calls++; }, { debounceMs: 0 });
+    r.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 2.0 }, { animate: false, silent: true });
+    assert.strictEqual(calls, 0, 'silent setCamera suppresses onCameraChange');
+    r.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 2.5 }, { animate: false });
+    assert.strictEqual(calls, 1, 'non-silent setCamera emits onCameraChange');
+    unsub();
+
+    // Opt-in storage persistence (does not touch storage until enabled)
+    assert.strictEqual(storageMap.size, 0);
+    const r2 = makeMockRenderer();
+    const unsubP = r2.enableCameraPersistence('test-cam-key');
+    r2.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 3.5 }, { animate: false });
+    // Flush debounced save
+    setTimeout(() => {
+        assert(storageMap.has('test-cam-key'));
+        const r3 = makeMockRenderer();
+        assert.strictEqual(r3.restoreStoredCamera('test-cam-key'), true);
+        assert.strictEqual(r3.getCamera().zoom, 3.5);
+        unsubP();
+        console.log('PASS onCameraChange silent suppression & opt-in persistence');
+        console.log('camera_state: ok');
+    }, 350);
+    return;
+}

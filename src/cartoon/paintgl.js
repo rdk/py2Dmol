@@ -3954,7 +3954,8 @@ function initGL(cv, opts) {
     bufTube = trackGL(gl.createBuffer());
     tubeCount = 0;
     zFbo = null; zTex = null; zRb = null; aoFbo = null; aoTex = null;
-    aoFbo2 = null; aoTex2 = null;
+    aoFbo2 = null; aoTex2 = null; cTex = null; gFbo = null;
+    residentStations = null;
     occW = 0; occH = 0;
     bufInk = trackGL(gl.createBuffer());
     // SIX VERTICES FROM FOUR CORNERS.
@@ -3979,6 +3980,7 @@ function initGL(cv, opts) {
 
     if (cv === appCv) ensureCartoonProgs(true);
     if (stationDraw) ensureStationProg();
+    glEpoch++;
     return true;
 }
 
@@ -4347,6 +4349,7 @@ function makeDefaultVisData(texels, cover = 255) {
 }
 
 function initVisTexStorage() {
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, visTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -4407,6 +4410,7 @@ function setResidueCover(idx, v) {
     activeCacheEntry = null; activeTubeEntry = null;
     visData._isDefaultSolid = false;
     visData[idx * 2] = v;
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, visTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, idx % visW, Math.floor(idx / visW), 1, 1,
@@ -4424,6 +4428,7 @@ function setAllResiduesCover(v) {
     visData._isDefaultSolid = false;
     const texels = visData.length >> 1;
     for (let i = 0; i < texels; i++) visData[i * 2] = v;
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, visTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, visW, visH, gl.RG, gl.UNSIGNED_BYTE, visData);
@@ -4504,6 +4509,7 @@ function applyResidueOpacity(renderer) {
         }
         visStateUploads++;
     }
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, visTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, visW, visH, gl.RG, gl.UNSIGNED_BYTE, visData);
@@ -4565,6 +4571,7 @@ function setPalette(cols) {
         palTex = trackGL(gl.createTexture());
         palW = 0; palH = 0;
     }
+    gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, palTex || (palTex = trackGL(gl.createTexture())));
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -4577,6 +4584,7 @@ function setPalette(cols) {
     } else {
         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, data);
     }
+    gl.activeTexture(gl.TEXTURE0);
 }
 
 let showRibbon = true;
@@ -10557,7 +10565,12 @@ function drawResident(cv, prm, prmAO) {
         window.__drawStale = residentStations ? !!residentStations.stale : null;
     }
     gl.useProgram(P);
-    setActiveViewport(activeVX, activeVY, activeW, activeH, true);
+    const dstFbo = layerTargetFbo || null;
+    const dstVX = dstFbo ? 0 : activeVX;
+    const dstVY = dstFbo ? 0 : activeVY;
+    const dstToScreen = !dstFbo;
+    if (dstFbo) gl.bindFramebuffer(gl.FRAMEBUFFER, dstFbo);
+    setActiveViewport(dstVX, dstVY, activeW, activeH, dstToScreen);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LESS);
     if (!composeKeepFrame) {
@@ -10599,9 +10612,11 @@ function drawResident(cv, prm, prmAO) {
     const R = currentRot();
     gl.uniformMatrix3fv(ul.uRot, false, setRotMat3(R));
     setU2f(P, 56, ul.uSize, activeW, activeH);
-    setU2f(P, 58, ul.uViewportOrg, activeVX, activeVY);
+    setU2f(P, 58, ul.uViewportOrg, dstVX, dstVY);
     const dzprog3 = shiftZ();
-    const zr3 = composeZ || [resident.zMin + dzprog3, resident.zMax + dzprog3];
+    let zr3 = composeZ || [resident.zMin + dzprog3, resident.zMax + dzprog3];
+    if (!composeZ && P0.layerZPad) zr3 = P0.layerZPad(zr3);
+    activeZRange = zr3;
     gl.uniform2f(ul.uZRange, zr3[0], zr3[1]);
     gl.uniform3f(ul.uShift,
         viewShift[0], viewShift[1], viewShift[2]);
@@ -10666,9 +10681,9 @@ function drawResident(cv, prm, prmAO) {
         gl.bindTexture(gl.TEXTURE_2D, visTex);
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, palTex);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        setActiveViewport(activeVX, activeVY, activeW, activeH, true);
-        setU2f(P, 58, ul.uViewportOrg, activeVX, activeVY);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, dstFbo);
+        setActiveViewport(dstVX, dstVY, activeW, activeH, dstToScreen);
+        setU2f(P, 58, ul.uViewportOrg, dstVX, dstVY);
         gl.enable(gl.DEPTH_TEST); gl.depthMask(true);
         gl.useProgram(P);
         if (activeVao) gl.bindVertexArray(activeVao);
@@ -10727,9 +10742,11 @@ function drawInk(cv, prm) {
     const ulI = getPInkULocs(progInk);
     gl.uniformMatrix3fv(ulI.uRot, false, setRotMat3(R));
     setU2f(progInk, 56, ulI.uSize, activeW, activeH);
-    setU2f(progInk, 58, ulI.uViewportOrg, activeVX, activeVY);
+    const inkVX = layerTargetFbo ? 0 : activeVX;
+    const inkVY = layerTargetFbo ? 0 : activeVY;
+    setU2f(progInk, 58, ulI.uViewportOrg, inkVX, inkVY);
     const dzprogInk = shiftZ();
-    const zrInk = composeZ || [resident.zMin + dzprogInk, resident.zMax + dzprogInk];
+    const zrInk = composeZ || (spI.layerZPad ? activeZRange : [resident.zMin + dzprogInk, resident.zMax + dzprogInk]);
     gl.uniform2f(ulI.uZRange, zrInk[0], zrInk[1]);
     gl.uniform3f(ulI.uShift,
         viewShift[0], viewShift[1], viewShift[2]);
@@ -10796,6 +10813,10 @@ function drawInk(cv, prm) {
 // is what saveImage asks for. Premultiplied alpha, so transparent is (0,0,0,0)
 // and not paper-with-zero-alpha.
 let clearAlpha = 1;
+let glEpoch = 0;
+const resetCallbacks = [];
+let activeZRange = [-50, 50];
+let layerTargetFbo = null;
 function setClearAlpha(a) { clearAlpha = (a === 0) ? 0 : 1; }
 function clearToPaper() {
     if (clearAlpha === 0) gl.clearColor(0, 0, 0, 0);
@@ -12053,6 +12074,7 @@ function createAppCanvas(w, h, compose, forceVO, renderer, ctx) {
     }
     cv.addEventListener('webglcontextlost', (e) => {
         e.preventDefault();
+        if (cv !== appCv) return;
         releaseViewportOverlay();
         if (appCv && appCv.parentNode) appCv.parentNode.removeChild(appCv);
         directShown = false; directGeom = '';
@@ -13112,9 +13134,39 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
         // stamp, costs one comparison when nothing has moved.
         applyResidueOpacity(renderer);
         prm.renderer = renderer;
+        const layers = (typeof window !== 'undefined') ? window.py2dmolLayers : null;
+        const layersActive = !!(layers && typeof layers.hasActiveLayers === 'function' && layers.hasActiveLayers(renderer));
         const voVisible = !(targetInfo.mode === 'viewport-overlay' && !targetInfo.visible);
         if (voVisible) {
-            drawResident(appCv, prm, aoOpts);
+            const frCur = viewSpanOf(renderer, !stationDraw);
+            layerTargetFbo = layersActive ? layers.beginSceneTarget(activeW, activeH) : null;
+            prm.layerZPad = layersActive ? (zr) => layers.expandZRange(renderer, zr, frCur.centre) : null;
+            try {
+                drawResident(appCv, prm, aoOpts);
+                if (layersActive && layerTargetFbo && !(compose && compose.deferPresent)) {
+                    layers.compositeAndPresent(renderer, {
+                        fbo: layerTargetFbo,
+                        w: activeW,
+                        h: activeH,
+                        vx: activeVX,
+                        vy: activeVY,
+                        displayWidth,
+                        displayHeight,
+                        rot: currentRot(),
+                        scale: drawScale(),
+                        centre: frCur.centre,
+                        persp: isPersp(),
+                        fl: focalLength(),
+                        zRange: activeZRange,
+                        clearAlpha,
+                        paper: PAPER,
+                        clip: { near: clipNear, far: clipFar, fade: clipFade },
+                    });
+                }
+            } finally {
+                layerTargetFbo = null;
+                prm.layerZPad = null;
+            }
         }
         if (!compose) renderer._pickPending = null;
         renderer._appPickPending = voVisible ? captureAppProjection(renderer, displayWidth, displayHeight) : null;
@@ -13743,12 +13795,17 @@ function drawTube(cv, renderer, prm) {
     const ulT = getPTubeULocs(progTube);
     const outW = (renderer.outlineMode !== 'none')
         ? Math.max(0, prm.outlineWidthPx || 0) : 0;
+    const dstFbo = layerTargetFbo || null;
+    const dstVX = dstFbo ? 0 : activeVX;
+    const dstVY = dstFbo ? 0 : activeVY;
+    const dstToScreen = !dstFbo;
     const rawWantAO = renderer.shadowEnabled !== false;
     const coarseAO = rawWantAO && !!(prm && prm.motionCoarse);
     const wantAO = rawWantAO && !coarseAO && ensureOcc(activeW, activeH);
     if (!wantAO) {
-        setActiveViewport(activeVX, activeVY, activeW, activeH, true);
-        gl.uniform2f(ulT.uViewportOrg, activeVX, activeVY);
+        if (dstFbo) gl.bindFramebuffer(gl.FRAMEBUFFER, dstFbo);
+        setActiveViewport(dstVX, dstVY, activeW, activeH, dstToScreen);
+        gl.uniform2f(ulT.uViewportOrg, dstVX, dstVY);
         gl.enable(gl.DEPTH_TEST);
         gl.depthFunc(gl.LESS);
         gl.depthMask(true);
@@ -13787,7 +13844,9 @@ function drawTube(cv, renderer, prm) {
     const sz = tubeCentre[2] - fr.centre[2];
     gl.uniform3f(ulT.uShift, sx, sy, sz);
     const dzTube = R[2][0] * sx + R[2][1] * sy + R[2][2] * sz;
-    const zrTube = composeZ || [tubeRange[0] + dzTube, tubeRange[1] + dzTube];
+    let zrTube = composeZ || [tubeRange[0] + dzTube, tubeRange[1] + dzTube];
+    if (!composeZ && prm && prm.layerZPad) zrTube = prm.layerZPad(zrTube);
+    activeZRange = zrTube;
     gl.uniform2f(ulT.uZRange, zrTube[0], zrTube[1]);
     gl.uniform1f(ulT.uScale, (renderer._viewScale || 1) * ratio);
     uploadClip(progTube);
@@ -13805,7 +13864,7 @@ function drawTube(cv, renderer, prm) {
         aoPasses++;
         renderer._needsAOSettle = false;
     }
-    const useG = !!gFbo && !composeZ;
+    const useG = !dstFbo && !!gFbo && !composeZ;
     if (wantAO) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, zFbo);
         setActiveViewport(0, 0, activeW, activeH);
@@ -13838,13 +13897,13 @@ function drawTube(cv, renderer, prm) {
 
         gl.useProgram(progTube);
         gl.bindVertexArray(tubeVao);
-        const destX = useG ? 0 : activeVX;
-        const destY = useG ? 0 : activeVY;
-        gl.bindFramebuffer(gl.FRAMEBUFFER, useG ? gFbo : null);
+        const destX = useG ? 0 : dstVX;
+        const destY = useG ? 0 : dstVY;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, useG ? gFbo : dstFbo);
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, aoTex2);
         gl.uniform1i(ulT.uAOTex, 1);
-        setActiveViewport(destX, destY, activeW, activeH, !useG);
+        setActiveViewport(destX, destY, activeW, activeH, !useG && dstToScreen);
         gl.uniform2f(ulT.uViewportOrg, destX, destY);
         gl.uniform2f(ulT.uAOTexel, 1 / occTexW, 1 / occTexH);
         gl.uniform2f(ulT.uAOUVMax,
@@ -14089,6 +14148,7 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
         if (!bufferFits(activeW, activeH)) return false;
         setRot(renderer.viewerState.rotation);
         setOrtho(renderer.viewerState && renderer.viewerState.ortho);
+        setPixelRatio(displayWidth > 0 ? activeW / displayWidth : 1);
         setFocalLength(renderer.viewerState && renderer.viewerState.focalLength);
         setClearAlpha(renderer.isTransparent ? 0 : 1);
         // the clip slab, in the same view space the geometry is drawn in
@@ -14151,11 +14211,41 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
         setResidueMap(rmT);
         ensureVisTexture(rmT.nBase || 1);
         applyResidueOpacity(renderer);
+        const layers = (typeof window !== 'undefined') ? window.py2dmolLayers : null;
+        const layersActive = !!(layers && typeof layers.hasActiveLayers === 'function' && layers.hasActiveLayers(renderer));
         if (!(targetInfo.mode === 'viewport-overlay' && !targetInfo.visible)) {
             const motionCoarse = isMotionCoarse(renderer, ctx, compose);
-            if (!drawTube(appCv, renderer,
-                { outlineWidthPx: S.outlineWidthPx || 0, hasOcclusion: !!S.renderShadows,
-                    displayWidth, motionCoarse })) return false;
+            const frT = viewSpanOf(renderer, true);
+            layerTargetFbo = layersActive ? layers.beginSceneTarget(activeW, activeH) : null;
+            const layerZPad = layersActive ? (zr) => layers.expandZRange(renderer, zr, frT.centre) : null;
+            try {
+                if (!drawTube(appCv, renderer,
+                    { outlineWidthPx: S.outlineWidthPx || 0, hasOcclusion: !!S.renderShadows,
+                        displayWidth, motionCoarse, layerZPad })) return false;
+                if (layersActive && layerTargetFbo && !(compose && compose.deferPresent)) {
+                    const ratioT = displayWidth > 0 ? activeW / displayWidth : 1;
+                    layers.compositeAndPresent(renderer, {
+                        fbo: layerTargetFbo,
+                        w: activeW,
+                        h: activeH,
+                        vx: activeVX,
+                        vy: activeVY,
+                        displayWidth,
+                        displayHeight,
+                        rot: currentRot(),
+                        scale: (renderer._viewScale || 1) * ratioT,
+                        centre: frT.centre,
+                        persp: isPersp(),
+                        fl: focalLength(),
+                        zRange: activeZRange,
+                        clearAlpha,
+                        paper: PAPER,
+                        clip: { near: clipNear, far: clipFar, fade: clipFade },
+                    });
+                }
+            } finally {
+                layerTargetFbo = null;
+            }
         }
         finishRenderTarget(renderer, ctx, compose, targetInfo);
         return true;
@@ -15552,11 +15642,18 @@ function getResident() { return resident; }
 function clearResident() { resident = null; activeCacheEntry = null; }
 function hasGL() { return !!gl; }
 function clearGL() {
+    for (let i = 0; i < resetCallbacks.length; i++) {
+        try { resetCallbacks[i](gl); } catch (_) {}
+    }
+    glEpoch++;
+    layerTargetFbo = null;
     liveGLHandles.clear();
     bufVaoMap.clear();
     clearGpuFences();
     voTickActive = false; liveOwnersCached = -1;
     gl = null; paperTex = null; boundPaperTex = null; spareMesh = null; activeCacheEntry = null; meshCacheClear();
+    zFbo = null; zTex = null; zRb = null; aoFbo = null; aoTex = null; aoFbo2 = null; aoTex2 = null; cTex = null; gFbo = null;
+    residentStations = null;
     prog = null; prog3 = null; progStations = null; progInk = null; progTube = null; progAO = null; progBlur = null; progCopy = null;
     stationLinkError = null; stationProgAttempted = false; occExtChecked = false; occOk = false;
     spareTube = null; activeTubeEntry = null; tubeCacheClear(); tubeLive = null; tubeSig = null; tubeOwner = null; tubeCount = 0;
@@ -15873,6 +15970,52 @@ window.py2dmolCartoonGPU = {
     // The measurement harness reaches in for the pieces that only make sense
     // beside it - the CPU painter it compares against, the matrix helpers its
     // fixtures are built with. Not part of the contract with the app.
+    _layersBridge: {
+        getGL: () => gl,
+        getCanvas: () => appCv,
+        getViewport: () => ({ x: activeVX, y: activeVY, w: activeW, h: activeH }),
+        getActiveZRange: () => activeZRange,
+        getPixelRatio: () => pixelRatio,
+        getEpoch: () => glEpoch,
+        getPaper: () => PAPER,
+        getClearAlpha: () => clearAlpha,
+        getCopyProg: () => { ensureOccProgs(true); return progCopy; },
+        getClip: () => ({ near: clipNear, far: clipFar, fade: clipFade }),
+        CLIP_GLSL,
+        GRAIN_GLSL,
+        VSQUAD,
+        FSCOPY,
+        uLoc,
+        aLoc,
+        trackGL,
+        dropGLBuf,
+        dropGLTex,
+        setActiveViewport,
+        linkProgs,
+        uploadClip,
+        captureAppProjection,
+        bufferFits,
+        viewSpanOf,
+        spanFit,
+        clearToPaper,
+        ensureAppCanvasAndGL,
+        prepareRenderTarget,
+        checkDeferredSoftwareGL,
+        syncDirectGroupSurface,
+        finishRenderTarget,
+        setRot,
+        setOrtho,
+        setZoomExact,
+        setPixelRatio,
+        setClearAlpha,
+        setFocalLength,
+        setClipSlab,
+        setPaper,
+        currentRot,
+        isPersp,
+        focalLength,
+        onResetGL: (fn) => { if (typeof fn === 'function') resetCallbacks.push(fn); },
+    },
     __internals: {
         PAPER, toneOf, residueOf, paintCPU, paintGPU,
         matT, matMul, dotv, apply, rotYawPitch,

@@ -222,6 +222,16 @@ function kabsch(A, B, allowReflection = false) {
  */
 function align_a_to_b(fullCoordsA, alignCoordsA, alignCoordsB,
                       allowReflection = false) {
+    const xf = kabschRigidTransform(alignCoordsA, alignCoordsB, allowReflection);
+    return applyRigidTransformPoints(fullCoordsA, xf);
+}
+
+/**
+ * Compute Kabsch rigid transform { R, t, u, det } mapping alignCoordsA onto alignCoordsB
+ * in the row-vector convention used by both align_a_to_b and parts/align.js (_transformedFrame):
+ *   out[i] = t + u * p  where u = transpose(R) flattened row-major.
+ */
+function kabschRigidTransform(alignCoordsA, alignCoordsB, allowReflection = false) {
     const meanAlignA = calculateMean(alignCoordsA);
     const meanAlignB = calculateMean(alignCoordsB);
 
@@ -238,20 +248,33 @@ function align_a_to_b(fullCoordsA, alignCoordsA, alignCoordsB,
     ]);
 
     const R = kabsch(centAlignA, centAlignB, allowReflection);
+    const u = [
+        R[0][0], R[1][0], R[2][0],
+        R[0][1], R[1][1], R[2][1],
+        R[0][2], R[1][2], R[2][2],
+    ];
+    const ax = meanAlignA[0], ay = meanAlignA[1], az = meanAlignA[2];
+    const t = [
+        meanAlignB[0] - (u[0] * ax + u[1] * ay + u[2] * az),
+        meanAlignB[1] - (u[3] * ax + u[4] * ay + u[5] * az),
+        meanAlignB[2] - (u[6] * ax + u[7] * ay + u[8] * az),
+    ];
+    return { R, u, t, det: mat3Det(R) };
+}
 
-    const centFullA = fullCoordsA.map(c => [
-        c[0] - meanAlignA[0],
-        c[1] - meanAlignA[1],
-        c[2] - meanAlignA[2]
-    ]);
-
-    const rotatedFullA = matNx3Mul3(centFullA, R);
-
-    return rotatedFullA.map(c => [
-        c[0] + meanAlignB[0],
-        c[1] + meanAlignB[1],
-        c[2] + meanAlignB[2]
-    ]);
+/** Apply { t, u } (from kabschRigidTransform or frame alignTransform) to [[x,y,z], ...]. */
+function applyRigidTransformPoints(coords, xf) {
+    if (!xf || !xf.t || !xf.u) return coords;
+    const t = xf.t, u = xf.u;
+    return coords.map((c) => {
+        if (!c) return c;
+        const x = c[0], y = c[1], z = c[2];
+        return [
+            t[0] + u[0] * x + u[1] * y + u[2] * z,
+            t[1] + u[3] * x + u[4] * y + u[5] * z,
+            t[2] + u[6] * x + u[7] * y + u[8] * z,
+        ];
+    });
 }
 
 // ============================================================================
@@ -676,40 +699,120 @@ function rotationAngleBetweenMatrices(M1, M2) {
 }
 
 /**
- * Linearly interpolate between two rotation matrices with orthonormalization
+ * Validate and polish a 3x3 right-handed rotation matrix into SO(3).
+ * Rejects NaN/non-finite entries, near-singular bases, and improper reflections (det < 0).
+ * @param {Array<Array<number>>} M - Candidate 3x3 matrix
+ * @param {number} [detTol=0.05] - Tolerance around |det(M) - 1| before polishing
+ * @returns {Array<Array<number>>|null} - Orthonormal right-handed 3x3 matrix, or null if invalid
+ */
+function orthonormalizeSO3(M, detTol = 0.05) {
+    if (!Array.isArray(M) || M.length !== 3) return null;
+    for (let i = 0; i < 3; i++) {
+        if (!Array.isArray(M[i]) || M[i].length !== 3) return null;
+        for (let j = 0; j < 3; j++) {
+            if (!Number.isFinite(M[i][j])) return null;
+        }
+    }
+    const det = mat3Det(M);
+    if (!Number.isFinite(det) || Math.abs(det - 1) > detTol) return null;
+
+    // Cross check rows for right-handed basis before orthonormalizing columns
+    const cross01x = M[0][1] * M[1][2] - M[0][2] * M[1][1];
+    const cross01y = M[0][2] * M[1][0] - M[0][0] * M[1][2];
+    const cross01z = M[0][0] * M[1][1] - M[0][1] * M[1][0];
+    if (cross01x * M[2][0] + cross01y * M[2][1] + cross01z * M[2][2] <= 0.85) return null;
+
+    let c0 = [M[0][0], M[1][0], M[2][0]];
+    const n0 = Math.hypot(c0[0], c0[1], c0[2]);
+    if (!(n0 > 1e-8)) return null;
+    c0 = [c0[0] / n0, c0[1] / n0, c0[2] / n0];
+
+    let c1 = [M[0][1], M[1][1], M[2][1]];
+    const dot01 = c0[0] * c1[0] + c0[1] * c1[1] + c0[2] * c1[2];
+    c1 = [c1[0] - dot01 * c0[0], c1[1] - dot01 * c0[1], c1[2] - dot01 * c0[2]];
+    const n1 = Math.hypot(c1[0], c1[1], c1[2]);
+    if (!(n1 > 1e-8)) return null;
+    c1 = [c1[0] / n1, c1[1] / n1, c1[2] / n1];
+
+    const c2 = [
+        c0[1] * c1[2] - c0[2] * c1[1],
+        c0[2] * c1[0] - c0[0] * c1[2],
+        c0[0] * c1[1] - c0[1] * c1[0],
+    ];
+    return [
+        [c0[0], c1[0], c2[0]],
+        [c0[1], c1[1], c2[1]],
+        [c0[2], c1[2], c2[2]],
+    ];
+}
+
+/**
+ * Geodesic SO(3) interpolation (quaternion-extracted axis-angle / Rodrigues)
+ * between two rotation matrices. Singularity-free at 180 degrees.
  * @param {Array<Array<number>>} M1 - Start rotation matrix
  * @param {Array<Array<number>>} M2 - End rotation matrix
  * @param {number} t - Interpolation parameter (0 to 1)
  * @returns {Array<Array<number>>} - Interpolated rotation matrix
  */
 function lerpRotationMatrix(M1, M2, t) {
-    const result = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
-    for (let i = 0; i < 3; i++) {
-        for (let j = 0; j < 3; j++) {
-            result[i][j] = M1[i][j] * (1 - t) + M2[i][j] * t;
-        }
+    if (t <= 0) return M1.map((r) => [r[0], r[1], r[2]]);
+    if (t >= 1) return M2.map((r) => [r[0], r[1], r[2]]);
+
+    // Relative rotation D = M1^T * M2 in SO(3)
+    const D = mat3Mul(mat3T(M1), M2);
+    const d00 = D[0][0], d01 = D[0][1], d02 = D[0][2];
+    const d10 = D[1][0], d11 = D[1][1], d12 = D[1][2];
+    const d20 = D[2][0], d21 = D[2][1], d22 = D[2][2];
+
+    // Shepperd's method: extract unit quaternion (w, x, y, z) without pivot singularities
+    const tr = d00 + d11 + d22;
+    let w, x, y, z;
+    if (tr > 0) {
+        const s = 2 * Math.sqrt(1 + tr);
+        w = 0.25 * s;
+        x = (d21 - d12) / s;
+        y = (d02 - d20) / s;
+        z = (d10 - d01) / s;
+    } else if (d00 > d11 && d00 > d22) {
+        const s = 2 * Math.sqrt(Math.max(1e-16, 1 + d00 - d11 - d22));
+        w = (d21 - d12) / s;
+        x = 0.25 * s;
+        y = (d01 + d10) / s;
+        z = (d02 + d20) / s;
+    } else if (d11 > d22) {
+        const s = 2 * Math.sqrt(Math.max(1e-16, 1 + d11 - d00 - d22));
+        w = (d02 - d20) / s;
+        x = (d01 + d10) / s;
+        y = 0.25 * s;
+        z = (d12 + d21) / s;
+    } else {
+        const s = 2 * Math.sqrt(Math.max(1e-16, 1 + d22 - d00 - d11));
+        w = (d10 - d01) / s;
+        x = (d02 + d20) / s;
+        y = (d12 + d21) / s;
+        z = 0.25 * s;
     }
 
-    // Gram-Schmidt orthonormalization
-    let c0 = [result[0][0], result[1][0], result[2][0]];
-    let n0 = Math.hypot(c0[0], c0[1], c0[2]);
-    c0 = [c0[0] / n0, c0[1] / n0, c0[2] / n0];
+    // Shortest arc on SU(2)
+    if (w < 0) { w = -w; x = -x; y = -y; z = -z; }
+    const vNorm = Math.hypot(x, y, z);
+    if (vNorm < 1e-12) {
+        return orthonormalizeSO3(M1, 0.2) || M1.map((r) => [r[0], r[1], r[2]]);
+    }
 
-    let c1 = [result[0][1], result[1][1], result[2][1]];
-    let dot01 = c0[0] * c1[0] + c0[1] * c1[1] + c0[2] * c1[2];
-    c1 = [c1[0] - dot01 * c0[0], c1[1] - dot01 * c0[1], c1[2] - dot01 * c0[2]];
-    let n1 = Math.hypot(c1[0], c1[1], c1[2]);
-    c1 = [c1[0] / n1, c1[1] / n1, c1[2] / n1];
+    const ux = x / vNorm, uy = y / vNorm, uz = z / vNorm;
+    const totalAngle = 2 * Math.atan2(vNorm, w);
+    const ang = t * totalAngle;
+    const s = Math.sin(ang);
+    const c = Math.cos(ang);
+    const oc = 1 - c;
 
-    let c2 = [
-        c0[1] * c1[2] - c0[2] * c1[1],
-        c0[2] * c1[0] - c0[0] * c1[2],
-        c0[0] * c1[1] - c0[1] * c1[0]
+    // Rodrigues: I + sin(ang) * [u]_x + (1 - cos(ang)) * [u]_x^2
+    const Rdelta = [
+        [c + ux * ux * oc, ux * uy * oc - uz * s, ux * uz * oc + uy * s],
+        [uy * ux * oc + uz * s, c + uy * uy * oc, uy * uz * oc - ux * s],
+        [uz * ux * oc - uy * s, uz * uy * oc + ux * s, c + uz * uz * oc],
     ];
-
-    return [
-        [c0[0], c1[0], c2[0]],
-        [c0[1], c1[1], c2[1]],
-        [c0[2], c1[2], c2[2]]
-    ];
+    const interp = mat3Mul(M1, Rdelta);
+    return orthonormalizeSO3(interp, 0.2) || interp;
 }

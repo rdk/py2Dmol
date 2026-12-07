@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>py2Dmol Layers &amp; P2Rank Point Cloud Demo</title>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #10141c; color: #e5ecf4; display: flex; gap: 16px; padding: 16px; }
+  #viewerWrap { width: 540px; height: 440px; background: #151b26; border: 1px solid #2b3648; border-radius: 8px; overflow: hidden; }
+  #controls { display: flex; flex-direction: column; gap: 8px; min-width: 280px; }
+  button { background: #1f2a3c; color: #e5ecf4; border: 1px solid #394b66; border-radius: 6px; padding: 6px 10px; cursor: pointer; text-align: left; }
+  button:hover { background: #2a3952; }
+  pre { background: #0b0e14; border: 1px solid #242e40; padding: 8px; border-radius: 6px; font-size: 11px; max-height: 180px; overflow: auto; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div id="viewerWrap"></div>
+<div id="controls">
+  <strong>py2Dmol Surface + P2Rank Layers Demo</strong>
+  <button id="btnModeA">1. Load Structure (Mode A, 0-burden)</button>
+  <button id="btnModeB">2. Load Structure (Mode B keepHeavyAtoms)</button>
+  <button id="btnSurfOpaque">3. Surface: Opaque Shaded</button>
+  <button id="btnSurfGlass">4. Surface: Fresnel Glass</button>
+  <button id="btnSurfNoCartoon">5. Toggle hideCartoon</button>
+  <button id="btnAddCloud">6. Add P2Rank Point Cloud + Project</button>
+  <button id="btnCamRoundtrip">7. Camera JSON Roundtrip</button>
+  <button id="btnOrientPocket">8. Orient to Pocket 1</button>
+  <button id="btnClearLayers">9. Clear Surface &amp; Point Cloud</button>
+  <pre id="status">Ready</pre>
+</div>
+<script src="py2Dmol/resources/bundles/py2Dmol.embed.min.js"></script>
+<script>
+(function () {
+  function makeHelixCIF() {
+    const lines = [
+      'data_helix',
+      '_cell.length_a 50',
+      'loop_',
+      '_atom_site.group_PDB',
+      '_atom_site.id',
+      '_atom_site.type_symbol',
+      '_atom_site.label_atom_id',
+      '_atom_site.label_comp_id',
+      '_atom_site.label_asym_id',
+      '_atom_site.label_seq_id',
+      '_atom_site.Cartn_x',
+      '_atom_site.Cartn_y',
+      '_atom_site.Cartn_z',
+      '_atom_site.B_iso_or_equiv',
+    ];
+    let id = 1;
+    const resNames = ['ALA', 'ARG', 'PHE', 'GLU', 'TRP', 'PRO', 'LEU', 'ASP', 'LYS', 'TYR'];
+    for (let i = 1; i <= 40; i++) {
+      const ang = i * 1.745;
+      const z = (i - 20) * 1.5;
+      const r = 2.3;
+      const x = Math.cos(ang) * r;
+      const y = Math.sin(ang) * r;
+      const rn = resNames[i % resNames.length];
+      lines.push(`ATOM ${id++} N N ${rn} A ${i} ${(x - 0.9).toFixed(3)} ${(y - 0.5).toFixed(3)} ${(z - 0.6).toFixed(3)} 90.0`);
+      lines.push(`ATOM ${id++} C CA ${rn} A ${i} ${x.toFixed(3)} ${y.toFixed(3)} ${z.toFixed(3)} 90.0`);
+      lines.push(`ATOM ${id++} C C ${rn} A ${i} ${(x + 0.8).toFixed(3)} ${(y + 0.6).toFixed(3)} ${(z + 0.6).toFixed(3)} 90.0`);
+      lines.push(`ATOM ${id++} O O ${rn} A ${i} ${(x + 1.3).toFixed(3)} ${(y + 1.1).toFixed(3)} ${(z + 1.2).toFixed(3)} 90.0`);
+      if (rn !== 'GLY') {
+        lines.push(`ATOM ${id++} C CB ${rn} A ${i} ${(x * 1.65).toFixed(3)} ${(y * 1.65).toFixed(3)} ${(z + 0.2).toFixed(3)} 90.0`);
+      }
+      if (rn === 'TRP' || rn === 'PHE' || rn === 'TYR') {
+        lines.push(`ATOM ${id++} C CG ${rn} A ${i} ${(x * 2.25).toFixed(3)} ${(y * 2.25).toFixed(3)} ${(z + 0.5).toFixed(3)} 90.0`);
+      }
+    }
+    return lines.join('\n') + '\n';
+  }
+
+  function buildP2RankSpec() {
+    const positions = [];
+    const normals = [];
+    const prob = [];
+    const hydro = [];
+    const pocket = [];
+    for (let i = 0; i < 64; i++) {
+      const a = (i / 64) * Math.PI * 2;
+      const ring = i < 32 ? -10 : 10;
+      const nx = Math.cos(a), ny = Math.sin(a), nz = (i % 3 === 0 ? 0.4 : -0.3);
+      const nl = Math.hypot(nx, ny, nz);
+      positions.push(nx * 6.8, ny * 6.8, ring + nz * 2.2);
+      normals.push(nx / nl, ny / nl, nz / nl);
+      if (i < 32) {
+        prob.push(0.85 + 0.14 * Math.sin(a));
+        hydro.push(0.4 + 0.5 * Math.cos(a));
+        pocket.push(1);
+      } else {
+        prob.push(i === 40 ? NaN : 0.25 + 0.15 * Math.cos(a));
+        hydro.push(-0.2);
+        pocket.push(i < 48 ? 300 : -5);
+      }
+    }
+    return {
+      positions,
+      normals,
+      channels: { prob, hydrophobicity: hydro },
+      categories: {
+        pocket: {
+          ids: pocket,
+          colors: { 1: '#ff5c4d', 300: '#38bdf8', '-5': '#94a3b8' },
+          labels: { 1: 'Pocket 1 (active)', 300: 'Pocket 300', '-5': 'Unassigned' },
+        },
+      },
+      activeChannel: 'prob',
+      activeCategory: 'pocket',
+      radius: 0.9,
+      shape: 'sphere',
+      colorMode: 'category',
+    };
+  }
+
+  const wrap = document.getElementById('viewerWrap');
+  const statusEl = document.getElementById('status');
+  const cifText = makeHelixCIF();
+  let viewer = null;
+
+  async function initViewer(keepHeavyAtoms) {
+    wrap.innerHTML = '';
+    const v = py2Dmol.show(wrap, cifText, { width: 540, height: 440, dark: true, keepHeavyAtoms });
+    viewer = (v && v.renderer) ? v.renderer : v;
+    window.__demoViewer = viewer;
+    return viewer;
+  }
+
+  function logStatus(msg) {
+    statusEl.textContent = typeof msg === 'string' ? msg : JSON.stringify(msg, null, 2);
+  }
+
+  document.getElementById('btnModeA').onclick = async () => {
+    const v = await initViewer(false);
+    logStatus({ mode: 'A', occ: window.py2dmolCartoonGPU.occStats(), hasHeavy: !!(v.objectsData[v.currentObjectName].frames[0].heavyAtoms) });
+  };
+  document.getElementById('btnModeB').onclick = async () => {
+    const v = await initViewer(true);
+    const fr = v.objectsData[v.currentObjectName].frames[0];
+    logStatus({ mode: 'B', heavyAtoms: fr.heavyAtoms ? fr.heavyAtoms.owners.length : 0 });
+  };
+  document.getElementById('btnSurfOpaque').onclick = async () => {
+    if (!viewer) await initViewer(false);
+    const m = await viewer.setSurface({ opacity: 1.0, style: 'shaded', colorMode: 'residue', sync: true });
+    logStatus({ surf: viewer.getSurface(), meshVerts: m && m.vertexCount });
+  };
+  document.getElementById('btnSurfGlass').onclick = async () => {
+    if (!viewer) await initViewer(false);
+    const m = await viewer.setSurface({ opacity: 0.65, style: 'fresnel', colorMode: 'residue', sync: true });
+    logStatus({ surf: viewer.getSurface(), meshVerts: m && m.vertexCount });
+  };
+  document.getElementById('btnSurfNoCartoon').onclick = async () => {
+    if (!viewer) return;
+    const cur = viewer.getSurface();
+    viewer.updateSurfaceStyle({ hideCartoon: !(cur && cur.hideCartoon) });
+    logStatus({ hideCartoon: viewer.getSurface() && viewer.getSurface().hideCartoon });
+  };
+  document.getElementById('btnAddCloud').onclick = async () => {
+    if (!viewer) await initViewer(false);
+    const summary = viewer.setPointCloud('p2rank', buildP2RankSpec());
+    if (viewer.getSurface()) {
+      await viewer.projectPointCloudToSurface('p2rank', 'prob', { sync: true, colormap: 'viridis' });
+    }
+    logStatus({ cloud: summary.count, categories: Object.keys(summary.categories) });
+  };
+  document.getElementById('btnCamRoundtrip').onclick = () => {
+    if (!viewer) return;
+    const json = viewer.exportCameraJSON(true);
+    const ok = viewer.importCameraJSON(json, { animate: false });
+    logStatus({ cameraValid: viewer.validCamera(JSON.parse(json)), imported: ok, json: JSON.parse(json) });
+  };
+  document.getElementById('btnOrientPocket').onclick = () => {
+    if (!viewer) return;
+    const ok = viewer.orientToPocket('p2rank', 1, { animate: false, padding: 1.25 });
+    logStatus({ orientPocket1: ok, cam: viewer.getCamera() });
+  };
+  document.getElementById('btnClearLayers').onclick = () => {
+    if (!viewer) return;
+    viewer.clearSurface();
+    viewer.removePointCloud('p2rank');
+    logStatus({ occ: window.py2dmolCartoonGPU.occStats(), layers: window.py2dmolLayers.stats() });
+  };
+
+  wrap.addEventListener('click', (ev) => {
+    if (!viewer) return;
+    const rect = wrap.getBoundingClientRect();
+    const hit = viewer.pickPointCloud(ev.clientX - rect.left, ev.clientY - rect.top);
+    if (hit) logStatus({ picked: hit });
+  });
+
+  window.__p2rankSpec = buildP2RankSpec;
+  window.__makeHelixCIF = makeHelixCIF;
+  window.addEventListener('load', () => { initViewer(false); });
+}());
+</script>
+</body>
+</html>
