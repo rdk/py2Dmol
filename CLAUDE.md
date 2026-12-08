@@ -4870,3 +4870,12 @@ zero bytes; node exited 0 with no output and the suite reported
 already in `tests/run.sh`; this is its other half — silence is not a pass
 either. Build the new text, assert it differs, and only then open the file for
 writing.
+
+## Showcase example HTML rules
+
+See `AGENTS.md` and `.agents/rules/showcase-examples.md`:
+- Default showcase HTML documents in `examples/` to **Light** theme (`#ffffff` canvas) with a Dark toggle, and use P2Rank PyMOL/ChimeraX cool light steel-grey (`#bcc5d6` light / `#a8b2cc` dark) as the default protein color, never light green.
+- Place a companion **Pre-Made Recipes** panel directly underneath every complex-config panel containing **3 to 6** exceptionally well-tuned live interactive `py2Dmol` preview windows (`320 x 210` uniform FBO bucket, lazy-mounted via `IntersectionObserver`). Clicking a preview (`< 6px` travel) opens that recipe inside the parent control panel above; dragging orbits the preview.
+- Format all displayed source code cleanly across multiple lines and syntax-highlight it with light/dark theme tokens + a Copy button (zero external CDN dependencies).
+- Never use `U+2014` em-dashes or CSS help hover cursors.
+
