@@ -6,31 +6,31 @@
 <title>py2Dmol Showcase - Gaussian Surface, Depth-Peel Translucency, P2Rank Point Clouds &amp; Camera JSON</title>
 <style>
   :root {
-    --bg: #0c1118;
-    --panel: #131a24;
-    --panel-2: #192230;
-    --ink: #ecf2f8;
-    --muted: #93a1b5;
-    --border: #263345;
-    --accent: #4dd4b0;
-    --accent-bg: rgba(77, 212, 176, 0.14);
+    --bg: #0e131b;
+    --panel: #141b26;
+    --panel-2: #1a2332;
+    --ink: #e8eef6;
+    --muted: #93a3b8;
+    --border: #283548;
+    --accent: #6ea8fe;
+    --accent-bg: rgba(110, 168, 254, 0.14);
     --warn: #fbbf24;
     --danger: #f87171;
     --code-bg: #0a0e14;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
   body.light {
-    --bg: #f4f6f9;
+    --bg: #f6f8fb;
     --panel: #ffffff;
-    --panel-2: #eef2f6;
-    --ink: #16202d;
-    --muted: #526174;
-    --border: #d4dce6;
-    --accent: #0c8a6c;
-    --accent-bg: rgba(12, 138, 108, 0.11);
+    --panel-2: #f1f4f9;
+    --ink: #1a2433;
+    --muted: #5a6a80;
+    --border: #d8e0eb;
+    --accent: #2d5fa8;
+    --accent-bg: rgba(45, 95, 168, 0.09);
     --warn: #b45309;
     --danger: #b91c1c;
-    --code-bg: #f0f3f7;
+    --code-bg: #f3f6fa;
   }
   * { box-sizing: border-box; }
   body {
@@ -182,7 +182,7 @@
   .seg button:hover, .btn:hover { background: var(--accent-bg); }
   .seg button.active {
     background: var(--accent);
-    color: #06211a;
+    color: #0b1220;
     font-weight: 700;
   }
   body.light .seg button.active { color: #ffffff; }
@@ -257,14 +257,14 @@
   }
 </style>
 </head>
-<body>
+<body class="light">
 <header class="top">
   <div>
     <h1>py2Dmol Layer Showcase: Gaussian Surface, Translucency, Point Clouds &amp; Camera JSON</h1>
     <p class="sub">All examples run directly inside <code>py2Dmol.embed.min.js</code> with zero external dependencies and instant offline structures.</p>
   </div>
   <div class="top-actions">
-    <button type="button" class="btn primary" id="btnThemeToggle">Switch to Light Theme</button>
+    <button type="button" class="btn primary" id="btnThemeToggle">Switch to Dark Theme</button>
     <a class="btn" href="p2rank-visualization-examples.html" style="text-decoration:none;">P2Rank 1FBL Examples</a>
     <a class="btn" href="../embed.html" style="text-decoration:none;">Core Embed API</a>
     <a class="btn" href="plugins.html" style="text-decoration:none;">Plugins Showcase</a>
@@ -320,7 +320,8 @@
         <div class="ctrl-row">
           <span class="ctrl-label">Cartoon Color</span>
           <select id="surfCartoonColor">
-            <option value="chain" selected>Chain</option>
+            <option value="steel" selected>P2Rank Steel Grey</option>
+            <option value="chain">Chain</option>
             <option value="rainbow">Rainbow</option>
             <option value="ss">Secondary Structure</option>
             <option value="plddt">pLDDT / B-factor</option>
@@ -396,8 +397,8 @@
         </div>
         <div class="ctrl-row">
           <span class="ctrl-label">Pockets</span>
-          <label class="chk"><input type="checkbox" class="cat-chk" data-cat="1" checked><span class="swatch" style="background:#f97316;"></span> Pocket 1 (Catalytic)</label>
-          <label class="chk"><input type="checkbox" class="cat-chk" data-cat="2" checked><span class="swatch" style="background:#38bdf8;"></span> Pocket 2 (Allosteric)</label>
+          <label class="chk"><input type="checkbox" class="cat-chk" data-cat="1" checked><span class="swatch" style="background:#d96b27;"></span> Pocket 1 (Catalytic)</label>
+          <label class="chk"><input type="checkbox" class="cat-chk" data-cat="2" checked><span class="swatch" style="background:#2b82b8;"></span> Pocket 2 (Allosteric)</label>
           <label class="chk"><input type="checkbox" class="cat-chk" data-cat="-5" checked><span class="swatch" style="background:#94a3b8;"></span> Background SAS</label>
         </div>
         <div class="ctrl-row">
@@ -495,7 +496,7 @@
     window.py2Dmol.configure({ gpuDirect: false });
   }
 
-  let isDarkTheme = true;
+  let isDarkTheme = false;
 
   // Build a deterministic 2-chain helical-hairpin + cleft + ligand all-atom CIF (~54 residues)
   // so Mode A, Mode B keepHeavyAtoms, sidechains, and binding pocket clouds work offline instantly.
@@ -618,7 +619,7 @@
       categories: {
         pocket: {
           ids: pocket,
-          colors: { 1: '#f97316', 2: '#38bdf8', '-5': '#94a3b8' },
+          colors: { 1: '#d96b27', 2: '#2b82b8', '-5': '#94a3b8' },
           labels: { 1: 'Pocket 1 (Catalytic)', 2: 'Pocket 2 (Allosteric)', '-5': 'Background SAS' },
         },
       },
@@ -631,6 +632,34 @@
       colormap: 'viridis',
       opacity: 0.95,
     };
+  }
+
+  function applyCartoonStyleColor(v, mode) {
+    if (!v || !v.objectsData || !v.currentObjectName) return;
+    const obj = v.objectsData[v.currentObjectName];
+    if (!obj) return;
+    if (mode && mode !== 'steel') {
+      obj.color = null;
+      v.setColor(mode);
+      return;
+    }
+    const frame = obj.frames && (obj.frames[v.currentFrame || 0] || obj.frames[0]);
+    if (!frame || !frame.coords) {
+      v.setColor(isDarkTheme ? '#a8b2cc' : '#bcc5d6');
+      return;
+    }
+    const baseHex = isDarkTheme ? '#a8b2cc' : '#bcc5d6';
+    const ligHex = '#b8326a';
+    const posMap = {};
+    const types = frame.position_types || [];
+    for (let i = 0; i < frame.coords.length; i++) {
+      posMap[i] = types[i] === 'L' ? ligHex : baseHex;
+    }
+    v.colorMode = 'chain';
+    obj.color = { type: 'advanced', value: { position: posMap } };
+    v.colorsNeedUpdate = true;
+    v.plddtColorsNeedUpdate = true;
+    v.render('steel-color');
   }
 
   function showOpts(wrap, extra) {
@@ -665,7 +694,7 @@
     opacity: 0.64,
     preset: 'standard',
     colorMode: 'residue',
-    cartoonColor: 'chain',
+    cartoonColor: 'steel',
     hideCartoon: false,
     softProbe: false,
     keepHeavyAtoms: false,
@@ -704,7 +733,7 @@
       keepHeavyAtoms: surfCfg.keepHeavyAtoms,
     }));
     allViewers.push(vSurf);
-    vSurf.setColor(surfCfg.cartoonColor);
+    applyCartoonStyleColor(vSurf, surfCfg.cartoonColor);
     await vSurf.setSurface({
       style: surfCfg.style,
       opacity: surfCfg.opacity,
@@ -743,7 +772,7 @@
   });
   document.getElementById('surfCartoonColor').addEventListener('change', (e) => {
     surfCfg.cartoonColor = e.target.value;
-    if (vSurf) { vSurf.setColor(surfCfg.cartoonColor); updateSurfStatus(); }
+    if (vSurf) { applyCartoonStyleColor(vSurf, surfCfg.cartoonColor); updateSurfStatus(); }
   });
   document.getElementById('surfHideCartoon').addEventListener('change', (e) => {
     surfCfg.hideCartoon = e.target.checked;
@@ -787,7 +816,7 @@
       height: wrap.clientHeight || 430,
     }));
     allViewers.push(vCloud);
-    vCloud.setColor('chain');
+    applyCartoonStyleColor(vCloud, 'steel');
     await vCloud.setSurface({ style: 'fresnel', opacity: 0.45, preset: 'standard', colorMode: 'residue' });
     const fr = vCloud.objectsData[vCloud.currentObjectName].frames[0];
     cloudSpec = buildP2RankPocketSpec(fr);
@@ -889,7 +918,8 @@
     vCamA = py2Dmol.show(wA, DEMO_CIF, showOpts(wA));
     vCamB = py2Dmol.show(wB, DEMO_CIF, showOpts(wB));
     allViewers.push(vCamA, vCamB);
-    vCamA.setColor('chain');
+    applyCartoonStyleColor(vCamA, 'steel');
+    applyCartoonStyleColor(vCamB, 'steel');
     await vCamA.setSurface({ style: 'fresnel', opacity: 0.6, preset: 'standard', colorMode: 'residue' });
 
     const frB = vCamB.objectsData[vCamB.currentObjectName].frames[0];
@@ -1072,8 +1102,8 @@
     vAlign.showObjects([refName, 'conformer']);
     vAlign.setStyle(style);
     applyViewerTheme(vAlign, isDarkTheme);
-    vAlign.setColor('#38bdf8', { object: refName, range: [0, refFrame.coords.length] });
-    vAlign.setColor('#f59e0b', { object: 'conformer', range: [0, alignedFrame.coords.length] });
+    vAlign.setColor('#346ec2', { object: refName, range: [0, refFrame.coords.length] });
+    vAlign.setColor('#d97724', { object: 'conformer', range: [0, alignedFrame.coords.length] });
     if (wantSc) vAlign.showSidechains();
     else vAlign.hideSidechains();
     if (wantSurf) {
@@ -1116,6 +1146,10 @@
     document.body.classList.toggle('light', !isDarkTheme);
     document.getElementById('btnThemeToggle').textContent = isDarkTheme ? 'Switch to Light Theme' : 'Switch to Dark Theme';
     for (const v of allViewers) applyViewerTheme(v, isDarkTheme);
+    if (vSurf) applyCartoonStyleColor(vSurf, surfCfg.cartoonColor);
+    if (vCloud) applyCartoonStyleColor(vCloud, 'steel');
+    if (vCamA) applyCartoonStyleColor(vCamA, 'steel');
+    if (vCamB) applyCartoonStyleColor(vCamB, 'steel');
   });
 
   window.addEventListener('load', async () => {
