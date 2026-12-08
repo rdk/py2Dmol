@@ -542,6 +542,34 @@
     color: #16202e;
     border-color: rgba(22, 32, 46, 0.18);
   }
+  .scatter-wrap {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  .scatter-wrap svg {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+  .scatter-dot {
+    cursor: pointer;
+    transition: opacity 120ms ease, stroke-width 120ms ease;
+  }
+  .scatter-dot:hover {
+    stroke-width: 2.6;
+  }
+  .table-scroll {
+    overflow-x: auto;
+    max-width: 100%;
+  }
+  .grid-pharm-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px 10px;
+    font-size: 11px;
+  }
 </style>
 </head>
 <body>
@@ -550,10 +578,10 @@
     <h1>
       py2Dmol P2Rank Visualization Showcase
       <span class="badge">Real 1FBL Prediction</span>
-      <span class="badge blue">19,959 SAS Points · 35 Channels</span>
+      <span class="badge blue">19,959 SAS · 1,271 Grid Voxels</span>
     </h1>
     <p class="sub">
-      Authentic P2Rank output on Collagenase-1 (PDB <code>1FBL</code> + inhibitor <code>HTA</code> + catalytic/structural <code>ZN</code> + 4 <code>CA</code> ions) exploring pocket recipes, SAS cloud glyphs, modular on-the-fly feature loading, IDW surface projection, and cavity molds.
+      Authentic P2Rank output on Collagenase-1 (PDB <code>1FBL</code> + inhibitor <code>HTA</code> + catalytic/structural <code>ZN</code> + 4 <code>CA</code> ions) exploring pocket recipes, SAS cloud glyphs, modular on-the-fly feature loading, volumetric <code>pocket_grid</code> fields, and <code>pocket_descriptors</code> geometry.
     </p>
   </div>
   <div class="top-actions">
@@ -571,22 +599,24 @@
   <a class="jump-pill" href="#sec-surf-lab">4. Surface &amp; IDW Projection Tuning</a>
   <a class="jump-pill" href="#sec-compare">5. Synced 3-Up Feature Comparison</a>
   <a class="jump-pill" href="#sec-micro">6. Pocket Cavity Molds &amp; Micro-Anatomy</a>
+  <a class="jump-pill" href="#sec-grid">7. Volumetric Pocket Grid &amp; Electrostatics</a>
+  <a class="jump-pill" href="#sec-desc">8. Pocket Descriptors &amp; Shape Atlas</a>
 </nav>
 
 <main>
   <!-- Optional Local P2Rank File Override Drawer -->
   <details class="drawer" id="localFileDrawer">
-    <summary>Bring Your Own P2Rank Output: Load Local .cif/.cif.gz + _predictions.csv + _residues.csv + _points.csv.gz / _points.pdb.gz</summary>
+    <summary>Bring Your Own P2Rank Output: Load Local .cif/.cif.gz + _predictions.csv + _residues.csv + _points / _pocket_grid / _pocket_descriptors</summary>
     <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px;">
       <p class="lead" style="margin:0;">
-        Select files from any P2Rank <code>predict_*</code> directory (for example <code>1fbl.cif</code>, <code>*_predictions.csv</code>, <code>*_residues.csv</code>, and <code>*_points.csv.gz</code>). Everything is decompressed and meshed strictly in browser memory with zero uploads.
+        Select files from any P2Rank <code>predict_*</code> directory (for example <code>1fbl.cif</code>, <code>*_predictions.csv</code>, <code>*_residues.csv</code>, <code>*_points.csv.gz</code>, and optional <code>*_pocket_descriptors.csv.gz</code> + <code>*_pocket_grid.csv.gz</code>). Everything is decompressed and meshed strictly in browser memory with zero uploads.
       </p>
       <div class="ctrl-row">
         <input type="file" id="localFilesInput" multiple accept=".cif,.cif.gz,.pdb,.pdb.gz,.csv,.csv.gz,.gz">
         <button type="button" class="btn primary" id="btnApplyLocalFiles">Apply Selected P2Rank Files</button>
         <button type="button" class="btn" id="btnResetDemoData">Restore Bundled 1FBL Demo</button>
       </div>
-      <pre class="status" id="s-local">Using bundled real P2Rank prediction: data/p2rank-1fbl/ (367 protein residues, 7 predicted pockets, 19,959 SAS points, HTA inhibitor).</pre>
+      <pre class="status" id="s-local">Using bundled real P2Rank prediction: data/p2rank-1fbl/ (367 protein residues, 7 pockets, 19,959 SAS points, 1,271 grid voxels, HTA inhibitor).</pre>
     </div>
   </details>
 
@@ -639,6 +669,8 @@
                 <th class="num">Prob</th>
                 <th class="num">SAS pts</th>
                 <th class="num">Res</th>
+                <th class="num">Vol (A^3)</th>
+                <th class="num">Net Q</th>
                 <th>Camera</th>
               </tr>
             </thead>
@@ -987,6 +1019,7 @@
           <div class="chip-wrap" id="microModeWrap">
             <button type="button" class="chip active" data-mode="mold">Cavity Mold Blob (SAS -&gt; Surface)</button>
             <button type="button" class="chip" data-mode="all-molds">All 7 Pocket Molds</button>
+            <button type="button" class="chip" data-mode="grid-mold">Volumetric Grid Mold (pocket_grid -&gt; Surface)</button>
             <button type="button" class="chip" data-mode="wall-patch">Pocket Wall Patch (surf_atom_ids)</button>
             <button type="button" class="chip" data-mode="slab">Slab-Clipped Full Surface</button>
           </div>
@@ -998,6 +1031,7 @@
             <option value="score">Project score (IDW)</option>
             <option value="chem.hydrophatyIndex">Project Hydropathy Index</option>
             <option value="volsite.vsHydrophobic">Project VolSite Hydrophobic</option>
+            <option value="grid:electrostatics.potential">Project Grid Electrostatics</option>
           </select>
           <span class="ctrl-label" style="min-width:auto;">Style</span>
           <div class="seg" id="microSurfStyleSeg">
@@ -1012,6 +1046,7 @@
             <button type="button" data-val="none">Off</button>
             <button type="button" data-val="spheres" class="active">Pocket Spheres</button>
             <button type="button" data-val="volsite">VolSite Pharmacophore Surfels</button>
+            <button type="button" data-val="grid-electro">Grid Electro Spheres</button>
           </div>
         </div>
         <div class="legend-box" id="microProfileCard">
@@ -1026,6 +1061,191 @@
           <div class="profile-bars" id="microBars"></div>
         </div>
         <pre class="status" id="s-micro">Initializing pocket micro-anatomy inspector...</pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- 7. VOLUMETRIC POCKET GRID & ELECTROSTATICS                             -->
+  <!-- ====================================================================== -->
+  <section class="card" id="sec-grid">
+    <h2>7. Volumetric Pocket Grid: 3D Pharmacophores &amp; Electrostatic Fields <span class="badge">1,271 Cavity Voxels · 1.2 A Lattice</span> <span class="badge blue">17 Channels</span></h2>
+    <p class="lead">
+      Visualizes <code>1fbl.cif_pocket_grid.csv.gz</code>, P2Rank's interior 1.2 A cavity lattice across all 7 pockets (1,271 voxels), carrying binary and smoothed 3D VolSite pharmacophore fields alongside full-protein electrostatic potential, field gradient magnitude, and local polarity.
+    </p>
+    <div class="split">
+      <div>
+        <div style="position:relative;">
+          <div class="viewer-box tall" id="v-grid"></div>
+          <div class="overlay-tag" id="tag-grid">Volumetric Recipe: Electrostatic Potential (rwb)</div>
+        </div>
+        <p class="viewer-cap">Hover or click any interior cavity voxel to read its pocket ID, 3D lattice coordinates, electrostatics, and VolSite pharmacophores via <code>pickPointCloud</code>.</p>
+        <div class="legend-box" style="margin-top:8px;" id="gridLegendBox">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong id="gridLegendTitle" style="font-size:12px;">Electrostatic Potential (electrostatics.potential)</strong>
+            <span id="gridLegendMeta" class="num" style="font-size:11px; color:var(--accent);">Pocket 1 mean: pending...</span>
+          </div>
+          <div class="legend-bar" id="gridLegendBar"></div>
+          <div class="legend-ticks" id="gridLegendTicks">
+            <span id="gridTickMin">-0.60</span>
+            <span id="gridTickMid">0.00</span>
+            <span id="gridTickMax">0.60</span>
+          </div>
+          <div class="legend-cat-row" id="gridCatLegend" style="display:none;"></div>
+          <div id="gridLegendDesc" style="font-size:11px; color:var(--muted);">Interior cavity electrostatic potential (blue = negative, white = neutral, red = positive).</div>
+        </div>
+      </div>
+      <div class="controls">
+        <div class="ctrl-row">
+          <span class="ctrl-label">Volumetric Recipe</span>
+          <div class="chip-wrap" id="gridRecipes">
+            <button type="button" class="chip active" data-recipe="electro-pot">1. Electrostatic Potential (rwb)</button>
+            <button type="button" class="chip" data-recipe="field-glow">2. E-Field Gradient Glow</button>
+            <button type="button" class="chip" data-recipe="volsite-pharm">3. 3D VolSite Pharmacophores</button>
+            <button type="button" class="chip" data-recipe="volsite-hotspots">4. Binary VolSite Hotspots</button>
+            <button type="button" class="chip" data-recipe="grid-mold">5. Volumetric Grid Cavity Mold</button>
+            <button type="button" class="chip" data-recipe="grid-vs-sas">6. Interior Grid vs Outer SAS</button>
+          </div>
+        </div>
+        <div class="ctrl-row">
+          <span class="ctrl-label">Focus Pocket</span>
+          <div class="seg" id="gridPocketSeg">
+            <button type="button" data-val="all" class="active">All (1,271)</button>
+            <button type="button" data-val="1">P1</button>
+            <button type="button" data-val="2">P2</button>
+            <button type="button" data-val="3">P3</button>
+            <button type="button" data-val="4">P4</button>
+            <button type="button" data-val="5">P5</button>
+            <button type="button" data-val="6">P6</button>
+            <button type="button" data-val="7">P7</button>
+          </div>
+        </div>
+        <div class="ctrl-row" id="gridPharmToggleRow" style="display:none;">
+          <span class="ctrl-label">Pharmacophore Classes</span>
+          <div class="grid-pharm-row" id="gridPharmToggles"></div>
+        </div>
+        <div class="ctrl-row">
+          <span class="ctrl-label">Grid Channel</span>
+          <select id="gridChannelSel" aria-label="Select volumetric pocket grid channel" style="flex:1 1 220px;"></select>
+        </div>
+        <div class="ctrl-row">
+          <span class="ctrl-label">Glyph &amp; Scale</span>
+          <div class="seg" id="gridShapeSeg">
+            <button type="button" data-val="sphere" class="active">Sphere</button>
+            <button type="button" data-val="glow">Glow</button>
+            <button type="button" data-val="disc">Disc</button>
+          </div>
+          <select id="gridCmap" aria-label="Grid colormap">
+            <option value="auto" selected>Colormap: Channel Default</option>
+            <option value="rwb">rwb (diverging)</option>
+            <option value="coolwarm">coolwarm</option>
+            <option value="turbo">turbo</option>
+            <option value="viridis">viridis</option>
+            <option value="reds">reds</option>
+          </select>
+          <select id="gridRangeMode" aria-label="Grid range mode">
+            <option value="auto" selected>Range: Channel Default</option>
+            <option value="symmetric">Symmetric Around 0</option>
+            <option value="p2p98">2nd-98th Percentile</option>
+            <option value="minmax">Full Min-Max</option>
+          </select>
+        </div>
+        <div class="ctrl-row">
+          <span class="ctrl-label">Threshold Filter</span>
+          <input type="range" id="gridMinVal" min="0" max="1" step="0.02" value="0" style="flex:1 1 120px;">
+          <code id="gridMinValReadout">off</code>
+        </div>
+        <div class="ctrl-row">
+          <span class="ctrl-label">Radius / Opacity</span>
+          <input type="range" id="gridRadius" min="0.25" max="1.20" step="0.05" value="0.52" style="flex:1 1 90px;">
+          <code id="gridRadiusVal">0.52 A</code>
+          <input type="range" id="gridOpacity" min="0.15" max="1.00" step="0.05" value="0.92" style="flex:1 1 90px;">
+          <code id="gridOpacityVal">0.92</code>
+        </div>
+        <pre class="status" id="s-grid">Initializing volumetric pocket grid viewer...</pre>
+        <details class="snippet">
+          <summary>Show Volumetric Grid Pattern</summary>
+          <pre class="code-snip" id="code-grid"></pre>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====================================================================== -->
+  <!-- 8. POCKET DESCRIPTORS & SHAPE-ELECTROSTATICS ATLAS                     -->
+  <!-- ====================================================================== -->
+  <section class="card" id="sec-desc">
+    <h2>8. Pocket Descriptors &amp; Shape-Electrostatics Atlas <span class="badge">pocket_descriptors.csv.gz</span> <span class="badge blue">21 Per-Pocket Descriptors</span></h2>
+    <p class="lead">
+      Maps per-pocket geometric anisotropy (<code>volume</code>, <code>sphericity</code>, <code>radius_of_gyration</code>, principal moments <code>lambda1/2/3</code>) and electrostatic descriptors (<code>pocket_net_charge</code>, polarity ratio, dipole magnitude) from <code>1fbl.cif_pocket_descriptors.csv.gz</code> directly onto 3D cavity frames and an interactive scatter explorer.
+    </p>
+    <div class="split">
+      <div>
+        <div style="position:relative;">
+          <div class="viewer-box tall" id="v-desc"></div>
+          <div class="overlay-tag" id="tag-desc">Descriptor View: Principal Moment Axes</div>
+        </div>
+        <p class="viewer-cap">Pocket 1 spans <code>578.88 A^3</code> with principal moments <code>[29.05, 7.61, 5.95]</code> and <code>netCharge -5.26</code> enveloping <code>HTA</code> and <code>ZN</code>.</p>
+        <div class="legend-box" style="margin-top:8px;" id="descLegendBox">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <strong id="descLegendTitle" style="font-size:12px;">Principal Moment Axes (Amber = lambda1 major, Cyan = lambda2, Violet = lambda3)</strong>
+          </div>
+          <div class="legend-bar" id="descLegendBar" style="display:none;"></div>
+          <div class="legend-ticks" id="descLegendTicks" style="display:none;">
+            <span id="descTickMin">0</span>
+            <span id="descTickMid">0.5</span>
+            <span id="descTickMax">1</span>
+          </div>
+        </div>
+      </div>
+      <div class="controls">
+        <div class="ctrl-row">
+          <span class="ctrl-label">Descriptor View</span>
+          <div class="chip-wrap" id="descModes">
+            <button type="button" class="chip active" data-mode="axes">Principal Moment Axes (lambda1/2/3)</button>
+            <button type="button" class="chip" data-mode="charge">Net Charge Map (rwb)</button>
+            <button type="button" class="chip" data-mode="dipole">Dipole Magnitude Beacons</button>
+            <button type="button" class="chip" data-mode="sphericity">Sphericity &amp; Elongation</button>
+            <button type="button" class="chip" data-mode="volume-bubbles">Volume-Equivalent Bubbles</button>
+          </div>
+        </div>
+        <div class="ctrl-row">
+          <span class="ctrl-label">Scatter Axes</span>
+          <select id="descScatterMetric" aria-label="Descriptor scatter axes">
+            <option value="vol-charge" selected>Volume (A^3) vs Net Charge</option>
+            <option value="spher-dipole">Sphericity vs Dipole Magnitude</option>
+            <option value="score-vol">P2Rank Score vs Volume (A^3)</option>
+            <option value="rg-pol">Radius of Gyration vs Charge Polarity Ratio</option>
+          </select>
+          <span id="descScatterInfo" style="font-size:11px; color:var(--accent);">Click any bubble to fly in 3D</span>
+        </div>
+        <div class="scatter-wrap">
+          <svg id="descScatterSvg" viewBox="0 0 460 215" role="img" aria-label="Pocket descriptors scatter plot"></svg>
+        </div>
+        <div class="table-scroll">
+          <table class="pocket-table" id="descTable">
+            <thead>
+              <tr>
+                <th>Pocket</th>
+                <th class="num">Vol (A^3)</th>
+                <th class="num">Grid</th>
+                <th class="num">Spher.</th>
+                <th class="num">Rg</th>
+                <th class="num">l1/l3</th>
+                <th class="num">Net Q</th>
+                <th class="num">Pol.</th>
+                <th class="num">Dipole</th>
+                <th>Camera</th>
+              </tr>
+            </thead>
+            <tbody id="descTableBody"></tbody>
+          </table>
+        </div>
+        <pre class="status" id="s-desc">Initializing pocket descriptors atlas...</pre>
+        <details class="snippet">
+          <summary>Show Descriptor Visualization Pattern</summary>
+          <pre class="code-snip" id="code-desc"></pre>
+        </details>
       </div>
     </div>
   </section>
@@ -1157,12 +1377,39 @@
     { key: 'atom_table.apRawValids', label: 'Binding Propensity' },
   ];
 
+  const GRID_CHANNEL_META = {
+    'electrostatics.potential': { label: 'Electrostatic Potential', cmap: 'rwb', range: 'symmetric', desc: 'Cavity interior electrostatic potential (blue negative, white neutral, red positive).' },
+    'electrostatics.field_magnitude': { label: 'Electric Field Magnitude', cmap: 'turbo', range: 'p2p98', desc: '3D electrostatic gradient strength |E| highlighting catalytic dipole regions.' },
+    'electrostatics.positive': { label: 'Positive Electrostatic Contribution', cmap: 'reds', range: 'p2p98', desc: 'Cumulative positive-charge electrostatic field inside pocket cavities.' },
+    'electrostatics.negative': { label: 'Negative Electrostatic Contribution', cmap: 'coolwarm', range: 'p2p98', desc: 'Cumulative negative-charge electrostatic field inside pocket cavities.' },
+    'electrostatics.polarity': { label: 'Electrostatic Polarity Index', cmap: 'rwb', range: 'symmetric', desc: 'Normalized balance (pos - neg) / (pos + neg) from -1 (acidic) to +1 (basic).' },
+    'volsite_smooth.vsHydrophobic': { label: 'VolSite Smooth Hydrophobic', cmap: 'turbo', range: 'p2p98', desc: 'Gaussian-smoothed hydrophobic interaction density at cavity grid voxels.' },
+    'volsite_smooth.vsAromatic': { label: 'VolSite Smooth Aromatic', cmap: 'turbo', range: 'p2p98', desc: 'Gaussian-smoothed aromatic ring stacking density inside pockets.' },
+    'volsite_smooth.vsAcceptor': { label: 'VolSite Smooth H-Acceptor', cmap: 'viridis', range: 'p2p98', desc: 'Gaussian-smoothed H-bond acceptor interaction field.' },
+    'volsite_smooth.vsDonor': { label: 'VolSite Smooth H-Donor', cmap: 'viridis', range: 'p2p98', desc: 'Gaussian-smoothed H-bond donor interaction field.' },
+    'volsite_smooth.vsCation': { label: 'VolSite Smooth Cation', cmap: 'reds', range: 'p2p98', desc: 'Gaussian-smoothed cationic pharmacophore intensity.' },
+    'volsite_smooth.vsAnion': { label: 'VolSite Smooth Anion', cmap: 'coolwarm', range: 'p2p98', desc: 'Gaussian-smoothed anionic pharmacophore intensity (zinc-coordinating cleft).' },
+    'volsite.vsHydrophobic': { label: 'VolSite Binary Hydrophobic', cmap: 'turbo', range: 'minmax', desc: 'Binary (0/1) hydrophobic voxel flag inside pocket cavities.' },
+    'volsite.vsAromatic': { label: 'VolSite Binary Aromatic', cmap: 'turbo', range: 'minmax', desc: 'Binary (0/1) aromatic ring pharmacophore voxel flag.' },
+    'volsite.vsAcceptor': { label: 'VolSite Binary H-Acceptor', cmap: 'viridis', range: 'minmax', desc: 'Binary (0/1) hydrogen-bond acceptor voxel flag.' },
+    'volsite.vsDonor': { label: 'VolSite Binary H-Donor', cmap: 'viridis', range: 'minmax', desc: 'Binary (0/1) hydrogen-bond donor voxel flag.' },
+    'volsite.vsCation': { label: 'VolSite Binary Cation', cmap: 'reds', range: 'minmax', desc: 'Binary (0/1) cationic pharmacophore voxel flag.' },
+    'volsite.vsAnion': { label: 'VolSite Binary Anion', cmap: 'coolwarm', range: 'minmax', desc: 'Binary (0/1) anionic pharmacophore voxel flag.' },
+    'derived.gridPharmacophore': { label: 'Dominant VolSite Pharmacophore Class', cmap: 'turbo', range: 'minmax', isCategorical: true, desc: 'Categorical argmax across the 6 normalized smooth VolSite grid channels.' },
+    'derived.gridBinaryCount': { label: 'Multi-Pharmacophore Binary Count (0..6)', cmap: 'turbo', range: 'minmax', desc: 'Number of simultaneous active binary VolSite flags at each voxel.' },
+  };
+
   // Global parsed prediction state
   const state = {
     cifText: '',
     baseFrame: null,
     predictions: [],
     residues: [],
+    pocketDescriptors: [],
+    pocketDescriptorById: new Map(),
+    pocketGrid: null,
+    gridChannelStats: new Map(),
+    gridAxesById: new Map(),
     authResToPos: new Map(),
     posToResidueInfo: [],
     atomSerialToInfo: new Map(),
@@ -1271,6 +1518,162 @@
       });
     }
     return out;
+  }
+
+  function parsePocketDescriptorsCsv(text) {
+    const lines = text.trim().split(/\r?\n/);
+    if (lines.length < 2) return [];
+    const hdr = lines[0].split(',').map((s) => s.trim());
+    const idx = (k) => hdr.indexOf(k);
+    const num = (parts, k) => {
+      const i = idx(k);
+      const v = i >= 0 ? Number(parts[i]) : NaN;
+      return Number.isFinite(v) ? v : 0;
+    };
+    const out = [];
+    for (let i = 1; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      const parts = line.split(',').map((s) => s.trim());
+      const name = idx('name') >= 0 ? parts[idx('name')] : `pocket${i}`;
+      const rank = num(parts, 'rank') || i;
+      const m = String(name).match(/(\d+)$/);
+      const id = m ? Number(m[1]) : rank;
+      out.push({
+        id,
+        name,
+        rank,
+        score: num(parts, 'score'),
+        probability: num(parts, 'probability'),
+        center: [num(parts, 'center_x'), num(parts, 'center_y'), num(parts, 'center_z')],
+        numResidues: num(parts, 'num_residues'),
+        numSurfaceAtoms: num(parts, 'num_surface_atoms'),
+        numGridPoints: num(parts, 'num_grid_points'),
+        volume: num(parts, 'volume'),
+        sphericity: num(parts, 'sphericity'),
+        radiusOfGyration: num(parts, 'radius_of_gyration'),
+        lambda1: num(parts, 'principal_moments.lambda1'),
+        lambda2: num(parts, 'principal_moments.lambda2'),
+        lambda3: num(parts, 'principal_moments.lambda3'),
+        netCharge: num(parts, 'pocket_net_charge'),
+        chargePos: num(parts, 'pocket_charge_polarity.positive'),
+        chargeNeg: num(parts, 'pocket_charge_polarity.negative'),
+        polarityRatio: num(parts, 'pocket_charge_polarity.ratio'),
+        dipoleMagnitude: num(parts, 'pocket_dipole_magnitude'),
+      });
+    }
+    return out;
+  }
+
+  function computeCovarianceAxes3x3(pts, cx, cy, cz) {
+    const n = (pts.length / 3) | 0;
+    if (n < 3) return [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    let c00 = 0, c01 = 0, c02 = 0, c11 = 0, c12 = 0, c22 = 0;
+    for (let i = 0; i < n; i++) {
+      const dx = pts[i * 3] - cx;
+      const dy = pts[i * 3 + 1] - cy;
+      const dz = pts[i * 3 + 2] - cz;
+      c00 += dx * dx; c01 += dx * dy; c02 += dx * dz;
+      c11 += dy * dy; c12 += dy * dz; c22 += dz * dz;
+    }
+    const a = [
+      [c00 / n, c01 / n, c02 / n],
+      [c01 / n, c11 / n, c12 / n],
+      [c02 / n, c12 / n, c22 / n],
+    ];
+    const v = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    for (let sweep = 0; sweep < 24; sweep++) {
+      const pairs = [[0, 1], [0, 2], [1, 2]];
+      for (const [p, q] of pairs) {
+        const g = Math.abs(a[p][q]);
+        if (g < 1e-12) continue;
+        const diff = a[q][q] - a[p][p];
+        const tau = diff / (2 * a[p][q]);
+        const t = Math.sign(tau || 1) / (Math.abs(tau) + Math.sqrt(1 + tau * tau));
+        const c = 1 / Math.sqrt(1 + t * t);
+        const s = t * c;
+        const app = a[p][p], aqq = a[q][q], apq = a[p][q];
+        a[p][p] = app - t * apq;
+        a[q][q] = aqq + t * apq;
+        a[p][q] = a[q][p] = 0;
+        for (let r = 0; r < 3; r++) {
+          if (r !== p && r !== q) {
+            const arp = a[r][p], arq = a[r][q];
+            a[r][p] = a[p][r] = c * arp - s * arq;
+            a[r][q] = a[q][r] = s * arp + c * arq;
+          }
+          const vrp = v[r][p], vrq = v[r][q];
+          v[r][p] = c * vrp - s * vrq;
+          v[r][q] = s * vrp + c * vrq;
+        }
+      }
+    }
+    const order = [0, 1, 2].sort((i, j) => a[j][j] - a[i][i]);
+    return order.map((col) => {
+      const x = v[0][col], y = v[1][col], z = v[2][col];
+      const len = Math.hypot(x, y, z) || 1;
+      return [x / len, y / len, z / len];
+    });
+  }
+
+  function parsePocketGridCsv(text) {
+    const parsed = parseCsvColumns(text);
+    const n = parsed.rowCount;
+    const cols = parsed.columns;
+    const positions = new Float32Array(n * 3);
+    const xs = cols.x || new Float32Array(n);
+    const ys = cols.y || new Float32Array(n);
+    const zs = cols.z || new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      positions[i * 3] = xs[i];
+      positions[i * 3 + 1] = ys[i];
+      positions[i * 3 + 2] = zs[i];
+    }
+    const pocketIds = Int32Array.from(cols.pocket || new Float32Array(n), (v) => Math.trunc(v));
+    const channels = {};
+    for (const h of parsed.headers) {
+      if (h === 'x' || h === 'y' || h === 'z' || h === 'pocket') continue;
+      channels[h] = cols[h];
+    }
+    // Derive dominant smooth VolSite pharmacophore class (matches PHARM_COLORS/PHARM_LABELS 0..6)
+    const vh = channels['volsite_smooth.vsHydrophobic'];
+    const va = channels['volsite_smooth.vsAromatic'];
+    const vd = channels['volsite_smooth.vsDonor'];
+    const vx = channels['volsite_smooth.vsAcceptor'];
+    const vc = channels['volsite_smooth.vsCation'];
+    const vn = channels['volsite_smooth.vsAnion'];
+    if (vh && va && vd && vx && vc && vn) {
+      const ph = new Float32Array(n);
+      const norms = [1.8, 0.75, 0.85, 0.90, 0.28, 0.42];
+      for (let i = 0; i < n; i++) {
+        const vals = [vh[i] / norms[0], va[i] / norms[1], vd[i] / norms[2], vx[i] / norms[3], vc[i] / norms[4], vn[i] / norms[5]];
+        let bestIdx = 0;
+        let bestV = 0.22;
+        for (let k = 0; k < 6; k++) {
+          if (vals[k] > bestV) {
+            bestV = vals[k];
+            bestIdx = k + 1;
+          }
+        }
+        ph[i] = bestIdx;
+      }
+      channels['derived.gridPharmacophore'] = ph;
+    }
+    // Derive active binary pharmacophore flag count per voxel (0..6)
+    const bh = channels['volsite.vsHydrophobic'];
+    const ba = channels['volsite.vsAromatic'];
+    const bd = channels['volsite.vsDonor'];
+    const bx = channels['volsite.vsAcceptor'];
+    const bc = channels['volsite.vsCation'];
+    const bn = channels['volsite.vsAnion'];
+    if (bh && ba && bd && bx && bc && bn) {
+      const cntArr = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        cntArr[i] = (bh[i] > 0.5 ? 1 : 0) + (ba[i] > 0.5 ? 1 : 0) + (bd[i] > 0.5 ? 1 : 0) + (bx[i] > 0.5 ? 1 : 0) + (bc[i] > 0.5 ? 1 : 0) + (bn[i] > 0.5 ? 1 : 0);
+      }
+      channels['derived.gridBinaryCount'] = cntArr;
+    }
+    return { count: n, positions, pocketIds, channels };
   }
 
   function parseCsvColumns(text) {
@@ -1537,6 +1940,59 @@
     if (hi <= lo + 1e-5) { lo = st.min; hi = st.max; }
     if (hi <= lo + 1e-5) hi = lo + 1;
     return { vmin: lo, vmax: hi };
+  }
+
+  function computeGridRange(key, rangeMode) {
+    const st = state.gridChannelStats.get(key);
+    const meta = GRID_CHANNEL_META[key] || { range: 'p2p98' };
+    if (!st) return { vmin: 0, vmax: 1 };
+    const mode = rangeMode === 'auto' ? (meta.range || 'p2p98') : rangeMode;
+    if (mode === 'minmax') {
+      return { vmin: st.min, vmax: st.max > st.min ? st.max : st.min + 1 };
+    }
+    if (mode === 'symmetric') {
+      const m = Math.max(Math.abs(st.p2), Math.abs(st.p98), 0.1);
+      return { vmin: -m, vmax: m };
+    }
+    let lo = st.p2;
+    let hi = st.p98;
+    if (hi <= lo + 1e-5) { lo = st.min; hi = st.max; }
+    if (hi <= lo + 1e-5) hi = lo + 1;
+    return { vmin: lo, vmax: hi };
+  }
+
+  function getGridSubset(pocketFilter) {
+    const g = state.pocketGrid;
+    if (!g) return null;
+    if (!pocketFilter || pocketFilter === 'all') {
+      return {
+        count: g.count,
+        indices: Array.from({ length: g.count }, (_, i) => i),
+        positions: g.positions,
+        pocketIds: g.pocketIds,
+        channels: g.channels,
+      };
+    }
+    const targetPid = Number(pocketFilter);
+    const idxs = [];
+    for (let i = 0; i < g.count; i++) {
+      if (g.pocketIds[i] === targetPid) idxs.push(i);
+    }
+    const m = idxs.length;
+    const pos = new Float32Array(m * 3);
+    const pids = new Int32Array(m);
+    const chs = {};
+    const chKeys = Object.keys(g.channels);
+    for (const k of chKeys) chs[k] = new Float32Array(m);
+    for (let k = 0; k < m; k++) {
+      const idx = idxs[k];
+      pos[k * 3] = g.positions[idx * 3];
+      pos[k * 3 + 1] = g.positions[idx * 3 + 1];
+      pos[k * 3 + 2] = g.positions[idx * 3 + 2];
+      pids[k] = g.pocketIds[idx];
+      for (const ck of chKeys) chs[ck][k] = g.channels[ck][idx];
+    }
+    return { count: m, indices: idxs, positions: pos, pocketIds: pids, channels: chs };
   }
 
   function cmapCssGradient(cmap) {
@@ -2073,6 +2529,9 @@ v.setPointCloud('pockets', { positions: pocketSasPos, shape: 'sphere', radius: 0
     tbody.innerHTML = '';
     for (const p of state.predictions) {
       if (!pockVisible.has(p.id)) pockVisible.set(p.id, true);
+      const desc = state.pocketDescriptorById.get(p.id);
+      const volText = desc ? desc.volume.toFixed(1) : '-';
+      const chgText = desc ? (desc.netCharge >= 0 ? `+${desc.netCharge.toFixed(2)}` : desc.netCharge.toFixed(2)) : '-';
       const tr = document.createElement('tr');
       tr.innerHTML = `
         <td><input type="checkbox" class="pock-vis-chk" data-pid="${p.id}" ${pockVisible.get(p.id) ? 'checked' : ''} aria-label="Show ${p.name}"></td>
@@ -2081,6 +2540,8 @@ v.setPointCloud('pockets', { positions: pocketSasPos, shape: 'sphere', radius: 0
         <td class="num">${p.probability.toFixed(3)}</td>
         <td class="num">${p.sasPoints}</td>
         <td class="num">${p.residueIds.length}</td>
+        <td class="num">${volText}</td>
+        <td class="num">${chgText}</td>
         <td><button type="button" class="btn small pock-fly-btn" data-pid="${p.id}">Fly</button></td>
       `;
       tbody.appendChild(tr);
@@ -2942,12 +3403,18 @@ await v.projectPointCloudToSurface('feat', '${key}', { colormap: '${cmap}', vmin
       if (d < znDist) znDist = d;
     }
 
+    const desc = state.pocketDescriptorById.get(pocketObj.id);
     const pills = document.getElementById('microStatsPills');
     pills.innerHTML = [
       `<span class="stat-pill">rank #${pocketObj.rank}</span>`,
       `<span class="stat-pill">score ${pocketObj.score.toFixed(2)}</span>`,
       `<span class="stat-pill">prob ${pocketObj.probability.toFixed(3)}</span>`,
       `<span class="stat-pill">${pocketObj.sasPoints} SAS / ${pocketObj.surfAtoms} atoms</span>`,
+      desc ? `<span class="stat-pill">vol ${desc.volume.toFixed(1)} A^3</span>` : '',
+      desc ? `<span class="stat-pill">spher ${desc.sphericity.toFixed(3)}</span>` : '',
+      desc ? `<span class="stat-pill">Rg ${desc.radiusOfGyration.toFixed(2)} A</span>` : '',
+      desc ? `<span class="stat-pill">netQ ${desc.netCharge >= 0 ? '+' : ''}${desc.netCharge.toFixed(2)}</span>` : '',
+      desc ? `<span class="stat-pill">dipole ${desc.dipoleMagnitude.toFixed(1)} D</span>` : '',
       htaDist < 15 ? `<span class="stat-pill">HTA ligand ${htaDist.toFixed(1)} A</span>` : '',
       znDist < 15 ? `<span class="stat-pill">catalytic ZN ${znDist.toFixed(1)} A</span>` : '',
     ].filter(Boolean).join('');
@@ -3064,6 +3531,26 @@ await v.projectPointCloudToSurface('feat', '${key}', { colormap: '${cmap}', vmin
       vMicro.removePointCloud('micro-volsite');
     }
 
+    const gSubMicro = state.pocketGrid ? getGridSubset(String(pocketObj.id)) : null;
+    if (gSubMicro && gSubMicro.count > 0 && gSubMicro.channels['electrostatics.potential']) {
+      const gRg = computeGridRange('electrostatics.potential', 'symmetric');
+      vMicro.setPointCloud('micro-grid-electro', {
+        positions: gSubMicro.positions,
+        channels: { 'electrostatics.potential': gSubMicro.channels['electrostatics.potential'] },
+        activeChannel: 'electrostatics.potential',
+        colorMode: 'scalar',
+        colormap: 'rwb',
+        vmin: gRg.vmin,
+        vmax: gRg.vmax,
+        shape: 'sphere',
+        radius: 0.44,
+        opacity: 0.90,
+        visible: overlayMode === 'grid-electro',
+      });
+    } else {
+      vMicro.removePointCloud('micro-grid-electro');
+    }
+
     // IMPORTANT: clearSurface() before switching explicit/auto atom sets!
     vMicro.clearSurface();
     vMicro.clip();
@@ -3079,6 +3566,21 @@ await v.projectPointCloudToSurface('feat', '${key}', { colormap: '${cmap}', vmin
         sigma: 1.35,
         iso: 0.90,
         spacing: 0.65,
+        colorMode: colorSel === 'solid' ? 'solid' : 'scalar',
+        solidColor: pal[pocketObj.id],
+      });
+    } else if (currentMicroMode === 'grid-mold') {
+      const gPtsUse = (gSubMicro && gSubMicro.count > 0) ? gSubMicro.positions : pPts;
+      const gKey = (gSubMicro && gSubMicro.count > 0) ? `gridmold-p${pocketObj.id}` : `mold-p${pocketObj.id}`;
+      const explicitAtoms = getExplicitSpecForPocket(gKey, gPtsUse);
+      await vMicro.setSurface({
+        atomSource: 'explicit',
+        atoms: explicitAtoms,
+        style: surfStyle,
+        opacity: 0.72,
+        sigma: 1.15,
+        iso: 0.85,
+        spacing: 0.55,
         colorMode: colorSel === 'solid' ? 'solid' : 'scalar',
         solidColor: pal[pocketObj.id],
       });
@@ -3130,10 +3632,19 @@ await v.projectPointCloudToSurface('feat', '${key}', { colormap: '${cmap}', vmin
     }
     const meshMs = performance.now() - tMesh;
 
-    if (colorSel !== 'solid') {
-      const meta = FEATURE_META[colorSel] || FEATURE_META.score;
-      const { vmin, vmax } = computeRangeForFeature(colorSel, meta.range || 'p2p98');
-      await vMicro.projectPointCloudToSurface('micro-sas', colorSel, { colormap: meta.cmap, vmin, vmax });
+    if (colorSel === 'grid:electrostatics.potential' && gSubMicro && gSubMicro.count > 0 && gSubMicro.channels['electrostatics.potential']) {
+      const gRg = computeGridRange('electrostatics.potential', 'symmetric');
+      await vMicro.projectPointCloudToSurface('micro-grid-electro', 'electrostatics.potential', {
+        colormap: 'rwb',
+        vmin: gRg.vmin,
+        vmax: gRg.vmax,
+        cutoff: 4.5,
+      });
+    } else if (colorSel !== 'solid') {
+      const fallbackKey = colorSel === 'grid:electrostatics.potential' ? 'score' : colorSel;
+      const meta = FEATURE_META[fallbackKey] || FEATURE_META.score;
+      const { vmin, vmax } = computeRangeForFeature(fallbackKey, meta.range || 'p2p98');
+      await vMicro.projectPointCloudToSurface('micro-sas', fallbackKey, { colormap: meta.cmap, vmin, vmax });
     }
 
     if (flyToPocket) {
@@ -3161,12 +3672,15 @@ await v.projectPointCloudToSurface('feat', '${key}', { colormap: '${cmap}', vmin
     return active ? active.dataset.val : '';
   }
 
-  async function ingestLoadedBundle(cifText, predictionsText, residuesText, coreText, extraPointsRows) {
+  async function ingestLoadedBundle(cifText, predictionsText, residuesText, coreText, extraPointsRows, descriptorsText, pocketGridText) {
     state.cifText = cifText;
     const frames = py2Dmol.framesFromText(cifText, { biounit: false, keepHeavyAtoms: true });
     state.baseFrame = frames[0];
     state.predictions = parsePredictionsCsv(predictionsText);
     state.residues = parseResiduesCsv(residuesText);
+    state.pocketDescriptors = descriptorsText ? parsePocketDescriptorsCsv(descriptorsText) : [];
+    state.pocketDescriptorById = new Map();
+    for (const d of state.pocketDescriptors) state.pocketDescriptorById.set(d.id, d);
 
     const lookups = buildCifLookups(cifText, state.baseFrame);
     state.authResToPos = lookups.authResToPos;
@@ -3204,6 +3718,35 @@ await v.projectPointCloudToSurface('feat', '${key}', { colormap: '${cmap}', vmin
     state.packState = new Map();
     state.channelStats = new Map();
     state.explicitSpecs = new Map();
+    state.pocketGrid = pocketGridText ? parsePocketGridCsv(pocketGridText) : null;
+    state.gridChannelStats = new Map();
+    state.gridAxesById = new Map();
+    if (state.pocketGrid) {
+      for (const [k, arr] of Object.entries(state.pocketGrid.channels)) {
+        state.gridChannelStats.set(k, computeChannelStats(arr, state.pocketGrid.pocketIds));
+      }
+      const ptsByPocket = new Map();
+      for (let i = 0; i < state.pocketGrid.count; i++) {
+        const pid = state.pocketGrid.pocketIds[i];
+        let arr = ptsByPocket.get(pid);
+        if (!arr) { arr = []; ptsByPocket.set(pid, arr); }
+        arr.push(
+          state.pocketGrid.positions[i * 3],
+          state.pocketGrid.positions[i * 3 + 1],
+          state.pocketGrid.positions[i * 3 + 2]
+        );
+      }
+      for (const [pid, arr] of ptsByPocket.entries()) {
+        const d = state.pocketDescriptorById.get(pid);
+        let cx = d ? d.center[0] : 0, cy = d ? d.center[1] : 0, cz = d ? d.center[2] : 0;
+        if (!d && arr.length >= 3) {
+          const cnt = arr.length / 3;
+          for (let i = 0; i < cnt; i++) { cx += arr[i * 3]; cy += arr[i * 3 + 1]; cz += arr[i * 3 + 2]; }
+          cx /= cnt; cy /= cnt; cz /= cnt;
+        }
+        state.gridAxesById.set(pid, computeCovarianceAxes3x3(arr, cx, cy, cz));
+      }
+    }
 
     if (coreText) {
       const parsed = parseCsvColumns(coreText);
@@ -3238,6 +3781,738 @@ await v.projectPointCloudToSurface('feat', '${key}', { colormap: '${cmap}', vmin
     state.channelVersion++;
   }
 
+  // =========================================================================
+  // SECTION 7: VOLUMETRIC POCKET GRID & ELECTROSTATICS
+  // =========================================================================
+  let vGrid = null;
+  let currentGridRecipe = 'electro-pot';
+  let currentGridPocket = 'all';
+  const gridPharmVisible = new Map(Object.keys(PHARM_LABELS).map((k) => [Number(k), true]));
+
+  function populateGridChannelSelect() {
+    const sel = document.getElementById('gridChannelSel');
+    sel.innerHTML = '';
+    const keys = state.pocketGrid ? Object.keys(state.pocketGrid.channels) : [];
+    for (const k of keys) {
+      const opt = document.createElement('option');
+      const m = GRID_CHANNEL_META[k];
+      opt.value = k;
+      opt.textContent = m ? `${m.label} (${k})` : k;
+      sel.appendChild(opt);
+    }
+    if (sel.querySelector('option[value="electrostatics.potential"]')) {
+      sel.value = 'electrostatics.potential';
+    }
+  }
+
+  function renderGridPharmToggles() {
+    const wrap = document.getElementById('gridPharmToggles');
+    wrap.innerHTML = '';
+    for (const [idStr, lbl] of Object.entries(PHARM_LABELS)) {
+      const id = Number(idStr);
+      const labelEl = document.createElement('label');
+      labelEl.className = 'chk';
+      labelEl.innerHTML = `<input type="checkbox" class="grid-pharm-chk" data-ph="${id}" ${gridPharmVisible.get(id) !== false ? 'checked' : ''}><span class="swatch" style="background:${PHARM_COLORS[id]}"></span> ${lbl}`;
+      wrap.appendChild(labelEl);
+    }
+  }
+
+  function syncGridUiControls(opts) {
+    if (opts.channel && document.getElementById('gridChannelSel').querySelector(`option[value="${opts.channel}"]`)) {
+      document.getElementById('gridChannelSel').value = opts.channel;
+    }
+    if (opts.shape) setSegActive('gridShapeSeg', opts.shape);
+    if (opts.cmap) document.getElementById('gridCmap').value = opts.cmap;
+    if (opts.rangeMode) document.getElementById('gridRangeMode').value = opts.rangeMode;
+    if (typeof opts.radius === 'number') {
+      document.getElementById('gridRadius').value = String(opts.radius);
+      document.getElementById('gridRadiusVal').textContent = `${opts.radius.toFixed(2)} A`;
+    }
+    if (typeof opts.opacity === 'number') {
+      document.getElementById('gridOpacity').value = String(opts.opacity);
+      document.getElementById('gridOpacityVal').textContent = opts.opacity.toFixed(2);
+    }
+    if (typeof opts.filterNorm === 'number') {
+      document.getElementById('gridMinVal').value = String(opts.filterNorm);
+      document.getElementById('gridMinValReadout').textContent = opts.filterNorm > 0 ? opts.filterNorm.toFixed(2) : 'off';
+    }
+  }
+
+  function refreshGridLegend(chKey, cmap, vmin, vmax) {
+    const meta = GRID_CHANNEL_META[chKey] || { label: chKey, desc: 'Volumetric 1.2 A cavity lattice channel.' };
+    const st = state.gridChannelStats.get(chKey);
+    document.getElementById('gridLegendTitle').textContent = `${meta.label} (${chKey})`;
+    document.getElementById('gridLegendDesc').textContent = meta.desc || '';
+    document.getElementById('gridLegendMeta').textContent = st
+      ? `P1 mean: ${st.p1Mean.toFixed(3)} | Global: [${st.min.toFixed(2)}, ${st.max.toFixed(2)}]`
+      : 'Grid stats unavailable';
+
+    const catEl = document.getElementById('gridCatLegend');
+    if (currentGridRecipe === 'volsite-pharm' || chKey === 'derived.gridPharmacophore') {
+      document.getElementById('gridLegendBar').style.display = 'none';
+      document.getElementById('gridLegendTicks').style.display = 'none';
+      catEl.style.display = 'flex';
+      catEl.innerHTML = Object.entries(PHARM_LABELS).map(([id, lbl]) =>
+        `<span><span class="swatch" style="background:${PHARM_COLORS[id]}"></span> ${lbl}</span>`
+      ).join('');
+    } else {
+      catEl.style.display = 'none';
+      document.getElementById('gridLegendBar').style.display = 'block';
+      document.getElementById('gridLegendTicks').style.display = 'flex';
+      document.getElementById('gridLegendBar').style.background = cmapCssGradient(cmap);
+      document.getElementById('gridTickMin').textContent = vmin.toFixed(2);
+      document.getElementById('gridTickMid').textContent = ((vmin + vmax) * 0.5).toFixed(2);
+      document.getElementById('gridTickMax').textContent = vmax.toFixed(2);
+    }
+  }
+
+  async function applyGridRecipe(recipe) {
+    currentGridRecipe = recipe;
+    document.querySelectorAll('#gridRecipes button').forEach((b) => b.classList.toggle('active', b.dataset.recipe === recipe));
+    document.getElementById('gridPharmToggleRow').style.display = recipe === 'volsite-pharm' ? 'flex' : 'none';
+    if (!state.pocketGrid) {
+      document.getElementById('s-grid').textContent = 'No *_pocket_grid.csv.gz loaded.';
+      return;
+    }
+
+    if (recipe === 'electro-pot') {
+      syncGridUiControls({ channel: 'electrostatics.potential', shape: 'sphere', cmap: 'auto', rangeMode: 'auto', radius: 0.52, opacity: 0.92, filterNorm: 0 });
+    } else if (recipe === 'field-glow') {
+      syncGridUiControls({ channel: 'electrostatics.field_magnitude', shape: 'glow', cmap: 'turbo', rangeMode: 'p2p98', radius: 0.85, opacity: 0.72, filterNorm: 0 });
+    } else if (recipe === 'volsite-pharm') {
+      syncGridUiControls({ channel: 'derived.gridPharmacophore', shape: 'sphere', cmap: 'turbo', rangeMode: 'minmax', radius: 0.50, opacity: 0.94, filterNorm: 0 });
+    } else if (recipe === 'volsite-hotspots') {
+      syncGridUiControls({ channel: 'derived.gridBinaryCount', shape: 'glow', cmap: 'turbo', rangeMode: 'minmax', radius: 0.72, opacity: 0.82, filterNorm: 0.34 });
+    } else if (recipe === 'grid-mold') {
+      const curCh = document.getElementById('gridChannelSel').value;
+      const useCh = (curCh && curCh !== 'derived.gridPharmacophore') ? curCh : 'electrostatics.potential';
+      syncGridUiControls({ channel: useCh, shape: 'sphere', cmap: 'auto', rangeMode: 'auto', radius: 0.40, opacity: 0.35, filterNorm: 0 });
+    } else if (recipe === 'grid-vs-sas') {
+      syncGridUiControls({ channel: 'electrostatics.potential', shape: 'sphere', cmap: 'rwb', rangeMode: 'symmetric', radius: 0.48, opacity: 0.92, filterNorm: 0 });
+    }
+    await updateGridDisplay();
+  }
+
+  async function updateGridDisplay() {
+    if (!vGrid || !state.pocketGrid) return;
+    const gSub = getGridSubset(currentGridPocket);
+    if (!gSub || !gSub.count) return;
+
+    const pal = pocketPalette();
+    const chKey = document.getElementById('gridChannelSel').value || 'electrostatics.potential';
+    const meta = GRID_CHANNEL_META[chKey] || { label: chKey, cmap: 'turbo', range: 'p2p98' };
+    const shape = getSegVal('gridShapeSeg') || 'sphere';
+    const cmapSel = document.getElementById('gridCmap').value;
+    const cmap = cmapSel === 'auto' ? (meta.cmap || 'turbo') : cmapSel;
+    const rangeSel = document.getElementById('gridRangeMode').value;
+    const { vmin, vmax } = computeGridRange(chKey, rangeSel);
+    const radius = parseFloat(document.getElementById('gridRadius').value) || 0.52;
+    const opacity = parseFloat(document.getElementById('gridOpacity').value) || 0.92;
+    const filterNorm = parseFloat(document.getElementById('gridMinVal').value) || 0;
+
+    vGrid.removePointCloud('grid-cloud');
+    vGrid.removePointCloud('grid-bg-lattice');
+    vGrid.removePointCloud('grid-sas-shell');
+
+    const pharmArr = gSub.channels['derived.gridPharmacophore'] || new Float32Array(gSub.count);
+    const pharmIds = Int32Array.from(pharmArr, (v) => Math.trunc(v));
+    const pharmVis = {};
+    for (const [k, v] of gridPharmVisible.entries()) pharmVis[k] = v;
+
+    let filterRange = null;
+    if (filterNorm > 0) {
+      const cutVal = vmin + (vmax - vmin) * filterNorm;
+      filterRange = [cutVal, Infinity];
+      document.getElementById('gridMinValReadout').textContent = cutVal.toFixed(3);
+    } else {
+      document.getElementById('gridMinValReadout').textContent = 'off';
+    }
+
+    const baseChannels = {};
+    for (const [k, arr] of Object.entries(gSub.channels)) baseChannels[k] = arr;
+
+    const pockCat = {
+      ids: gSub.pocketIds,
+      colors: Object.assign({ 0: pal[0] }, ...state.predictions.map((p) => ({ [p.id]: pal[p.id] }))),
+      labels: Object.assign({ 0: 'Unassigned' }, ...state.predictions.map((p) => ({ [p.id]: p.name }))),
+    };
+
+    const categories = {
+      pocket: pockCat,
+      pharmacophore: { ids: pharmIds, colors: PHARM_COLORS, labels: PHARM_LABELS, visible: pharmVis },
+    };
+
+    applyPositionColorsFast(vGrid, 'chain', null, getContextColorOverrides(true, true));
+    setStructureGhostOpacity(vGrid, 1);
+
+    if (currentGridRecipe === 'volsite-pharm' || chKey === 'derived.gridPharmacophore') {
+      vGrid.clearSurface();
+      await vGrid.setSurface({ style: 'fresnel', opacity: 0.24, preset: 'standard', colorMode: 'solid', solidColor: isDarkTheme ? '#64748b' : '#94a3b8', hideCartoon: false });
+      vGrid.setPointCloud('grid-cloud', {
+        positions: gSub.positions,
+        channels: baseChannels,
+        categories,
+        activeChannel: 'electrostatics.potential',
+        activeCategory: 'pharmacophore',
+        colorMode: 'category',
+        shape,
+        radius,
+        opacity,
+      });
+      document.getElementById('tag-grid').textContent = `VolSite Pharmacophores (${gSub.count} voxels)`;
+    } else if (currentGridRecipe === 'field-glow') {
+      vGrid.clearSurface();
+      await vGrid.setSurface({ style: 'fresnel', opacity: 0.22, preset: 'standard', colorMode: 'solid', solidColor: isDarkTheme ? '#64748b' : '#94a3b8', hideCartoon: false });
+      const chData = gSub.channels[chKey] || new Float32Array(gSub.count);
+      const span = Math.max(1e-6, vmax - vmin);
+      const radii = new Float32Array(gSub.count);
+      for (let i = 0; i < gSub.count; i++) {
+        const t = Math.max(0, Math.min(1, (chData[i] - vmin) / span));
+        radii[i] = Math.max(0.22, radius * (0.45 + 1.25 * t));
+      }
+      vGrid.setPointCloud('grid-cloud', {
+        positions: gSub.positions,
+        channels: baseChannels,
+        categories,
+        activeChannel: chKey,
+        colorMode: 'scalar',
+        colormap: cmap,
+        vmin,
+        vmax,
+        filterChannel: filterRange ? chKey : null,
+        filterRange,
+        shape,
+        radii,
+        radius,
+        opacity,
+      });
+      document.getElementById('tag-grid').textContent = `E-Field Gradient Glow (${gSub.count} voxels)`;
+    } else if (currentGridRecipe === 'volsite-hotspots') {
+      vGrid.clearSurface();
+      await vGrid.setSurface({ style: 'fresnel', opacity: 0.22, preset: 'standard', colorMode: 'solid', solidColor: isDarkTheme ? '#64748b' : '#94a3b8', hideCartoon: false });
+      vGrid.setPointCloud('grid-bg-lattice', {
+        positions: gSub.positions,
+        solidColor: isDarkTheme ? '#64748b' : '#94a3b8',
+        colorMode: 'solid',
+        shape: 'sphere',
+        radius: 0.22,
+        opacity: 0.35,
+      });
+      vGrid.setPointCloud('grid-cloud', {
+        positions: gSub.positions,
+        channels: baseChannels,
+        categories,
+        activeChannel: chKey,
+        colorMode: 'scalar',
+        colormap: cmap,
+        vmin,
+        vmax,
+        filterChannel: chKey,
+        filterRange: filterRange || [vmin + (vmax - vmin) * 0.34, Infinity],
+        shape,
+        radius,
+        opacity,
+      });
+      document.getElementById('tag-grid').textContent = `VolSite Hotspots + Lattice (${gSub.count} voxels)`;
+    } else if (currentGridRecipe === 'grid-mold') {
+      vGrid.clearSurface();
+      const moldSpec = getExplicitSpecForPocket(`sec7-grid-${currentGridPocket}`, gSub.positions);
+      await vGrid.setSurface({
+        atomSource: 'explicit',
+        atoms: moldSpec,
+        style: 'shaded',
+        opacity: 0.80,
+        sigma: 1.15,
+        iso: 0.85,
+        spacing: 0.58,
+        colorMode: 'scalar',
+        hideCartoon: false,
+      });
+      const projCh = (chKey === 'derived.gridPharmacophore' && gSub.channels['volsite_smooth.vsHydrophobic'])
+        ? 'volsite_smooth.vsHydrophobic'
+        : chKey;
+      const projRg = computeGridRange(projCh, rangeSel);
+      vGrid.setPointCloud('grid-cloud', {
+        positions: gSub.positions,
+        channels: baseChannels,
+        categories,
+        activeChannel: projCh,
+        colorMode: 'scalar',
+        colormap: cmap,
+        vmin: projRg.vmin,
+        vmax: projRg.vmax,
+        shape,
+        radius: Math.min(radius, 0.35),
+        opacity: 0.28,
+        visible: false,
+      });
+      await vGrid.projectPointCloudToSurface('grid-cloud', projCh, { sync: true, colormap: cmap, vmin: projRg.vmin, vmax: projRg.vmax, cutoff: 4.5 });
+      document.getElementById('tag-grid').textContent = `Volumetric Grid Mold: ${projCh}`;
+    } else if (currentGridRecipe === 'grid-vs-sas') {
+      vGrid.clearSurface();
+      const subSas = getPocketSubsetData();
+      let sasPos = subSas.positions, sasNorm = subSas.normals, sasIds = subSas.pocketIds;
+      if (currentGridPocket !== 'all') {
+        const pid = Number(currentGridPocket);
+        const pts = [], nms = [], ids = [];
+        for (let k = 0; k < subSas.count; k++) {
+          if (subSas.pocketIds[k] === pid) {
+            pts.push(subSas.positions[k * 3], subSas.positions[k * 3 + 1], subSas.positions[k * 3 + 2]);
+            nms.push(subSas.normals[k * 3], subSas.normals[k * 3 + 1], subSas.normals[k * 3 + 2]);
+            ids.push(pid);
+          }
+        }
+        sasPos = new Float32Array(pts);
+        sasNorm = new Float32Array(nms);
+        sasIds = new Int32Array(ids);
+      }
+      if (sasIds.length) {
+        vGrid.setPointCloud('grid-sas-shell', {
+          positions: sasPos,
+          normals: sasNorm,
+          categories: { pocket: { ids: sasIds, colors: pockCat.colors, labels: pockCat.labels } },
+          activeCategory: 'pocket',
+          colorMode: 'category',
+          shape: 'surfel',
+          radius: 0.34,
+          opacity: 0.38,
+        });
+      }
+      vGrid.setPointCloud('grid-cloud', {
+        positions: gSub.positions,
+        channels: baseChannels,
+        categories,
+        activeChannel: chKey,
+        colorMode: 'scalar',
+        colormap: cmap,
+        vmin,
+        vmax,
+        filterChannel: filterRange ? chKey : null,
+        filterRange,
+        shape,
+        radius,
+        opacity,
+      });
+      document.getElementById('tag-grid').textContent = `Grid Interior vs SAS Shell (${gSub.count} grid / ${sasIds.length} SAS)`;
+    } else {
+      // electro-pot default
+      vGrid.clearSurface();
+      await vGrid.setSurface({ style: 'fresnel', opacity: 0.25, preset: 'standard', colorMode: 'solid', solidColor: isDarkTheme ? '#64748b' : '#94a3b8', hideCartoon: false });
+      vGrid.setPointCloud('grid-cloud', {
+        positions: gSub.positions,
+        channels: baseChannels,
+        categories,
+        activeChannel: chKey,
+        colorMode: 'scalar',
+        colormap: cmap,
+        vmin,
+        vmax,
+        filterChannel: filterRange ? chKey : null,
+        filterRange,
+        shape,
+        radius,
+        opacity,
+      });
+      document.getElementById('tag-grid').textContent = `Volumetric Grid: ${meta.label} (${cmap})`;
+    }
+
+    refreshGridLegend(chKey, cmap, vmin, vmax);
+    const s = vGrid.getSurface();
+    document.getElementById('s-grid').textContent =
+      `Showing ${gSub.count} pocket_grid voxels (pocket=${currentGridPocket}) | channel=${chKey} | range=[${vmin.toFixed(2)}, ${vmax.toFixed(2)}] | surface=${s ? `${s.vertexCount} verts` : 'off'}`;
+    document.getElementById('code-grid').textContent =
+`// Interior 1.2 A cavity lattice from 1fbl.cif_pocket_grid.csv.gz (${gSub.count} voxels)
+v.setPointCloud('grid-cloud', {
+  positions: gridPos,
+  channels: { '${chKey}': gridChannel },
+  categories: { pocket: { ids: pocketIds } },
+  colorMode: '${currentGridRecipe === 'volsite-pharm' ? 'category' : 'scalar'}',
+  colormap: '${cmap}', vmin: ${vmin.toFixed(2)}, vmax: ${vmax.toFixed(2)}, shape: '${shape}'
+});`;
+  }
+
+  async function mountGridViewer() {
+    const wrap = document.getElementById('v-grid');
+    vGrid = py2Dmol.show(wrap, state.cifText, showOpts(wrap));
+    allViewers.push(vGrid);
+    ensureCartoonGpuStyle(vGrid);
+    populateGridChannelSelect();
+    renderGridPharmToggles();
+    await applyGridRecipe(currentGridRecipe);
+
+    const handleGridPick = (ev) => {
+      if (!vGrid || !vGrid.pickPointCloud) return;
+      const rect = wrap.getBoundingClientRect();
+      const hit = vGrid.pickPointCloud(ev.clientX - rect.left, ev.clientY - rect.top, { cloudId: 'grid-cloud', minPickPx: 14 });
+      if (!hit) return;
+      const pid = hit.categories && hit.categories.pocket ? hit.categories.pocket.id : 0;
+      const pot = hit.values['electrostatics.potential'];
+      const fld = hit.values['electrostatics.field_magnitude'];
+      const pol = hit.values['electrostatics.polarity'];
+      const vh = hit.values['volsite_smooth.vsHydrophobic'];
+      const va = hit.values['volsite_smooth.vsAromatic'];
+      document.getElementById('s-grid').textContent = [
+        `Picked grid voxel #${hit.index} (pocket ${pid}) @ [${hit.point.map((x) => x.toFixed(2)).join(', ')}]`,
+        `potential=${pot !== undefined ? pot.toFixed(4) : '-'} | |E|=${fld !== undefined ? fld.toFixed(4) : '-'} | polarity=${pol !== undefined ? pol.toFixed(3) : '-'} | vsHydrophobic=${vh !== undefined ? vh.toFixed(2) : '-'} | vsAromatic=${va !== undefined ? va.toFixed(2) : '-'}`,
+      ].join('\n');
+    };
+    wrap.addEventListener('mousemove', handleGridPick);
+    wrap.addEventListener('click', handleGridPick);
+  }
+
+  // =========================================================================
+  // SECTION 8: POCKET DESCRIPTORS & SHAPE-ELECTROSTATICS ATLAS
+  // =========================================================================
+  let vDesc = null;
+  let currentDescMode = 'axes';
+  let activeDescPocketId = 1;
+
+  function renderDescTable() {
+    const tbody = document.getElementById('descTableBody');
+    tbody.innerHTML = '';
+    const pal = pocketPalette();
+    for (const d of state.pocketDescriptors) {
+      const aspect = d.lambda3 > 1e-6 ? Math.sqrt(d.lambda1 / d.lambda3) : 1;
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td><span class="swatch" style="background:${pal[d.id]}"></span> <strong>${d.name}</strong></td>
+        <td class="num">${d.volume.toFixed(1)}</td>
+        <td class="num">${d.numGridPoints}</td>
+        <td class="num">${d.sphericity.toFixed(3)}</td>
+        <td class="num">${d.radiusOfGyration.toFixed(2)}</td>
+        <td class="num">${aspect.toFixed(2)}</td>
+        <td class="num">${d.netCharge >= 0 ? '+' : ''}${d.netCharge.toFixed(2)}</td>
+        <td class="num">${d.polarityRatio.toFixed(2)}</td>
+        <td class="num">${d.dipoleMagnitude.toFixed(1)}</td>
+        <td><button type="button" class="btn small desc-fly-btn" data-pid="${d.id}">Fly</button></td>
+      `;
+      tbody.appendChild(tr);
+    }
+  }
+
+  function renderDescScatter() {
+    const svg = document.getElementById('descScatterSvg');
+    if (!svg) return;
+    const descs = state.pocketDescriptors;
+    if (!descs.length) {
+      svg.innerHTML = '<text x="230" y="110" text-anchor="middle" fill="var(--muted)" font-size="12">No pocket_descriptors.csv.gz loaded</text>';
+      return;
+    }
+    const metric = document.getElementById('descScatterMetric').value;
+    const pal = pocketPalette();
+    let xLabel = 'Volume (A^3)', yLabel = 'Net Charge', xFn = (d) => d.volume, yFn = (d) => d.netCharge;
+    if (metric === 'spher-dipole') {
+      xLabel = 'Sphericity'; yLabel = 'Dipole Magnitude (D)';
+      xFn = (d) => d.sphericity; yFn = (d) => d.dipoleMagnitude;
+    } else if (metric === 'score-vol') {
+      xLabel = 'P2Rank Score'; yLabel = 'Volume (A^3)';
+      xFn = (d) => d.score; yFn = (d) => d.volume;
+    } else if (metric === 'rg-pol') {
+      xLabel = 'Radius of Gyration (A)'; yLabel = 'Polarity Ratio';
+      xFn = (d) => d.radiusOfGyration; yFn = (d) => d.polarityRatio;
+    }
+    const xs = descs.map(xFn), ys = descs.map(yFn);
+    let xMin = Math.min(...xs), xMax = Math.max(...xs);
+    let yMin = Math.min(...ys), yMax = Math.max(...ys);
+    const xPad = Math.max(1e-4, (xMax - xMin) * 0.14);
+    const yPad = Math.max(1e-4, (yMax - yMin) * 0.16);
+    xMin -= xPad; xMax += xPad; yMin -= yPad; yMax += yPad;
+
+    const W = 460, H = 215, ML = 50, MR = 18, MT = 18, MB = 34;
+    const PW = W - ML - MR, PH = H - MT - MB;
+    const sx = (v) => ML + ((v - xMin) / Math.max(1e-9, xMax - xMin)) * PW;
+    const sy = (v) => MT + PH - ((v - yMin) / Math.max(1e-9, yMax - yMin)) * PH;
+
+    const parts = [];
+    // Axes and optional zero line
+    parts.push(`<rect x="${ML}" y="${MT}" width="${PW}" height="${PH}" fill="none" stroke="var(--border)" stroke-width="1"/>`);
+    if (yMin < 0 && yMax > 0) {
+      const zy = sy(0);
+      parts.push(`<line x1="${ML}" y1="${zy.toFixed(1)}" x2="${ML + PW}" y2="${zy.toFixed(1)}" stroke="var(--muted)" stroke-dasharray="3,3" stroke-opacity="0.55"/>`);
+    }
+    parts.push(`<text x="${ML + PW / 2}" y="${H - 7}" text-anchor="middle" fill="var(--muted)" font-size="10.5">${xLabel}</text>`);
+    parts.push(`<text x="14" y="${MT + PH / 2}" text-anchor="middle" fill="var(--muted)" font-size="10.5" transform="rotate(-90 14 ${MT + PH / 2})">${yLabel}</text>`);
+    parts.push(`<text x="${ML}" y="${MT + PH + 13}" fill="var(--muted)" font-size="9.5">${xMin.toFixed(1)}</text>`);
+    parts.push(`<text x="${ML + PW}" y="${MT + PH + 13}" text-anchor="end" fill="var(--muted)" font-size="9.5">${xMax.toFixed(1)}</text>`);
+    parts.push(`<text x="${ML - 4}" y="${MT + 8}" text-anchor="end" fill="var(--muted)" font-size="9.5">${yMax.toFixed(1)}</text>`);
+    parts.push(`<text x="${ML - 4}" y="${MT + PH}" text-anchor="end" fill="var(--muted)" font-size="9.5">${yMin.toFixed(1)}</text>`);
+
+    for (const d of descs) {
+      const cx = sx(xFn(d));
+      const cy = sy(yFn(d));
+      const r = 5 + 7 * Math.max(0, Math.min(1, d.probability));
+      const isSel = d.id === activeDescPocketId;
+      parts.push(
+        `<g class="scatter-pt" data-pid="${d.id}">`
+        + `<circle class="scatter-dot" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r.toFixed(1)}" fill="${pal[d.id]}" fill-opacity="0.82" stroke="${isSel ? '#ffffff' : 'var(--ink)'}" stroke-width="${isSel ? 2.2 : 1.0}" data-pid="${d.id}"/>`
+        + `<text x="${(cx + r + 3).toFixed(1)}" y="${(cy + 3).toFixed(1)}" fill="var(--ink)" font-size="10" font-weight="650">P${d.id}</text>`
+        + `</g>`
+      );
+    }
+    svg.innerHTML = parts.join('');
+  }
+
+  function flyDescToPocket(pid) {
+    activeDescPocketId = pid;
+    renderDescScatter();
+    if (!vDesc) return;
+    if (vDesc.orientToPocket) {
+      const pad = currentDescMode === 'volume-bubbles' ? 2.1 : 1.5;
+      try {
+        vDesc.orientToPocket('desc-cloud', pid, { animate: true, padding: pad, category: 'pocket' });
+      } catch (_) {
+        vDesc.orient({ animate: true });
+      }
+    }
+  }
+
+  async function applyDescMode(mode) {
+    currentDescMode = mode;
+    document.querySelectorAll('#descModes button').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+    if (!vDesc || !state.pocketDescriptors.length) {
+      document.getElementById('s-desc').textContent = 'No *_pocket_descriptors.csv.gz loaded.';
+      return;
+    }
+    const pal = pocketPalette();
+    vDesc.removePointCloud('desc-cloud');
+    vDesc.removePointCloud('desc-axes');
+    vDesc.removePointCloud('desc-beacons');
+    vDesc.clearSurface();
+    applyPositionColorsFast(vDesc, 'chain', null, getContextColorOverrides(true, true));
+
+    const legendBar = document.getElementById('descLegendBar');
+    const legendTicks = document.getElementById('descLegendTicks');
+    const legendTitle = document.getElementById('descLegendTitle');
+    legendBar.style.display = 'none';
+    legendTicks.style.display = 'none';
+
+    const g = state.pocketGrid;
+    const pockCatColors = Object.assign({}, ...state.pocketDescriptors.map((d) => ({ [d.id]: pal[d.id] })));
+    const pockCatLabels = Object.assign({}, ...state.pocketDescriptors.map((d) => ({ [d.id]: d.name })));
+
+    if (mode === 'axes') {
+      if (g && g.count) {
+        const subGridSpec = getExplicitSpecForPocket('desc-all-grid', g.positions);
+        await vDesc.setSurface({
+          atomSource: 'explicit',
+          atoms: subGridSpec,
+          style: 'fresnel',
+          opacity: 0.40,
+          sigma: 1.15,
+          iso: 0.85,
+          spacing: 0.65,
+          colorMode: 'solid',
+          solidColor: isDarkTheme ? '#60a5fa' : '#2563eb',
+          hideCartoon: false,
+        });
+        vDesc.setPointCloud('desc-cloud', {
+          positions: g.positions,
+          categories: { pocket: { ids: g.pocketIds, colors: pockCatColors, labels: pockCatLabels } },
+          activeCategory: 'pocket',
+          colorMode: 'category',
+          shape: 'sphere',
+          radius: 0.25,
+          opacity: 0.18,
+        });
+      }
+      // Build 3D beaded eigenvector axes from pocket covariance + lambda1/2/3 lengths
+      const axPos = [], axCol = [], axRad = [];
+      const axRgb = [
+        [245, 158, 11, 255], // lambda1: amber major axis
+        [56, 189, 248, 255], // lambda2: cyan middle axis
+        [168, 85, 247, 255], // lambda3: violet minor axis
+      ];
+      for (const d of state.pocketDescriptors) {
+        const evecs = state.gridAxesById.get(d.id) || [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+        const lambdas = [d.lambda1, d.lambda2, d.lambda3];
+        // Centroid anchor sphere
+        axPos.push(d.center[0], d.center[1], d.center[2]);
+        axCol.push(255, 255, 255, 255);
+        axRad.push(0.75);
+        for (let axis = 0; axis < 3; axis++) {
+          const halfLen = Math.max(0.8, 1.8 * Math.sqrt(Math.max(0.1, lambdas[axis])));
+          const dir = evecs[axis];
+          const rgba = axRgb[axis];
+          const steps = 6;
+          for (let s = -steps; s <= steps; s++) {
+            if (s === 0) continue;
+            const u = (s / steps) * halfLen;
+            axPos.push(d.center[0] + dir[0] * u, d.center[1] + dir[1] * u, d.center[2] + dir[2] * u);
+            axCol.push(rgba[0], rgba[1], rgba[2], rgba[3]);
+            axRad.push(axis === 0 ? 0.36 : 0.28);
+          }
+        }
+      }
+      vDesc.setPointCloud('desc-axes', {
+        positions: new Float32Array(axPos),
+        colors: new Uint8Array(axCol),
+        radii: new Float32Array(axRad),
+        colorMode: 'colors',
+        shape: 'sphere',
+        depthMode: 'front',
+        opacity: 0.96,
+      });
+      legendTitle.textContent = 'Principal Moment Axes: Amber = lambda1 (major), Cyan = lambda2, Violet = lambda3';
+      document.getElementById('tag-desc').textContent = 'Principal Moment Ellipsoid Axes (lambda1/2/3)';
+      document.getElementById('code-desc').textContent =
+`// Compute 3x3 covariance eigenvectors per pocket and scale rods by 1.8 * sqrt(lambda_k)
+v.setPointCloud('desc-axes', { positions: axisBeads, colors: rgbaBeads, radii: beadRadii, depthMode: 'front' });`;
+    } else if (mode === 'charge') {
+      await vDesc.setSurface({ style: 'fresnel', opacity: 0.25, preset: 'standard', colorMode: 'solid', solidColor: isDarkTheme ? '#64748b' : '#94a3b8', hideCartoon: false });
+      const chgVals = state.pocketDescriptors.map((d) => d.netCharge);
+      const maxAbs = Math.max(1.0, ...chgVals.map((v) => Math.abs(v)));
+      if (g && g.count) {
+        const voxelCharge = new Float32Array(g.count);
+        for (let i = 0; i < g.count; i++) {
+          const d = state.pocketDescriptorById.get(g.pocketIds[i]);
+          voxelCharge[i] = d ? d.netCharge : 0;
+        }
+        vDesc.setPointCloud('desc-cloud', {
+          positions: g.positions,
+          channels: { netCharge: voxelCharge },
+          categories: { pocket: { ids: g.pocketIds, colors: pockCatColors, labels: pockCatLabels } },
+          activeChannel: 'netCharge',
+          colorMode: 'scalar',
+          colormap: 'rwb',
+          vmin: -maxAbs,
+          vmax: maxAbs,
+          shape: 'sphere',
+          radius: 0.50,
+          opacity: 0.92,
+        });
+      }
+      legendTitle.textContent = 'Per-Pocket Net Charge (pocket_net_charge, rwb diverging)';
+      legendBar.style.display = 'block';
+      legendTicks.style.display = 'flex';
+      legendBar.style.background = cmapCssGradient('rwb');
+      document.getElementById('descTickMin').textContent = (-maxAbs).toFixed(2);
+      document.getElementById('descTickMid').textContent = '0.00';
+      document.getElementById('descTickMax').textContent = `+${maxAbs.toFixed(2)}`;
+      document.getElementById('tag-desc').textContent = `Per-Pocket Net Charge (rwb, +/-${maxAbs.toFixed(1)})`;
+      document.getElementById('code-desc').textContent =
+`// Broadcast pocket_descriptors.pocket_net_charge onto pocket voxels on diverging rwb
+v.setPointCloud('desc-cloud', { positions: gridPos, channels: { netCharge }, colorMode: 'scalar', colormap: 'rwb', vmin: ${(-maxAbs).toFixed(2)}, vmax: ${maxAbs.toFixed(2)} });`;
+    } else if (mode === 'dipole') {
+      await vDesc.setSurface({ style: 'fresnel', opacity: 0.24, preset: 'standard', colorMode: 'solid', solidColor: isDarkTheme ? '#64748b' : '#94a3b8', hideCartoon: false });
+      if (g && g.count) {
+        vDesc.setPointCloud('desc-cloud', {
+          positions: g.positions,
+          categories: { pocket: { ids: g.pocketIds, colors: pockCatColors, labels: pockCatLabels } },
+          activeCategory: 'pocket',
+          colorMode: 'category',
+          shape: 'sphere',
+          radius: 0.30,
+          opacity: 0.25,
+        });
+      }
+      const cPos = [], cIds = [], cDip = [], cRad = [];
+      for (const d of state.pocketDescriptors) {
+        cPos.push(d.center[0], d.center[1], d.center[2]);
+        cIds.push(d.id);
+        cDip.push(d.dipoleMagnitude);
+        cRad.push(1.0 + d.dipoleMagnitude * 0.22);
+      }
+      const maxDip = Math.max(1, ...cDip);
+      vDesc.setPointCloud('desc-beacons', {
+        positions: new Float32Array(cPos),
+        channels: { dipole: new Float32Array(cDip) },
+        categories: { pocket: { ids: new Int32Array(cIds), colors: pockCatColors, labels: pockCatLabels } },
+        activeChannel: 'dipole',
+        colorMode: 'scalar',
+        colormap: 'turbo',
+        vmin: 0,
+        vmax: maxDip,
+        radii: new Float32Array(cRad),
+        shape: 'glow',
+        depthMode: 'front',
+        opacity: 0.90,
+      });
+      legendTitle.textContent = 'Pocket Dipole Magnitude (pocket_dipole_magnitude, Debye) at X-Ray Centroids';
+      legendBar.style.display = 'block';
+      legendTicks.style.display = 'flex';
+      legendBar.style.background = cmapCssGradient('turbo');
+      document.getElementById('descTickMin').textContent = '0.0 D';
+      document.getElementById('descTickMid').textContent = `${(maxDip * 0.5).toFixed(1)} D`;
+      document.getElementById('descTickMax').textContent = `${maxDip.toFixed(1)} D`;
+      document.getElementById('tag-desc').textContent = 'Dipole Magnitude Beacons (P1 = 16.1 D)';
+      document.getElementById('code-desc').textContent =
+`v.setPointCloud('desc-beacons', { positions: centroids, channels: { dipole }, radii: radiiScaledByDipole, shape: 'glow', depthMode: 'front', colormap: 'turbo' });`;
+    } else if (mode === 'sphericity') {
+      await vDesc.setSurface({ style: 'fresnel', opacity: 0.25, preset: 'standard', colorMode: 'solid', solidColor: isDarkTheme ? '#64748b' : '#94a3b8', hideCartoon: false });
+      const spVals = state.pocketDescriptors.map((d) => d.sphericity);
+      const spMin = Math.min(...spVals), spMax = Math.max(...spVals);
+      if (g && g.count) {
+        const voxelSp = new Float32Array(g.count);
+        for (let i = 0; i < g.count; i++) {
+          const d = state.pocketDescriptorById.get(g.pocketIds[i]);
+          voxelSp[i] = d ? d.sphericity : spMin;
+        }
+        vDesc.setPointCloud('desc-cloud', {
+          positions: g.positions,
+          channels: { sphericity: voxelSp },
+          categories: { pocket: { ids: g.pocketIds, colors: pockCatColors, labels: pockCatLabels } },
+          activeChannel: 'sphericity',
+          colorMode: 'scalar',
+          colormap: 'turbo',
+          vmin: spMin,
+          vmax: spMax > spMin ? spMax : spMin + 0.1,
+          shape: 'sphere',
+          radius: 0.50,
+          opacity: 0.92,
+        });
+      }
+      legendTitle.textContent = 'Pocket Sphericity (0.085 elongated clefts to 0.221 compact globules)';
+      legendBar.style.display = 'block';
+      legendTicks.style.display = 'flex';
+      legendBar.style.background = cmapCssGradient('turbo');
+      document.getElementById('descTickMin').textContent = spMin.toFixed(3);
+      document.getElementById('descTickMid').textContent = ((spMin + spMax) * 0.5).toFixed(3);
+      document.getElementById('descTickMax').textContent = spMax.toFixed(3);
+      document.getElementById('tag-desc').textContent = `Sphericity Atlas (${spMin.toFixed(3)}..${spMax.toFixed(3)})`;
+      document.getElementById('code-desc').textContent =
+`v.setPointCloud('desc-cloud', { positions: gridPos, channels: { sphericity }, colorMode: 'scalar', colormap: 'turbo', vmin: ${spMin.toFixed(3)}, vmax: ${spMax.toFixed(3)} });`;
+    } else if (mode === 'volume-bubbles') {
+      const cPos = [], cIds = [], cVol = [], cRad = [];
+      for (const d of state.pocketDescriptors) {
+        cPos.push(d.center[0], d.center[1], d.center[2]);
+        cIds.push(d.id);
+        cVol.push(d.volume);
+        const eqR = Math.cbrt((3 * Math.max(1, d.volume)) / (4 * Math.PI));
+        cRad.push(eqR);
+      }
+      vDesc.setPointCloud('desc-cloud', {
+        positions: new Float32Array(cPos),
+        channels: { volume: new Float32Array(cVol) },
+        categories: { pocket: { ids: new Int32Array(cIds), colors: pockCatColors, labels: pockCatLabels } },
+        activeCategory: 'pocket',
+        colorMode: 'category',
+        radii: new Float32Array(cRad),
+        shape: 'sphere',
+        opacity: 0.68,
+      });
+      legendTitle.textContent = 'Equivalent-Volume Centroid Spheres: r = cbrt(3 * V / (4 * pi)), 3.37..5.17 A radius';
+      document.getElementById('tag-desc').textContent = 'Volume-Equivalent Spheres (160.7..578.9 A^3)';
+      document.getElementById('code-desc').textContent =
+`// Each sphere radius equals r = cbrt(3 * volume / (4 * Math.PI)) matching true pocket cavity volume
+v.setPointCloud('desc-cloud', { positions: centroids, radii: eqRadii, categories: { pocket }, shape: 'sphere', opacity: 0.68 });`;
+    }
+
+    const p1 = state.pocketDescriptorById.get(1);
+    document.getElementById('s-desc').textContent = p1
+      ? `Loaded ${state.pocketDescriptors.length} pocket descriptor rows | P1 volume=${p1.volume.toFixed(2)} A^3, sphericity=${p1.sphericity.toFixed(3)}, netCharge=${p1.netCharge.toFixed(2)}, dipole=${p1.dipoleMagnitude.toFixed(1)} D`
+      : `Loaded ${state.pocketDescriptors.length} pocket descriptor rows`;
+  }
+
+  async function mountDescViewer() {
+    const wrap = document.getElementById('v-desc');
+    vDesc = py2Dmol.show(wrap, state.cifText, showOpts(wrap));
+    allViewers.push(vDesc);
+    ensureCartoonGpuStyle(vDesc);
+    renderDescTable();
+    renderDescScatter();
+    await applyDescMode(currentDescMode);
+  }
+
   function resetAllViewersDOM() {
     for (const v of allViewers) {
       try { if (v && v.dispose) v.dispose(); } catch (_) {}
@@ -3249,6 +4524,8 @@ await v.projectPointCloudToSurface('feat', '${key}', { colormap: '${cmap}', vmin
     vSurfLab = null;
     vCmpA = null; vCmpB = null; vCmpC = null;
     vMicro = null;
+    vGrid = null;
+    vDesc = null;
     featureCloudSeqSynced = 0;
     cmpAutoUpgraded = false;
   }
@@ -3327,15 +4604,31 @@ await v.projectPointCloudToSurface('feat', '${key}', { colormap: '${cmap}', vmin
     allViewers.push(vMicro);
     ensureCartoonGpuStyle(vMicro);
     await updateMicroViewer(true);
+
+    // 7. Section 7 volumetric pocket grid viewer
+    await mountGridViewer();
+
+    // 8. Section 8 pocket descriptors & shape-electrostatics viewer
+    await mountDescViewer();
   }
 
   async function bootBundledDemo() {
-    const [cifRes, predRes, resRes] = await Promise.all([
+    const [cifRes, predRes, resRes, descRes, gridRes] = await Promise.all([
       fetchGzipText(DATA_BASE + '1fbl.cif.gz'),
       fetchText(DATA_BASE + '1fbl.cif_predictions.csv'),
       fetchText(DATA_BASE + '1fbl.cif_residues.csv'),
+      fetchGzipText(DATA_BASE + '1fbl.cif_pocket_descriptors.csv.gz').catch(() => null),
+      fetchGzipText(DATA_BASE + '1fbl.cif_pocket_grid.csv.gz').catch(() => null),
     ]);
-    await ingestLoadedBundle(cifRes.text, predRes.text, resRes.text, null, null);
+    await ingestLoadedBundle(
+      cifRes.text,
+      predRes.text,
+      resRes.text,
+      null,
+      null,
+      descRes ? descRes.text : null,
+      gridRes ? gridRes.text : null
+    );
     await ensurePackLoaded('core');
     await mountAllViewers();
   }
@@ -3350,6 +4643,7 @@ await v.projectPointCloudToSurface('feat', '${key}', { colormap: '${cmap}', vmin
       document.body.classList.toggle('light', !isDarkTheme);
       document.getElementById('btnThemeToggle').textContent = isDarkTheme ? 'Switch to Light Theme' : 'Switch to Dark Theme';
       for (const v of allViewers) applyViewerTheme(v, isDarkTheme);
+      renderDescScatter();
     });
 
     // Local P2Rank files loader
@@ -3367,23 +4661,35 @@ await v.projectPointCloudToSurface('feat', '${key}', { colormap: '${cmap}', vmin
       const fRes = findFile(/residues\.csv$/i);
       const fPtsCsv = findFile(/points\.csv(\.gz)?$/i);
       const fPtsPdb = findFile(/points\.pdb(\.gz)?$/i);
+      const fDesc = findFile(/pocket_descriptors\.csv(\.gz)?$/i);
+      const fGrid = findFile(/pocket_grid\.csv(\.gz)?$/i);
       if (!fCif || !fPred || !fRes || (!fPtsCsv && !fPtsPdb)) {
         document.getElementById('s-local').textContent =
           'Need structure (.cif/.pdb), *_predictions.csv, *_residues.csv, and *_points.csv.gz or *_points.pdb.gz.';
         return;
       }
       try {
-        const [cifTxt, predTxt, resTxt] = await Promise.all([readMaybeGz(fCif), readMaybeGz(fPred), readMaybeGz(fRes)]);
+        const [cifTxt, predTxt, resTxt, descTxt, gridTxt] = await Promise.all([
+          readMaybeGz(fCif),
+          readMaybeGz(fPred),
+          readMaybeGz(fRes),
+          fDesc ? readMaybeGz(fDesc) : Promise.resolve(null),
+          fGrid ? readMaybeGz(fGrid) : Promise.resolve(null),
+        ]);
         if (fPtsCsv) {
           const csvTxt = await readMaybeGz(fPtsCsv);
-          await ingestLoadedBundle(cifTxt, predTxt, resTxt, csvTxt, null);
+          await ingestLoadedBundle(cifTxt, predTxt, resTxt, csvTxt, null, descTxt, gridTxt);
         } else {
           const pdbTxt = await readMaybeGz(fPtsPdb);
-          await ingestLoadedBundle(cifTxt, predTxt, resTxt, null, parsePointsPdb(pdbTxt));
+          await ingestLoadedBundle(cifTxt, predTxt, resTxt, null, parsePointsPdb(pdbTxt), descTxt, gridTxt);
         }
         await mountAllViewers();
+        const extraNote = [
+          state.pocketDescriptors.length ? `${state.pocketDescriptors.length} descriptors` : null,
+          state.pocketGrid ? `${state.pocketGrid.count} grid voxels` : null,
+        ].filter(Boolean).join(', ');
         document.getElementById('s-local').textContent =
-          `Loaded local files: ${fCif.name} (${state.baseFrame.coords.length} res, ${state.predictions.length} pockets, ${state.nSas} SAS points).`;
+          `Loaded local files: ${fCif.name} (${state.baseFrame.coords.length} res, ${state.predictions.length} pockets, ${state.nSas} SAS points${extraNote ? ', ' + extraNote : ''}).`;
       } catch (err) {
         document.getElementById('s-local').textContent = `Local load error: ${err && err.message ? err.message : err}`;
       }
@@ -3401,6 +4707,8 @@ await v.projectPointCloudToSurface('feat', '${key}', { colormap: '${cmap}', vmin
       activePaletteKey = btn.dataset.val;
       setSegActive('pockPaletteSeg', activePaletteKey);
       renderPocketTable();
+      renderDescTable();
+      renderDescScatter();
       void applyPockRecipe(currentPockRecipe);
     });
     for (const id of ['pockShowHta', 'pockShowMetals', 'pockShowSc', 'pockSlabP1']) {
@@ -3597,6 +4905,71 @@ await v.projectPointCloudToSurface('feat', '${key}', { colormap: '${cmap}', vmin
       const pObj = state.predictions.find((p) => p.id === currentMicroPocket) || state.predictions[0];
       renderMicroProfileCard(pObj);
     });
+
+    // Section 7 events (Volumetric Pocket Grid)
+    document.getElementById('gridRecipes').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-recipe]');
+      if (btn) void applyGridRecipe(btn.dataset.recipe);
+    });
+    document.getElementById('gridPocketSeg').addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-val]');
+      if (!btn) return;
+      currentGridPocket = btn.dataset.val;
+      setSegActive('gridPocketSeg', currentGridPocket);
+      await updateGridDisplay();
+      if (vGrid) {
+        if (currentGridPocket === 'all') vGrid.orient({ animate: true });
+        else vGrid.orientToPocket('grid-cloud', Number(currentGridPocket), { animate: true, padding: 1.45, category: 'pocket' });
+      }
+    });
+    document.getElementById('gridPharmToggles').addEventListener('change', (e) => {
+      const chk = e.target.closest('.grid-pharm-chk');
+      if (!chk) return;
+      gridPharmVisible.set(Number(chk.dataset.ph), chk.checked);
+      void updateGridDisplay();
+    });
+    for (const id of ['gridChannelSel', 'gridCmap', 'gridRangeMode']) {
+      document.getElementById(id).addEventListener('change', () => { void updateGridDisplay(); });
+    }
+    document.getElementById('gridShapeSeg').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-val]');
+      if (!btn) return;
+      setSegActive('gridShapeSeg', btn.dataset.val);
+      void updateGridDisplay();
+    });
+    document.getElementById('gridMinVal').addEventListener('input', () => { void updateGridDisplay(); });
+    document.getElementById('gridRadius').addEventListener('input', (e) => {
+      document.getElementById('gridRadiusVal').textContent = `${parseFloat(e.target.value).toFixed(2)} A`;
+      void updateGridDisplay();
+    });
+    document.getElementById('gridOpacity').addEventListener('input', (e) => {
+      document.getElementById('gridOpacityVal').textContent = parseFloat(e.target.value).toFixed(2);
+      void updateGridDisplay();
+    });
+
+    // Section 8 events (Pocket Descriptors & Shape-Electrostatics Atlas)
+    document.getElementById('descModes').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-mode]');
+      if (btn) void applyDescMode(btn.dataset.mode);
+    });
+    document.getElementById('descScatterMetric').addEventListener('change', () => { renderDescScatter(); });
+    document.getElementById('descScatterSvg').addEventListener('click', (e) => {
+      const pt = e.target.closest('[data-pid]');
+      if (!pt) return;
+      flyDescToPocket(Number(pt.dataset.pid));
+    });
+    document.getElementById('descScatterSvg').addEventListener('mousemove', (e) => {
+      const pt = e.target.closest('[data-pid]');
+      if (!pt) return;
+      const d = state.pocketDescriptorById.get(Number(pt.dataset.pid));
+      if (!d) return;
+      document.getElementById('descScatterInfo').textContent =
+        `${d.name}: vol=${d.volume.toFixed(1)} A^3, spher=${d.sphericity.toFixed(3)}, netQ=${d.netCharge.toFixed(2)}, dipole=${d.dipoleMagnitude.toFixed(1)} D`;
+    });
+    document.getElementById('descTableBody').addEventListener('click', (e) => {
+      const btn = e.target.closest('.desc-fly-btn');
+      if (btn) flyDescToPocket(Number(btn.dataset.pid));
+    });
   }
 
   window.addEventListener('load', async () => {
@@ -3613,6 +4986,8 @@ await v.projectPointCloudToSurface('feat', '${key}', { colormap: '${cmap}', vmin
           cmpB: vCmpB,
           cmpC: vCmpC,
           micro: vMicro,
+          grid: vGrid,
+          desc: vDesc,
         };
       },
       allViewers,
@@ -3620,6 +4995,8 @@ await v.projectPointCloudToSurface('feat', '${key}', { colormap: '${cmap}', vmin
       loadPack: ensurePackLoaded,
       switchFeature: switchFeatureLayer,
       upgradeCompare: upgradeComparePanesOnDemand,
+      applyGridRecipe,
+      applyDescMode,
     };
     window.__p2rankShowcaseReady = true;
   });
