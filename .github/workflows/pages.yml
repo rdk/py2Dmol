@@ -1,0 +1,49 @@
+name: Deploy Showcase to GitHub Pages
+
+on:
+  push:
+    branches:
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Assemble static site
+        run: |
+          rm -rf _site
+          mkdir -p _site/py2Dmol/resources _site/src/app _site/src/align
+          cp index.html embed.html _site/
+          cp -R examples _site/examples
+          cp -R py2Dmol/resources/bundles _site/py2Dmol/resources/bundles
+          cp src/app/style.css _site/src/app/style.css
+          cp src/align/align.js _site/src/align/align.js
+          touch _site/.nojekyll
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

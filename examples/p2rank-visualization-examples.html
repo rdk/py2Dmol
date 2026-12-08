@@ -2036,6 +2036,10 @@
   }
 
   async function gunzipArrayBuffer(buf) {
+    const bytes = new Uint8Array(buf);
+    if (!(bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b)) {
+      return new TextDecoder('utf-8').decode(bytes);
+    }
     if (typeof DecompressionStream === 'function') {
       const ds = new DecompressionStream('gzip');
       const stream = new Blob([buf]).stream().pipeThrough(ds);
@@ -2846,7 +2850,9 @@
     lines.push(`const loadText = async (u) => {`);
     lines.push(`  const r = await fetch(u);`);
     lines.push(`  if (!u.endsWith('.gz')) return await r.text();`);
-    lines.push(`  return await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).text();`);
+    lines.push(`  const b = new Uint8Array(await r.arrayBuffer());`);
+    lines.push(`  if (!(b.length >= 2 && b[0] === 0x1f && b[1] === 0x8b)) return new TextDecoder().decode(b);`);
+    lines.push(`  return await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).text();`);
     lines.push(`};`);
 
     const needCsv = !!(loads.pred || loads.res || loads.points || packUrls.length || loads.grid || loads.desc);
