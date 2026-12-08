@@ -592,6 +592,7 @@ Control output cell behavior with the `persistence` parameter:
 **Formats**: PDB (.pdb), mmCIF (.cif), BinaryCIF (.bcif); multi-model files load as frames.
 
 ### Browser Examples & Interactive Showcase
+- [examples/p2rank-visualization-examples.html](examples/p2rank-visualization-examples.html) - full P2Rank `1FBL` visualization explorer (7 pocket recipes, 19,959-point SAS glyph modes, modular on-the-fly `.csv.gz` feature layer loading & IDW surface projection, 3-up synced camera comparison, and explicit SAS cavity molds).
 - [examples/surface-pointcloud-camera.html](examples/surface-pointcloud-camera.html) - standalone embed showcase covering Gaussian molecular surfaces (`molart` inspired), Beer-Lambert / Fresnel two-pass translucency, P2Rank-style SAS point clouds & IDW surface projection, portable v1 Camera JSON + synchronized viewports, and `superposeFrame`.
 - [dev_layers_p2rank.html](dev_layers_p2rank.html) - Mode A vs Mode B (`keepHeavyAtoms`) surface/point-cloud verification harness.
 - [examples/plugins.html](examples/plugins.html) & [examples/two-heatmaps.html](examples/two-heatmaps.html) - custom geometry plugin and dual-heatmap examples.
