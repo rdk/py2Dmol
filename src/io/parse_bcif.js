@@ -98,12 +98,17 @@ async function decompressGzipBinaryAsync(input, opts = null) {
 function _selectBcifBlock(file) {
     const blocks = file && file.blocks;
     if (!blocks || !blocks.length) return null;
+    let firstWithCat = null;
     for (let i = 0; i < blocks.length; i++) {
-        if (blocks[i] && typeof blocks[i].getCategory === 'function' && blocks[i].getCategory('atom_site')) {
-            return blocks[i];
+        const blk = blocks[i];
+        if (!blk || typeof blk.getCategory !== 'function') continue;
+        const as = blk.getCategory('atom_site');
+        if (as) {
+            if (as.rowCount > 0) return blk;
+            if (!firstWithCat) firstWithCat = blk;
         }
     }
-    return blocks[0];
+    return firstWithCat || blocks[0];
 }
 
 function _bcifColReader(col) {
@@ -341,10 +346,13 @@ function _prepareAtomSiteAccess(atomSite, smallEntities, wantHeavy = false) {
         }
     }
 
-    const xArr = cX ? cX.toFloat32Array() : null;
-    const yArr = cY ? cY.toFloat32Array() : null;
-    const zArr = cZ ? cZ.toFloat32Array() : null;
-    const bArr = cB ? cB.toFloat32Array() : null;
+    if (!cX || !cY || !cZ) {
+        throw new Error('py2Dmol: BinaryCIF atom_site is missing required Cartn_x/y/z coordinate column');
+    }
+    const xArr = cX.toFloat32Array(true);
+    const yArr = cY.toFloat32Array(true);
+    const zArr = cZ.toFloat32Array(true);
+    const bArr = cB ? cB.toFloat32Array(true) : null;
     const seqArr = cSeq ? cSeq.toInt32Array() : null;
     const authSeqArr = (cAuthSeq && cAuthSeq !== cSeq) ? cAuthSeq.toInt32Array() : null;
     const modelArr = cModel ? cModel.toInt32Array() : null;

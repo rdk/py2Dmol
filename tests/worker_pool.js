@@ -180,6 +180,106 @@ function buildTestCif() {
     return hdr.join('\n') + '\n';
 }
 
+function encodeMsgPack(val) {
+    const out = [];
+    const te = new TextEncoder();
+    const pushU16 = (v) => { out.push((v >> 8) & 255, v & 255); };
+    const pushU32 = (v) => { out.push((v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255); };
+    const write = (v) => {
+        if (v === null || v === undefined) { out.push(0xc0); return; }
+        if (typeof v === 'boolean') { out.push(v ? 0xc3 : 0xc2); return; }
+        if (typeof v === 'number') {
+            if (Number.isInteger(v) && v >= -2147483648 && v <= 2147483647) {
+                if (v >= 0 && v <= 127) out.push(v);
+                else if (v >= -32 && v < 0) out.push(v & 255);
+                else { out.push(0xd2); pushU32(v >>> 0); }
+            } else {
+                const buf = new ArrayBuffer(8);
+                new DataView(buf).setFloat64(0, v, false);
+                out.push(0xcb);
+                const bytes = new Uint8Array(buf);
+                for (let i = 0; i < 8; i++) out.push(bytes[i]);
+            }
+            return;
+        }
+        if (typeof v === 'string') {
+            const b = te.encode(v);
+            if (b.length < 32) out.push(0xa0 | b.length);
+            else if (b.length < 256) { out.push(0xd9, b.length); }
+            else { out.push(0xda); pushU16(b.length); }
+            for (let i = 0; i < b.length; i++) out.push(b[i]);
+            return;
+        }
+        if (v instanceof Uint8Array) {
+            if (v.length < 256) { out.push(0xc4, v.length); }
+            else { out.push(0xc5); pushU16(v.length); }
+            for (let i = 0; i < v.length; i++) out.push(v[i]);
+            return;
+        }
+        if (Array.isArray(v)) {
+            if (v.length < 16) out.push(0x90 | v.length);
+            else { out.push(0xdc); pushU16(v.length); }
+            for (let i = 0; i < v.length; i++) write(v[i]);
+            return;
+        }
+        const keys = Object.keys(v);
+        if (keys.length < 16) out.push(0x80 | keys.length);
+        else { out.push(0xde); pushU16(keys.length); }
+        for (const k of keys) { write(k); write(v[k]); }
+    };
+    write(val);
+    return new Uint8Array(out);
+}
+
+function bcifIntCol(name, vals, IntDataType) {
+    const arr = new Int32Array(vals);
+    return { name, data: { data: new Uint8Array(arr.buffer), encoding: [{ kind: 'ByteArray', type: IntDataType.Int32 }] } };
+}
+
+function bcifFixedCol(name, vals, factor, bcifLite, maskArr) {
+    const scaled = new Int32Array(vals.map((v) => Number.isFinite(v) ? Math.round(v * factor) : 0));
+    const col = {
+        name,
+        data: {
+            data: new Uint8Array(scaled.buffer),
+            encoding: [
+                { kind: 'FixedPoint', factor, srcType: bcifLite.FloatDataType.Float32 },
+                { kind: 'ByteArray', type: bcifLite.IntDataType.Int32 },
+            ],
+        },
+    };
+    if (maskArr) col.mask = { data: new Uint8Array(maskArr), encoding: [{ kind: 'ByteArray', type: bcifLite.IntDataType.Uint8 }] };
+    return col;
+}
+
+function bcifStrCol(name, strs, IntDataType, literalQuestionMark) {
+    const uniq = [], idxMap = new Map(), indices = new Int32Array(strs.length);
+    for (let i = 0; i < strs.length; i++) {
+        const s = strs[i];
+        if (!literalQuestionMark && (s === '.' || s === '?' || s === '')) { indices[i] = -1; continue; }
+        let ui = idxMap.get(s);
+        if (ui === undefined) { ui = uniq.length; uniq.push(s); idxMap.set(s, ui); }
+        indices[i] = ui;
+    }
+    const offsets = new Int32Array(uniq.length + 1);
+    let pos = 0;
+    for (let i = 0; i < uniq.length; i++) { offsets[i] = pos; pos += uniq[i].length; }
+    offsets[uniq.length] = pos;
+    return {
+        name,
+        data: {
+            data: new Uint8Array(indices.buffer),
+            encoding: [{
+                kind: 'StringArray',
+                dataEncoding: [{ kind: 'ByteArray', type: IntDataType.Int32 }],
+                stringData: uniq.join(''),
+                offsetEncoding: [{ kind: 'ByteArray', type: IntDataType.Int32 }],
+                offsets: new Uint8Array(offsets.buffer),
+            }],
+        },
+    };
+}
+
 (async () => {
     let passed = 0;
     const cifText = buildTestCif();
@@ -345,5 +445,191 @@ function buildTestCif() {
         passed++;
     }
 
-    console.log(`worker_pool.js: ${passed}/6 checks OK`);
+    // 7. M3 worker BCIF hardening, L5 >65535 chains Uint32Array, and M5 queue/eviction/cancelKey/timeout semantics
+    {
+        const envQ = loadEnv('ok');
+        const bcifLite = envQ.bcifLite;
+        const I = bcifLite.IntDataType;
+
+        // 7a. Block 0 empty atom_site + block 1 atom_site with masked & '?' coord rows
+        const workerBcifOk = encodeMsgPack({
+            encoder: 'worker-m3',
+            version: '0.3',
+            dataBlocks: [
+                {
+                    header: 'EMPTY0',
+                    categories: [{ name: '_atom_site', rowCount: 0, columns: [bcifIntCol('id', [], I)] }],
+                },
+                {
+                    header: 'FULL1',
+                    categories: [{
+                        name: '_atom_site',
+                        rowCount: 3,
+                        columns: [
+                            bcifStrCol('group_PDB', ['ATOM', 'ATOM', 'ATOM'], I),
+                            bcifStrCol('type_symbol', ['C', 'C', 'C'], I),
+                            bcifStrCol('label_atom_id', ['CA', 'CA', 'CA'], I),
+                            bcifStrCol('label_comp_id', ['ALA', 'GLY', 'VAL'], I),
+                            bcifStrCol('label_asym_id', ['A', 'A', 'A'], I),
+                            bcifIntCol('label_seq_id', [1, 2, 3], I),
+                            bcifStrCol('Cartn_x', ['?', '1.0', '5.5'], I, true),
+                            bcifFixedCol('Cartn_y', [2.0, 2.0, 6.5], 1000, bcifLite, [0, 1, 0]),
+                            bcifFixedCol('Cartn_z', [3.0, 3.0, 7.5], 1000, bcifLite),
+                            bcifFixedCol('B_iso_or_equiv', [80.0, 80.0, 90.0], 100, bcifLite),
+                            bcifIntCol('pdbx_PDB_model_num', [1, 1, 1], I),
+                        ],
+                    }],
+                },
+            ],
+        });
+        const wMultiFrames = await envQ.py2dmolWorkers.parseTextAsync(workerBcifOk, {});
+        assert.strictEqual(wMultiFrames.length, 1);
+        assert.strictEqual(wMultiFrames[0].coords.length, 1, 'Worker BCIF skips empty block 0, string ?, and masked rows');
+        assert(Math.abs(wMultiFrames[0].coords[0][0] - 5.5) < 1e-4);
+        assert.strictEqual(envQ.py2dmolWorkers.getStats().fallbackCount, 0);
+
+        // 7b. Worker BCIF rejects short column and missing Cartn_z loudly (zero main-thread fallback)
+        const workerShortCol = encodeMsgPack({
+            encoder: 'w-short',
+            version: '0.3',
+            dataBlocks: [{
+                header: 'SHORT',
+                categories: [{
+                    name: '_atom_site',
+                    rowCount: 2,
+                    columns: [
+                        bcifFixedCol('Cartn_x', [1.0], 1000, bcifLite),
+                        bcifFixedCol('Cartn_y', [2.0, 2.0], 1000, bcifLite),
+                        bcifFixedCol('Cartn_z', [3.0, 3.0], 1000, bcifLite),
+                    ],
+                }],
+            }],
+        });
+        const workerNoZ = encodeMsgPack({
+            encoder: 'w-noz',
+            version: '0.3',
+            dataBlocks: [{
+                header: 'NOZ',
+                categories: [{
+                    name: '_atom_site',
+                    rowCount: 1,
+                    columns: [bcifFixedCol('Cartn_x', [1.0], 1000, bcifLite), bcifFixedCol('Cartn_y', [2.0], 1000, bcifLite)],
+                }],
+            }],
+        });
+        let badFb = 0;
+        await assert.rejects(() => envQ.py2dmolWorkers.parseTextAsync(workerShortCol, {}, () => { badFb++; }), /rowCount|length/);
+        await assert.rejects(() => envQ.py2dmolWorkers.parseTextAsync(workerNoZ, {}, () => { badFb++; }), /missing required Cartn_x\/y\/z/);
+        assert.strictEqual(badFb, 0, 'Worker deterministic BCIF errors must not fall back to main thread');
+
+        // 7c. >65535 chains in worker parseTextAsync produces Uint32Array for heavyAtoms.chains
+        {
+            const nCh = 65540;
+            const lines = [
+                'data_BIGCH', '#', 'loop_',
+                '_atom_site.group_PDB', '_atom_site.id', '_atom_site.type_symbol', '_atom_site.label_atom_id',
+                '_atom_site.label_comp_id', '_atom_site.label_asym_id', '_atom_site.label_seq_id',
+                '_atom_site.Cartn_x', '_atom_site.Cartn_y', '_atom_site.Cartn_z', '_atom_site.pdbx_PDB_model_num',
+            ];
+            for (let i = 0; i < nCh; i++) {
+                lines.push(`ATOM ${i + 1} C CA ALA C${i} 1 ${(i % 50).toFixed(1)} 0.0 0.0 1`);
+            }
+            const bigCif = lines.join('\n') + '\n';
+            const bigFrames = await envQ.py2dmolWorkers.parseTextAsync(bigCif, { format: 'cif', keepHeavyAtoms: true });
+            assert.strictEqual(bigFrames.length, 1);
+            assert(bigFrames[0].heavyAtoms && bigFrames[0].heavyAtoms.chains.constructor.name === 'Uint32Array',
+                'L5: worker _convertWorkerModels selects Uint32Array for >65535 chains');
+            assert.strictEqual(bigFrames[0].heavyAtoms.chains[nCh - 1], nCh - 1);
+        }
+        envQ.py2dmolWorkers.terminate();
+
+        // 7d. Queue watchdog starts on dispatchEntry, _evictSlot isolates failing slot, cancelKey drops superseded queued tasks, parseTextAsync rethrows timeout
+        const envPool = loadEnv('ok');
+        const OrigW = envPool.Worker;
+        let slotCounter = 0;
+        envPool.Worker = function TimedWorker(url) {
+            const w = new OrigW(url);
+            const sid = slotCounter++;
+            const origPost = w.postMessage;
+            w.postMessage = (m, t) => {
+                if (m && m.cmd === 'buildSurface' && m.opts && m.opts._mode) {
+                    const mode = m.opts._mode;
+                    if (mode === 'hang') return;
+                    const delay = mode === 'slow' ? 110 : 5;
+                    setTimeout(() => {
+                        if (!w._dead && w.onmessage) {
+                            w.onmessage({
+                                data: {
+                                    id: m.id,
+                                    ok: true,
+                                    mesh: { mode, sid, positions: new Float32Array(0), normals: new Float32Array(0), resIds: new Int32Array(0), indices: new Uint32Array(0) },
+                                },
+                            });
+                        }
+                    }, delay);
+                    return;
+                }
+                origPost.call(w, m, t);
+            };
+            return w;
+        };
+        envPool.py2dmolWorkers.prewarm(4);
+        const dummyAtoms = {
+            coords: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]),
+            owners: new Int32Array([0, 0, 0, 0]),
+            chains: new Uint16Array([0, 0, 0, 0]),
+            chainNames: ['A'],
+        };
+        // Saturate all 4 slots with 110ms tasks, then queue fast task with 70ms timeout
+        // If timeout started at enqueue time it would fail (< 110ms); starting at dispatch makes it pass.
+        const slow4 = [0, 1, 2, 3].map(() => envPool.py2dmolWorkers.buildSurfaceAsync(dummyAtoms, { _mode: 'slow', workerTimeoutMs: 500 }));
+        const queuedFast = envPool.py2dmolWorkers.buildSurfaceAsync(dummyAtoms, { _mode: 'fast', workerTimeoutMs: 70 });
+        const [, queuedFastRes] = await Promise.all([Promise.all(slow4), queuedFast]);
+        assert.strictEqual(queuedFastRes.mode, 'fast', 'M5: queued task watchdog starts on dispatch, not enqueue');
+
+        // Saturate 1 hang slot (times out at 40ms -> evicted) + 3 slow slots (110ms), queue task A (superseded -> null) & B
+        const hangP = envPool.py2dmolWorkers.buildSurfaceAsync(dummyAtoms, { _mode: 'hang', workerTimeoutMs: 40 });
+        const busy3 = [0, 1, 2].map(() => envPool.py2dmolWorkers.buildSurfaceAsync(dummyAtoms, { _mode: 'slow', workerTimeoutMs: 500 }));
+        const supA = envPool.py2dmolWorkers.buildSurfaceAsync(dummyAtoms, { _mode: 'fast', cancelKey: 'surf:v1', workerTimeoutMs: 500 });
+        const supB = envPool.py2dmolWorkers.buildSurfaceAsync(dummyAtoms, { _mode: 'fast', cancelKey: 'surf:v1', workerTimeoutMs: 500 });
+        await assert.rejects(() => hangP, /worker-timeout/);
+        assert.strictEqual(await supA, null, 'M5: superseded buildSurfaceAsync resolves to null');
+        const [, supBRes] = await Promise.all([Promise.all(busy3), supB]);
+        assert.strictEqual(supBRes.mode, 'fast', 'M5: _evictSlot preserves queued tasks and cancelKey delivers latest task');
+
+        // Also check raw runTask cancelKey rejection while pool is saturated
+        const busy4Raw = [0, 1, 2, 3].map(() => envPool.py2dmolWorkers.buildSurfaceAsync(dummyAtoms, { _mode: 'slow', workerTimeoutMs: 500 }));
+        const rawA = envPool.py2dmolWorkers.runTask('buildSurface', { opts: { _mode: 'fast' } }, [], 500, 'raw:v1');
+        const rawB = envPool.py2dmolWorkers.runTask('buildSurface', { opts: { _mode: 'fast' } }, [], 500, 'raw:v1');
+        await assert.rejects(() => rawA, /worker-task-superseded/);
+        const [, rawBRes] = await Promise.all([Promise.all(busy4Raw), rawB]);
+        assert.strictEqual(rawBRes.ok, true, 'M5: raw runTask cancelKey supersedes older queued entry');
+
+        // parseTextAsync rethrows worker-timeout rather than invoking main-thread fallback
+        envPool.py2dmolWorkers.terminate();
+        const envPtTimeout = loadEnv('ok');
+        const OrigW2 = envPtTimeout.Worker;
+        envPtTimeout.Worker = function HangParseWorker(url) {
+            const w = new OrigW2(url);
+            const origPost = w.postMessage;
+            w.postMessage = (m, t) => {
+                if (m && m.cmd === 'parseAndConvert') return;
+                origPost.call(w, m, t);
+            };
+            return w;
+        };
+        let ptFallbackCalled = 0;
+        await assert.rejects(
+            () => envPtTimeout.py2dmolWorkers.parseTextAsync(cifText, { format: 'cif', workerTimeoutMs: 35 }, () => { ptFallbackCalled++; }),
+            /worker-timeout/
+        );
+        assert.strictEqual(ptFallbackCalled, 0, 'M5: parseTextAsync rethrows timeout instead of silently rerunning on main thread');
+        envPool.py2dmolWorkers.terminate();
+        envPtTimeout.py2dmolWorkers.terminate();
+
+        console.log('PASS M3/L5 worker checks and M5 queue/eviction/cancelKey/parseTextAsync timeout');
+        passed++;
+    }
+
+    console.log(`worker_pool.js: ${passed}/7 checks OK`);
 })();

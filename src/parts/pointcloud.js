@@ -240,7 +240,7 @@ function _unprojectRay(renderer, xCss, yCss) {
             : Math.min((dw * 0.85) / (halfX * 2), (dh * 0.85) / (halfY * 2)) * zoom);
     const ortho = (typeof vs.ortho === 'number') ? vs.ortho : 0.5;
     const fl = (typeof vs.focalLength === 'number' && vs.focalLength > 0) ? vs.focalLength : 200;
-    const persp = ortho < 0.999;
+    const persp = ortho < 1;
 
     const nx = (xCss - dw * 0.5) / (sc || 1);
     const ny = -(yCss - dh * 0.5) / (sc || 1);
@@ -663,7 +663,10 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
             const mesher = (typeof window !== 'undefined') ? window.py2dmolSurfaceMesher : null;
             let vals = null;
             if (!(opts && opts.sync) && workers && typeof workers.projectToSurfaceAsync === 'function' && workers.isSupported()) {
-                vals = await workers.projectToSurfaceAsync(projSpec, opts);
+                const workerProjOpts = Object.assign({}, opts, {
+                    cancelKey: 'proj:' + (this.viewerId || 'default'),
+                });
+                vals = await workers.projectToSurfaceAsync(projSpec, workerProjOpts);
             } else if (mesher && typeof mesher.projectPointsToSurface === 'function') {
                 const res = mesher.projectPointsToSurface(surf.mesh.positions, surf.mesh.centre, rec.positions, ch.values, opts);
                 vals = res ? res.values : null;
@@ -694,18 +697,85 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
             const ro = ray.worldOrigin, rd = ray.worldDir, R = ray.R, ctr = ray.center;
             let best = null;
             let bestFront = false;
+            let bestExact = false;
             let bestDist = Infinity;
+
+            const recordCandidate = (cid, cloud, pi, fCh, hasFilter, fLo, fHi, cat, isFront) => {
+                if (hasFilter) {
+                    const fv = fCh.values[pi];
+                    if (!(fv >= fLo && fv <= fHi)) return;
+                }
+                if (cat) {
+                    const slot = cat.pointSlots[pi] | 0;
+                    if (!cat.visible[slot]) return;
+                }
+                const p3 = pi * 3;
+                const px = cloud.positions[p3], py = cloud.positions[p3 + 1], pz = cloud.positions[p3 + 2];
+                const dxC = px - ctr.x, dyC = py - ctr.y, dzC = pz - ctr.z;
+                const vz = R[2][0] * dxC + R[2][1] * dyC + R[2][2] * dzC;
+                if (clipOn && (vz > clipNear || vz < clipFar)) return;
+                if (ray.persp && (ray.fl - vz) <= 0.1) return;
+                const pe = ray.persp ? ray.fl / (ray.fl - vz) : 1.0;
+                const pr = (cloud.radii ? cloud.radii[pi] : cloud.radius) * cloud.sizeScale;
+                const rPick = Math.max(pr, minPickPx / Math.max(1e-4, ray.sc * pe));
+                const tHit = _raySphereHitViewT(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], px, py, pz, rPick);
+                if (tHit < 0) return;
+                const tExact = rPick > pr + 1e-6
+                    ? _raySphereHitViewT(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], px, py, pz, pr)
+                    : tHit;
+                const isExact = tExact >= 0;
+                const rankHit = isExact ? tExact : tHit;
+                const wins = (isFront && !bestFront)
+                    || (isFront === bestFront && ((isExact && !bestExact) || (isExact === bestExact && rankHit < bestDist)));
+                if (wins) {
+                    bestFront = isFront;
+                    bestExact = isExact;
+                    bestDist = rankHit;
+                    const vals = {};
+                    for (const cn of Object.keys(cloud.channels)) vals[cn] = cloud.channels[cn].values[pi];
+                    const cats = {};
+                    for (const kn of Object.keys(cloud.categories)) {
+                        const cTab = cloud.categories[kn];
+                        const s = cTab.pointSlots[pi] | 0;
+                        cats[kn] = { id: cTab.idBySlot[s], label: cTab.labels[s] };
+                    }
+                    best = {
+                        cloudId: cid,
+                        index: pi,
+                        point: [px, py, pz],
+                        viewZ: vz,
+                        distance: rankHit,
+                        values: vals,
+                        categories: cats,
+                    };
+                }
+            };
 
             for (const [cid, cloud] of this._pointLayers) {
                 if (!cloud.visible || (targetId && cid !== targetId)) continue;
                 if (cloud.space !== 'world') continue;
-                const grid = _ensureCloudSpatialGrid(cloud);
-                if (!grid) continue;
                 if (!cloud.bounds) cloud.bounds = _computeCloudBounds(cloud.positions, cloud.radii, cloud.radius, cloud.sizeScale);
                 const bnd = cloud.bounds;
                 if (!Number.isFinite(bnd.minX)) continue;
 
-                const pxMargin = minPickPx / Math.max(1e-4, ray.sc * 0.5);
+                // Worst-case perspective shrink across the cloud AABB so far-side points remain pickable
+                let minPe = 1.0;
+                if (ray.persp) {
+                    let minVz = Infinity;
+                    for (let cxB = 0; cxB < 2; cxB++) {
+                        const bx = (cxB ? bnd.maxX : bnd.minX) - ctr.x;
+                        for (let cyB = 0; cyB < 2; cyB++) {
+                            const by = (cyB ? bnd.maxY : bnd.minY) - ctr.y;
+                            for (let czB = 0; czB < 2; czB++) {
+                                const bz = (czB ? bnd.maxZ : bnd.minZ) - ctr.z;
+                                const cornerVz = R[2][0] * bx + R[2][1] * by + R[2][2] * bz;
+                                if (cornerVz < minVz) minVz = cornerVz;
+                            }
+                        }
+                    }
+                    minPe = Math.max(0.15, Math.min(1.0, ray.fl / Math.max(0.1, ray.fl - minVz)));
+                }
+                const pxMargin = minPickPx / Math.max(1e-4, ray.sc * minPe);
                 const pad = bnd.maxRad + pxMargin + 1.0;
                 const hitRange = _rayAabbInterval(
                     ro[0], ro[1], ro[2], rd[0], rd[1], rd[2],
@@ -714,17 +784,34 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
                 );
                 if (!hitRange) continue;
 
-                const h = grid.cellSize;
-                const inv = grid.invCell;
-                const keyOf = grid.keyOf || ((x, y, z) => `${x},${y},${z}`);
                 const fCh = cloud.filterChannel ? cloud.channels[cloud.filterChannel] : null;
                 const hasFilter = !!(fCh && Array.isArray(cloud.filterRange) && cloud.filterRange.length >= 2);
                 const [fLo, fHi] = hasFilter ? _computeFilterBounds(cloud) : [-1e30, 1e30];
                 const cat = cloud.activeCategory ? cloud.categories[cloud.activeCategory] : null;
-                const padCells = Math.max(1, Math.ceil((bnd.maxRad + pxMargin) * inv));
+                const isFront = cloud.depthMode === 'front';
 
+                const grid = _ensureCloudSpatialGrid(cloud);
+                if (!grid) continue;
+                const h = grid.cellSize;
+                const inv = grid.invCell;
+                const padCells = Math.max(1, Math.ceil((bnd.maxRad + pxMargin) * inv));
                 const tStart = Math.max(0, hitRange[0]);
                 const tEnd = hitRange[1];
+                const span = Math.max(0, tEnd - tStart);
+                const estSteps = Math.min(2000, Math.ceil(span * inv) + 2);
+                const stencilSide = 2 * padCells + 1;
+                const estLookups = estSteps * stencilSide * stencilSide * stencilSide;
+
+                // When zoomed far out or searching huge point radii, flat linear scan beats cubic DDA Set lookups
+                if (padCells > 3 || estLookups > cloud.count * 2) {
+                    const nPts = cloud.count;
+                    for (let pi = 0; pi < nPts; pi++) {
+                        recordCandidate(cid, cloud, pi, fCh, hasFilter, fLo, fHi, cat, isFront);
+                    }
+                    continue;
+                }
+
+                const keyOf = grid.keyOf || ((x, y, z) => `${x},${y},${z}`);
                 const sx = ro[0] + rd[0] * tStart;
                 const sy = ro[1] + rd[1] * tStart;
                 const sz = ro[2] + rd[2] * tStart;
@@ -742,7 +829,6 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
                 if (!Number.isFinite(tNextY)) tNextY = Infinity;
                 if (!Number.isFinite(tNextZ)) tNextZ = Infinity;
 
-                const isFront = cloud.depthMode === 'front';
                 const visitedCells = new Set();
                 const testedPts = new Set();
                 const checkCell = (cx0, cy0, cz0) => {
@@ -758,53 +844,13 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
                                     const pi = list[m];
                                     if (testedPts.has(pi)) continue;
                                     testedPts.add(pi);
-                                    if (hasFilter) {
-                                        const fv = fCh.values[pi];
-                                        if (!(fv >= fLo && fv <= fHi)) continue;
-                                    }
-                                    if (cat) {
-                                        const slot = cat.pointSlots[pi] | 0;
-                                        if (!cat.visible[slot]) continue;
-                                    }
-                                    const p3 = pi * 3;
-                                    const px = cloud.positions[p3], py = cloud.positions[p3 + 1], pz = cloud.positions[p3 + 2];
-                                    const dxC = px - ctr.x, dyC = py - ctr.y, dzC = pz - ctr.z;
-                                    const vz = R[2][0] * dxC + R[2][1] * dyC + R[2][2] * dzC;
-                                    if (clipOn && (vz > clipNear || vz < clipFar)) continue;
-                                    if (ray.persp && (ray.fl - vz) <= 0.1) continue;
-                                    const pe = ray.persp ? ray.fl / (ray.fl - vz) : 1.0;
-                                    const pr = (cloud.radii ? cloud.radii[pi] : cloud.radius) * cloud.sizeScale;
-                                    const rPick = Math.max(pr, minPickPx / Math.max(1e-4, ray.sc * pe));
-                                    const tHit = _raySphereHitViewT(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], px, py, pz, rPick);
-                                    if (tHit < 0) continue;
-                                    if ((isFront && !bestFront) || (isFront === bestFront && tHit < bestDist)) {
-                                        bestFront = isFront;
-                                        bestDist = tHit;
-                                        const vals = {};
-                                        for (const cn of Object.keys(cloud.channels)) vals[cn] = cloud.channels[cn].values[pi];
-                                        const cats = {};
-                                        for (const kn of Object.keys(cloud.categories)) {
-                                            const cTab = cloud.categories[kn];
-                                            const s = cTab.pointSlots[pi] | 0;
-                                            cats[kn] = { id: cTab.idBySlot[s], label: cTab.labels[s] };
-                                        }
-                                        best = {
-                                            cloudId: cid,
-                                            index: pi,
-                                            point: [px, py, pz],
-                                            viewZ: vz,
-                                            distance: tHit,
-                                            values: vals,
-                                            categories: cats,
-                                        };
-                                    }
+                                    recordCandidate(cid, cloud, pi, fCh, hasFilter, fLo, fHi, cat, isFront);
                                 }
                             }
                         }
                     }
                 };
 
-                const span = Math.max(0, tEnd - tStart);
                 let tCur = 0;
                 const maxSteps = Math.min(2000, Math.ceil(span * inv) * 3 + 16);
                 for (let step = 0; step < maxSteps && tCur <= span; step++) {

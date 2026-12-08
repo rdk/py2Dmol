@@ -97,21 +97,26 @@ function validCamera(raw) {
         : (Array.isArray(rawRot) && rawRot.length === 3 ? _cloneMat3(rawRot) : null);
     if (!rot) return null;
 
+    const centerExplicit = (raw.center !== undefined);
     const cRes = _normCenterInput(raw.center);
     if (!cRes.ok) return null;
 
     let extent = null;
+    const extentExplicit = (raw.extent !== undefined);
     if (raw.extent !== undefined && raw.extent !== null) {
         const e = Number(raw.extent);
         if (!Number.isFinite(e) || !(e >= 1e-3 && e <= 1e6)) return null;
         extent = e;
     }
 
-    const aRes = _normAspectInput(raw.aspect !== undefined ? raw.aspect : (raw.extentAspect !== undefined ? raw.extentAspect : raw.extent_aspect));
+    const rawAsp = raw.aspect !== undefined ? raw.aspect : (raw.extentAspect !== undefined ? raw.extentAspect : raw.extent_aspect);
+    const aspectExplicit = (rawAsp !== undefined);
+    const aRes = _normAspectInput(rawAsp);
     if (!aRes.ok) return null;
 
     let zoom = 1.0;
-    if (raw.zoom !== undefined && raw.zoom !== null) {
+    const zoomExplicit = (raw.zoom !== undefined && raw.zoom !== null);
+    if (zoomExplicit) {
         const z = Number(raw.zoom);
         if (!Number.isFinite(z) || !(z >= 1e-4 && z <= 1e4)) return null;
         zoom = z;
@@ -127,9 +132,10 @@ function validCamera(raw) {
 
     let focalLength;
     const rawFl = raw.focalLength !== undefined ? raw.focalLength : raw.focal_length;
-    if (rawFl !== undefined && rawFl !== null) {
+    const focalLengthExplicit = (rawFl !== undefined && rawFl !== null);
+    if (focalLengthExplicit) {
         const fl = Number(rawFl);
-        if (!Number.isFinite(fl) || !(fl >= 1e-2 && fl <= 1e7)) return null;
+        if (!Number.isFinite(fl) || !(fl >= 1.0 && fl <= 1e7)) return null;
         focalLength = fl;
     }
 
@@ -149,7 +155,16 @@ function validCamera(raw) {
     };
     if (focalLength !== undefined) out.focalLength = focalLength;
     Object.defineProperty(out, '_partial', {
-        value: { orthoExplicit, clipExplicit },
+        value: {
+            isFullSchema: raw.v === 1,
+            centerExplicit,
+            extentExplicit,
+            aspectExplicit,
+            zoomExplicit,
+            orthoExplicit,
+            clipExplicit,
+            focalLengthExplicit,
+        },
         enumerable: false,
     });
     return out;
@@ -169,6 +184,7 @@ function _cameraKey(c) {
         f(c.zoom),
         f(c.ortho),
         c.clip ? [f(c.clip[0]), f(c.clip[1]), f(c.clip[2])].join(',') : 'null',
+        c.focalLength ? f(c.focalLength) : 'auto',
     ].join('|');
 }
 
@@ -185,22 +201,75 @@ function _syncListenerKeys(renderer) {
     }
 }
 
+function _resolveCameraInputs(renderer, cam, opts) {
+    const vs = renderer.viewerState || {};
+    const partial = cam._partial || {
+        isFullSchema: true, centerExplicit: true, extentExplicit: true,
+        aspectExplicit: true, zoomExplicit: true, orthoExplicit: true, clipExplicit: true,
+        focalLengthExplicit: true,
+    };
+    const keepUnset = !partial.isFullSchema;
+    const curCenter = (vs.center && Number.isFinite(vs.center.x) && Number.isFinite(vs.center.y) && Number.isFinite(vs.center.z))
+        ? [vs.center.x, vs.center.y, vs.center.z] : null;
+    const resolvedCenter = (partial.centerExplicit || !keepUnset) ? cam.center : curCenter;
+    const curExtent = (typeof vs.extent === 'number' && Number.isFinite(vs.extent) && vs.extent > 0) ? vs.extent : null;
+    const resolvedExtent = (partial.extentExplicit || !keepUnset) ? cam.extent : curExtent;
+    const curAspect = (vs.extentAspect && Number.isFinite(vs.extentAspect.x) && Number.isFinite(vs.extentAspect.y))
+        ? [vs.extentAspect.x, vs.extentAspect.y] : null;
+    const resolvedAspect = (partial.aspectExplicit || !keepUnset) ? cam.aspect : curAspect;
+    const curZoom = (typeof vs.zoom === 'number' && Number.isFinite(vs.zoom) && vs.zoom > 0) ? vs.zoom : 1.0;
+    const resolvedZoom = partial.zoomExplicit ? cam.zoom : (keepUnset ? curZoom : cam.zoom);
+    const curOrtho = (typeof vs.ortho === 'number' && Number.isFinite(vs.ortho)) ? _clamp01(vs.ortho) : 0.5;
+    const resolvedOrtho = partial.orthoExplicit ? cam.ortho : curOrtho;
+    const resolvedClip = partial.clipExplicit
+        ? cam.clip
+        : ((renderer.clipSlabOn && renderer.clipSlabOn())
+            ? [renderer.clipNear, renderer.clipFar, typeof renderer.clipFade === 'number' ? renderer.clipFade : 0.1]
+            : null);
+
+    const prevFl = vs.focalLength;
+    const isWholeScene = (resolvedCenter === null && resolvedExtent === null);
+    const orthoChanged = partial.orthoExplicit && Math.abs(resolvedOrtho - curOrtho) > 1e-6;
+    const staleFlCopied = (typeof prevFl === 'number' && cam.focalLength > 0 && Math.abs(cam.focalLength - prevFl) < 1e-3);
+    const wholeSceneOmit = isWholeScene && !(opts && opts.preserveFocalLength);
+    let resolvedFl = (cam.focalLength && cam.focalLength > 0 && !wholeSceneOmit && !(orthoChanged && staleFlCopied && !(opts && opts.preserveFocalLength)))
+        ? cam.focalLength
+        : null;
+    if (!resolvedFl) {
+        const flFn = (typeof focalLengthFor === 'function') ? focalLengthFor : window.py2dmolFocalLengthFor;
+        if (flFn) {
+            const stats = (renderer.drawnStats && renderer.drawnStats())
+                || (renderer.currentObjectName && renderer.objectsData && renderer.objectsData[renderer.currentObjectName])
+                || null;
+            resolvedFl = flFn(stats, resolvedOrtho);
+        }
+    }
+    return {
+        partial,
+        center: resolvedCenter,
+        extent: resolvedExtent,
+        aspect: resolvedAspect,
+        zoom: resolvedZoom,
+        ortho: resolvedOrtho,
+        focalLength: resolvedFl,
+        clip: resolvedClip,
+        wholeScene: !!(isWholeScene && (!opts || opts.wholeScene !== false)),
+    };
+}
+
 function _syncApplyCamera(renderer, cam, opts) {
     const vs = renderer.viewerState;
-    const partial = cam._partial || { orthoExplicit: true, clipExplicit: true };
-    const resolvedOrtho = partial.orthoExplicit
-        ? cam.ortho
-        : ((typeof vs.ortho === 'number' && Number.isFinite(vs.ortho)) ? _clamp01(vs.ortho) : 0.5);
+    const r = _resolveCameraInputs(renderer, cam, opts || {});
     const apply = () => {
         vs.rotation = _cloneMat3(cam.rotation);
-        vs.center = cam.center ? { x: cam.center[0], y: cam.center[1], z: cam.center[2] } : null;
-        vs.zoom = cam.zoom;
+        vs.center = r.center ? { x: r.center[0], y: r.center[1], z: r.center[2] } : null;
+        vs.zoom = r.zoom;
         const setSpan = typeof setViewSpan === 'function' ? setViewSpan : window.py2dmolSetViewSpan;
         const toHalf = typeof halfSpanOf === 'function' ? halfSpanOf : window.py2dmolHalfSpanOf;
-        if (cam.extent !== null && cam.extent > 0) {
-            const asp = cam.aspect ? { x: cam.aspect[0], y: cam.aspect[1] } : null;
-            const half = toHalf ? toHalf(cam.extent, asp, 1.0)
-                : { x: cam.extent * (asp ? asp.x : 1), y: cam.extent * (asp ? asp.y : 1) };
+        if (r.extent !== null && r.extent > 0) {
+            const asp = r.aspect ? { x: r.aspect[0], y: r.aspect[1] } : null;
+            const half = toHalf ? toHalf(r.extent, asp, 1.0)
+                : { x: r.extent * (asp ? asp.x : 1), y: r.extent * (asp ? asp.y : 1) };
             if (setSpan) setSpan(vs, half);
             else {
                 const e = Math.max(half.x, half.y);
@@ -213,30 +282,22 @@ function _syncApplyCamera(renderer, cam, opts) {
             vs.extent = null;
             vs.extentAspect = null;
         }
-        vs._wholeSceneSpan = !!(cam.center === null && cam.extent === null && opts.wholeScene !== false);
+        vs._wholeSceneSpan = r.wholeScene;
         vs._baseHalf = null;
 
-        vs.ortho = resolvedOrtho;
-        const flFn = (typeof focalLengthFor === 'function') ? focalLengthFor : window.py2dmolFocalLengthFor;
-        if (cam.focalLength && cam.focalLength > 0) {
-            vs.focalLength = cam.focalLength;
-        } else if (flFn) {
-            const stats = (renderer.drawnStats && renderer.drawnStats())
-                || (renderer.currentObjectName && renderer.objectsData && renderer.objectsData[renderer.currentObjectName])
-                || null;
-            vs.focalLength = flFn(stats, resolvedOrtho);
-        }
+        vs.ortho = r.ortho;
+        if (r.focalLength && r.focalLength > 0) vs.focalLength = r.focalLength;
         if (renderer.orthoSlider) {
-            renderer.orthoSlider.value = String(resolvedOrtho);
+            renderer.orthoSlider.value = String(r.ortho);
         }
 
-        if (partial.clipExplicit) {
+        if (r.partial.clipExplicit) {
             renderer.clipAuto = null;
-            if (cam.clip) {
+            if (r.clip) {
                 const MIN = 0.5;
-                renderer.clipNear = Math.max(cam.clip[0], cam.clip[1] + MIN);
-                renderer.clipFar = Math.min(cam.clip[1], renderer.clipNear - MIN);
-                renderer.clipFade = cam.clip[2];
+                renderer.clipNear = Math.max(r.clip[0], r.clip[1] + MIN);
+                renderer.clipFar = Math.min(r.clip[1], renderer.clipNear - MIN);
+                renderer.clipFade = r.clip[2];
             } else {
                 renderer.clipNear = null;
                 renderer.clipFar = null;
@@ -285,7 +346,7 @@ window.py2dmolCamera = { validCamera };
             return !!validCamera(cam);
         },
 
-        getCamera() {
+        getCamera(opts = {}) {
             const vs = this.viewerState;
             if (!vs) return null;
             const c = vs.center;
@@ -295,21 +356,29 @@ window.py2dmolCamera = { validCamera };
             const clip = (this.clipSlabOn && this.clipSlabOn())
                 ? [this.clipNear, this.clipFar, typeof this.clipFade === 'number' ? this.clipFade : 0.1]
                 : null;
+            const center = (c && Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.z))
+                ? [c.x, c.y, c.z] : null;
+            const extent = (typeof vs.extent === 'number' && Number.isFinite(vs.extent) && vs.extent > 0)
+                ? vs.extent : null;
+            const isWholeScene = (center === null && extent === null);
+            const includeFl = (opts && opts.includeFocalLength !== undefined)
+                ? !!opts.includeFocalLength
+                : !isWholeScene;
             const snap = {
                 v: 1,
                 rotation: rot,
-                center: (c && Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.z))
-                    ? [c.x, c.y, c.z] : null,
-                extent: (typeof vs.extent === 'number' && Number.isFinite(vs.extent) && vs.extent > 0)
-                    ? vs.extent : null,
+                center,
+                extent,
                 aspect: (a && Number.isFinite(a.x) && Number.isFinite(a.y) && a.x > 0 && a.y > 0)
                     ? [a.x, a.y] : null,
                 zoom: (typeof vs.zoom === 'number' && Number.isFinite(vs.zoom) && vs.zoom > 0) ? vs.zoom : 1.0,
                 ortho: (typeof vs.ortho === 'number' && Number.isFinite(vs.ortho)) ? _clamp01(vs.ortho) : 0.5,
-                focalLength: (typeof vs.focalLength === 'number' && Number.isFinite(vs.focalLength) && vs.focalLength > 0)
-                    ? vs.focalLength : 200.0,
                 clip,
             };
+            if (includeFl) {
+                snap.focalLength = (typeof vs.focalLength === 'number' && Number.isFinite(vs.focalLength) && vs.focalLength > 0)
+                    ? vs.focalLength : 200.0;
+            }
             return snap;
         },
 
@@ -321,28 +390,19 @@ window.py2dmolCamera = { validCamera };
             if (!cam) return false;
             const wantAnimate = !!(opts && opts.animate) && !(typeof opts.durationMs === 'number' && opts.durationMs <= 0);
             if (wantAnimate && window.py2dmolOrient && typeof window.py2dmolOrient.flyToCamera === 'function') {
-                const vs = this.viewerState || {};
-                const partial = cam._partial || { orthoExplicit: true, clipExplicit: true };
-                const resolvedOrtho = partial.orthoExplicit
-                    ? cam.ortho
-                    : ((typeof vs.ortho === 'number' && Number.isFinite(vs.ortho)) ? _clamp01(vs.ortho) : 0.5);
-                const resolvedClip = partial.clipExplicit
-                    ? cam.clip
-                    : ((this.clipSlabOn && this.clipSlabOn())
-                        ? [this.clipNear, this.clipFar, typeof this.clipFade === 'number' ? this.clipFade : 0.1]
-                        : null);
+                const r = _resolveCameraInputs(this, cam, opts || {});
                 this.spinVelocityX = 0;
                 this.spinVelocityY = 0;
                 window.py2dmolOrient.flyToCamera(this, {
                     rotation: cam.rotation,
-                    center: cam.center,
-                    extent: cam.extent,
-                    aspect: cam.aspect,
-                    zoom: cam.zoom,
-                    ortho: resolvedOrtho,
-                    focalLength: cam.focalLength,
-                    clip: resolvedClip,
-                    wholeScene: !!(cam.center === null && cam.extent === null && opts.wholeScene !== false),
+                    center: r.center,
+                    extent: r.extent,
+                    aspect: r.aspect,
+                    zoom: r.zoom,
+                    ortho: r.ortho,
+                    focalLength: r.focalLength,
+                    clip: r.clip,
+                    wholeScene: r.wholeScene,
                 }, {
                     animate: true,
                     durationMs: opts.durationMs,
@@ -357,8 +417,8 @@ window.py2dmolCamera = { validCamera };
             return true;
         },
 
-        exportCameraJSON(pretty = false) {
-            const cam = this.getCamera();
+        exportCameraJSON(pretty = false, opts = {}) {
+            const cam = this.getCamera(opts);
             return pretty ? JSON.stringify(cam, null, 2) : JSON.stringify(cam);
         },
 

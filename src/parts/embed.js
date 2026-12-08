@@ -1062,10 +1062,14 @@ function _normalizeStructureId(id, callerName) {
     return key;
 }
 
+function _isRcsbStructureId(key) {
+    return key.length === 4 || /^PDB_[A-Za-z0-9]{8}$/i.test(key);
+}
+
 async function fetchBinaryStructure(id) {
     const key = _normalizeStructureId(id, 'py2Dmol.fetchBinary');
     const upper = encodeURIComponent(key.toUpperCase());
-    const url = key.length === 4
+    const url = _isRcsbStructureId(key)
         ? `https://models.rcsb.org/${upper}.bcif`
         : `https://alphafold.ebi.ac.uk/files/AF-${upper}-F1-model_v6.bcif`;
     try {
@@ -1108,9 +1112,8 @@ function workerStats() {
 async function fetchStructure(id) {
     const key = _normalizeStructureId(id, 'py2Dmol.fetch');
     const upper = encodeURIComponent(key.toUpperCase());
-    // FOUR CHARACTERS IS A PDB ENTRY, which is the rule the web app uses and
-    // the one the archives themselves imply: a UniProt accession is six or ten.
-    const url = key.length === 4
+    // FOUR CHARACTERS OR 12-CHAR EXTENDED PDB_ ID IS A PDB ENTRY: a UniProt accession is six or ten.
+    const url = _isRcsbStructureId(key)
         ? `https://files.rcsb.org/download/${upper}.cif`
         : `https://alphafold.ebi.ac.uk/files/AF-${upper}-F1-model_v6.cif`;
     const res = await fetch(url);

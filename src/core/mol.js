@@ -5602,10 +5602,11 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 outChains.push(newCid);
             }
             if (!outOwners.length) return null;
+            const ChainArr = chainDict.length > 65535 ? Uint32Array : Uint16Array;
             return {
                 coords: new Float32Array(outCoords),
                 owners: new Int32Array(outOwners),
-                chains: new Uint16Array(outChains),
+                chains: new ChainArr(outChains),
                 chainNames: chainDict,
             };
         }

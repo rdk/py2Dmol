@@ -372,6 +372,244 @@ async function runTests() {
     assert.strictEqual(maskedFrames[0].coords.length, 1, 'Masked NotPresent coordinate atom skipped');
     assert.deepStrictEqual(Array.from(maskedFrames[0].coords[0]), [0, 1, 2], 'Valid x=0 coordinate preserved');
 
+    // (a) Small multi-column RLE 2M-row bomb must hit dynamic element/total budget
+    const bombCols = [
+        'group_PDB', 'id', 'type_symbol', 'label_atom_id', 'label_comp_id',
+        'label_asym_id', 'label_seq_id', 'Cartn_x', 'Cartn_y', 'Cartn_z', 'pdbx_PDB_model_num',
+    ].map((nm) => ({
+        name: nm,
+        data: {
+            data: new Uint8Array(new Int32Array([1, 2000000]).buffer),
+            encoding: [
+                { kind: 'RunLength', srcSize: 2000000, srcType: bcifLite.IntDataType.Int32 },
+                { kind: 'ByteArray', type: bcifLite.IntDataType.Int32 },
+            ],
+        },
+    }));
+    const rleBomb2M = encodeMsgPack({
+        encoder: 'bomb',
+        version: '0.3',
+        dataBlocks: [{
+            header: 'BOMB',
+            categories: [{ name: '_atom_site', rowCount: 2000000, columns: bombCols }],
+        }],
+    });
+    assert(rleBomb2M.byteLength < 4096, 'Bomb fixture should stay compact (<4 KB)');
+    assert.throws(() => py2Dmol.framesFromBinary(rleBomb2M), /exceeds safe limit|exceeds total budget/);
+
+    // (b) Explicit options.maxElements / maxTotalElements must still enforce during lazy column decode
+    const lazyEight = Array.from({ length: 8 }, (_, i) => i + 1);
+    const lazyBytes = encodeMsgPack({
+        encoder: 'lazy',
+        version: '0.3',
+        dataBlocks: [{
+            header: 'LAZY',
+            categories: [{
+                name: '_atom_site',
+                rowCount: 8,
+                columns: [
+                    {
+                        name: 'id',
+                        data: {
+                            data: new Uint8Array(new Int32Array([1, 15]).buffer),
+                            encoding: [
+                                { kind: 'RunLength', srcSize: 15, srcType: bcifLite.IntDataType.Int32 },
+                                { kind: 'ByteArray', type: bcifLite.IntDataType.Int32 },
+                            ],
+                        },
+                    },
+                    fixedFloatCol('a', lazyEight, 100, bcifLite),
+                    fixedFloatCol('b', lazyEight, 100, bcifLite),
+                ],
+            }],
+        }],
+    });
+    const lazyParsedMax = bcifLite.parseBcif(lazyBytes, { maxElements: 10 });
+    assert.throws(() => lazyParsedMax.blocks[0].getCategory('atom_site').getColumn('id').toInt32Array(), /exceeds safe limit/);
+    const lazyParsedTotal = bcifLite.parseBcif(lazyBytes, { maxElements: 10, maxTotalElements: 12 });
+    assert.strictEqual(lazyParsedTotal.blocks[0].getCategory('atom_site').getColumn('a').toFloat32Array().length, 8);
+    assert.throws(() => lazyParsedTotal.blocks[0].getCategory('atom_site').getColumn('b').toFloat32Array(), /exceeds total budget/);
+
+    // (c) Short Float64 Cartn_x column must throw instead of zero-padding
+    const oneF64 = new Uint8Array(new Float64Array([1.25]).buffer);
+    const shortF64Bytes = encodeMsgPack({
+        encoder: 'short-f64',
+        version: '0.3',
+        dataBlocks: [{
+            header: 'SHORTF64',
+            categories: [{
+                name: '_atom_site',
+                rowCount: 2,
+                columns: [{
+                    name: 'Cartn_x',
+                    data: {
+                        data: oneF64,
+                        encoding: [{ kind: 'ByteArray', type: bcifLite.FloatDataType.Float64 }],
+                    },
+                }],
+            }],
+        }],
+    });
+    assert.throws(() => bcifLite.parseBcif(shortF64Bytes).blocks[0].getCategory('atom_site').getColumn('Cartn_x').toFloat32Array(), /length .* !== rowCount|rowCount/);
+
+    // (d) Short dictionary index column must throw instead of padding
+    const twoDictIdx = new Int32Array([0, 0]);
+    const shortDictOffsets = new Int32Array([0, 3]);
+    const shortDictBytes = encodeMsgPack({
+        encoder: 'short-dict',
+        version: '0.3',
+        dataBlocks: [{
+            header: 'SHORTDICT',
+            categories: [{
+                name: '_atom_site',
+                rowCount: 3,
+                columns: [{
+                    name: 'label_comp_id',
+                    data: {
+                        data: new Uint8Array(twoDictIdx.buffer),
+                        encoding: [{
+                            kind: 'StringArray',
+                            dataEncoding: [{ kind: 'ByteArray', type: bcifLite.IntDataType.Int32 }],
+                            stringData: 'ALA',
+                            offsetEncoding: [{ kind: 'ByteArray', type: bcifLite.IntDataType.Int32 }],
+                            offsets: new Uint8Array(shortDictOffsets.buffer),
+                        }],
+                    },
+                }],
+            }],
+        }],
+    });
+    assert.throws(() => bcifLite.parseBcif(shortDictBytes).blocks[0].getCategory('atom_site').getColumn('label_comp_id').toStringArray(), /length .* !== rowCount|rowCount/);
+
+    // (e) Fused IntegerPacking + IntervalQuantization with numSteps <= 1 produces finite min
+    const fusedIqBytes = encodeMsgPack({
+        encoder: 'fused-iq',
+        version: '0.3',
+        dataBlocks: [{
+            header: 'IQ1',
+            categories: [{
+                name: '_atom_site',
+                rowCount: 2,
+                columns: [{
+                    name: 'Cartn_x',
+                    data: {
+                        data: new Uint8Array([0, 0]),
+                        encoding: [
+                            { kind: 'IntervalQuantization', min: 3.5, max: 7.5, numSteps: 1, srcType: bcifLite.FloatDataType.Float32 },
+                            { kind: 'IntegerPacking', byteCount: 1, isUnsigned: true, srcSize: 2 },
+                            { kind: 'ByteArray', type: bcifLite.IntDataType.Uint8 },
+                        ],
+                    },
+                }],
+            }],
+        }],
+    });
+    const iqArr = bcifLite.parseBcif(fusedIqBytes).blocks[0].getCategory('atom_site').getColumn('Cartn_x').toFloat32Array();
+    assert.strictEqual(iqArr.length, 2);
+    assert(Math.abs(iqArr[0] - 3.5) < 1e-6 && Math.abs(iqArr[1] - 3.5) < 1e-6, 'Fused IQ numSteps=1 yields finite min');
+
+    // (f) Empty block 0 atom_site (rowCount: 0) falls through to non-empty block 1 atom_site
+    const multiBlockEmpty0 = encodeMsgPack({
+        encoder: 'empty0',
+        version: '0.3',
+        dataBlocks: [
+            {
+                header: 'EMPTY0',
+                categories: [{
+                    name: '_atom_site',
+                    rowCount: 0,
+                    columns: [int32Col('id', [], bcifLite.IntDataType)],
+                }],
+            },
+            {
+                header: 'REAL1',
+                categories: [{
+                    name: '_atom_site',
+                    rowCount: 1,
+                    columns: [
+                        stringCol('group_PDB', ['ATOM'], bcifLite.IntDataType),
+                        stringCol('type_symbol', ['C'], bcifLite.IntDataType),
+                        stringCol('label_atom_id', ['CA'], bcifLite.IntDataType),
+                        stringCol('label_comp_id', ['ALA'], bcifLite.IntDataType),
+                        stringCol('label_asym_id', ['A'], bcifLite.IntDataType),
+                        int32Col('label_seq_id', [1], bcifLite.IntDataType),
+                        fixedFloatCol('Cartn_x', [4.25], 1000, bcifLite),
+                        fixedFloatCol('Cartn_y', [1.5], 1000, bcifLite),
+                        fixedFloatCol('Cartn_z', [-2.0], 1000, bcifLite),
+                        fixedFloatCol('B_iso_or_equiv', [75.0], 100, bcifLite),
+                        int32Col('pdbx_PDB_model_num', [1], bcifLite.IntDataType),
+                    ],
+                }],
+            },
+        ],
+    });
+    const multiFrames = py2Dmol.framesFromBinary(multiBlockEmpty0);
+    assert.strictEqual(multiFrames.length, 1);
+    assert.strictEqual(multiFrames[0].coords.length, 1);
+    assert(Math.abs(multiFrames[0].coords[0][0] - 4.25) < 1e-3);
+
+    // (g) Missing Cartn_z column rejected loudly
+    const missingZBytes = encodeMsgPack({
+        encoder: 'no-z',
+        version: '0.3',
+        dataBlocks: [{
+            header: 'NOZ',
+            categories: [{
+                name: '_atom_site',
+                rowCount: 1,
+                columns: [
+                    fixedFloatCol('Cartn_x', [1.0], 1000, bcifLite),
+                    fixedFloatCol('Cartn_y', [2.0], 1000, bcifLite),
+                ],
+            }],
+        }],
+    });
+    assert.throws(() => py2Dmol.frameFromBinary(missingZBytes), /missing required Cartn_x\/y\/z/);
+
+    // (h) String '?' coordinate produces NaN under nanOnInvalid=true and drops row instead of becoming 0
+    const qMarkIdx = new Int32Array([0, 1]);
+    const qMarkOffsets = new Int32Array([0, 1, 5]);
+    const qMarkXCol = {
+        name: 'Cartn_x',
+        data: {
+            data: new Uint8Array(qMarkIdx.buffer),
+            encoding: [{
+                kind: 'StringArray',
+                dataEncoding: [{ kind: 'ByteArray', type: bcifLite.IntDataType.Int32 }],
+                stringData: '?5.25',
+                offsetEncoding: [{ kind: 'ByteArray', type: bcifLite.IntDataType.Int32 }],
+                offsets: new Uint8Array(qMarkOffsets.buffer),
+            }],
+        },
+    };
+    const qMarkBytes = encodeMsgPack({
+        encoder: 'qmark',
+        version: '0.3',
+        dataBlocks: [{
+            header: 'QMARK',
+            categories: [{
+                name: '_atom_site',
+                rowCount: 2,
+                columns: [
+                    stringCol('group_PDB', ['ATOM', 'ATOM'], bcifLite.IntDataType),
+                    stringCol('type_symbol', ['C', 'C'], bcifLite.IntDataType),
+                    stringCol('label_atom_id', ['CA', 'CA'], bcifLite.IntDataType),
+                    stringCol('label_comp_id', ['ALA', 'GLY'], bcifLite.IntDataType),
+                    stringCol('label_asym_id', ['A', 'A'], bcifLite.IntDataType),
+                    int32Col('label_seq_id', [1, 2], bcifLite.IntDataType),
+                    qMarkXCol,
+                    fixedFloatCol('Cartn_y', [1.0, 2.0], 1000, bcifLite),
+                    fixedFloatCol('Cartn_z', [3.0, 4.0], 1000, bcifLite),
+                    fixedFloatCol('B_iso_or_equiv', [80.0, 85.0], 100, bcifLite),
+                    int32Col('pdbx_PDB_model_num', [1, 1], bcifLite.IntDataType),
+                ],
+            }],
+        }],
+    });
+    const qMarkFrames = py2Dmol.framesFromBinary(qMarkBytes);
+    assert.strictEqual(qMarkFrames[0].coords.length, 1, 'String ? coordinate row must be dropped instead of becoming x=0');
+    assert(Math.abs(qMarkFrames[0].coords[0][0] - 5.25) < 1e-4);
+
     // 3. Optional real external fixtures when sibling repos are present on disk
     let extNote = 'synthetic-only';
     const cif1cbs = path.join(BCIF_FIXTURES, '1cbs_updated.cif');

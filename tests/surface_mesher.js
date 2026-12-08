@@ -498,6 +498,112 @@ function makeRenderer(frames) {
     }, { excludeLigands: true });
     assert.strictEqual(modeAExcl.nResidues, 2, 'L5: nResidues reflects retained residue count');
 
+    // L4 exact sphere intersection strictly outranks tolerance-only nearer sphere
+    r.viewerState.ortho = 1;
+    r.viewerState.zoom = 1.0;
+    r.viewerState.extent = 100;
+    // Ray along -Z through (0, 0): sphere 0 at z=+10 has radius 0.1 (only tolerance hits), sphere 1 at z=-5 has radius 2.0 (exact core hit)
+    r.setPointCloud('exactVsTol', {
+        positions: [[1.5, 0, 10], [0.2, 0, -5]],
+        radius: [0.1, 2.0],
+        depthMode: 'scene',
+    });
+    const exactHit = r.pickPointCloud(300, 300, { cloudId: 'exactVsTol', pickRadiusScale: 1.0, minPickPx: 12 });
+    assert(exactHit && exactHit.index === 1, `L4: exact sphere hit must outrank nearer tolerance-only hit (got ${exactHit && exactHit.index})`);
+
+    // L4 wide-zoom / large-radius linear fallback completes fast (< 50 ms) on 20,000 points
+    const nBig = 20000;
+    const bigPts = new Float32Array(nBig * 3);
+    for (let i = 0; i < nBig; i++) {
+        bigPts[i * 3] = (i % 200) - 100;
+        bigPts[i * 3 + 1] = Math.floor(i / 200) - 50;
+        bigPts[i * 3 + 2] = (i % 5) * 0.2;
+    }
+    bigPts[0] = 0; bigPts[1] = 0; bigPts[2] = 5;
+    r.viewerState.extent = 2000;
+    r.viewerState.zoom = 0.25;
+    r.setPointCloud('wideBig', { positions: bigPts, radius: 300.0 });
+    const tPick0 = Date.now();
+    const wideHit = r.pickPointCloud(300, 300, { cloudId: 'wideBig' });
+    const pickElapsed = Date.now() - tPick0;
+    assert(wideHit && wideHit.cloudId === 'wideBig', 'L4: wide-zoom linear fallback finds valid hit');
+    assert(pickElapsed < 50, `L4: wide-zoom linear fallback took too long (${pickElapsed}ms)`);
+
+    // L5: explicitAtoms.nResidues preserved through _filterHeavyAtoms
+    r.viewerState.extent = 30;
+    r.viewerState.zoom = 1.0;
+    const expMeshRes = await r.setSurface({
+        atoms: [[0, 0, 0], [1.5, 0, 0], [0, 1.5, 0], [0, 0, 1.5]],
+        atomChains: ['A', 'A', 'A', 'A'],
+        excludeLigands: false,
+        sync: true,
+    });
+    assert(expMeshRes && expMeshRes.vertexCount > 0, 'L5: explicit atoms mesh builds cleanly');
+    const explicitHeavyNRes = sandbox.window.py2dmolMolParts.find((p) => p.name === 'surface');
+    assert(explicitHeavyNRes);
+    {
+        const rExp = makeRenderer([{
+            coords: [[0, 0, 0], [3.8, 0, 0], [7.6, 0, 0]],
+            chains: ['A', 'A', 'A'],
+            position_types: ['P', 'P', 'P'],
+            position_names: ['ALA', 'GLY', 'VAL'],
+            heavyAtoms: {
+                coords: new Float32Array([0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 3]),
+                owners: new Int32Array([0, 1, 2, 2]),
+                chains: new Uint16Array([0, 0, 0, 0]),
+                chainNames: ['A'],
+                nResidues: 42,
+            },
+        }]);
+        const origBuildSurface = mesher.buildGaussianSurface;
+        let seenNResidues = -1;
+        mesher.buildGaussianSurface = (atomData, opts) => {
+            seenNResidues = atomData && atomData.nResidues;
+            return origBuildSurface(atomData, opts);
+        };
+        try {
+            const built = await rExp.setSurface({ excludeLigands: false, sync: true });
+            assert(built && built.vertexCount > 0);
+            assert.strictEqual(seenNResidues, 42, 'L5: explicit heavyAtoms.nResidues preserved instead of overwritten');
+        } finally {
+            mesher.buildGaussianSurface = origBuildSurface;
+        }
+    }
+
+    // L5: sparse IDW coarse occupancy precheck matches dense brute-force IDW
+    {
+        const sPos = new Float32Array([0, 0, 0, 50, 0, 0, 100, 100, 100]);
+        const cPos = new Float32Array([0.5, 0, 0, 49.5, 0, 0]);
+        const cVal = new Float32Array([1.0, 9.0]);
+        const out = mesher.projectPointsToSurface(sPos, null, cPos, cVal, { cutoff: 2.0, maxK: 4 });
+        assert(Math.abs(out.values[0] - 1.0) < 1e-5, 'L5 sparse precheck: near cloud point 0');
+        assert(Math.abs(out.values[1] - 9.0) < 1e-5, 'L5 sparse precheck: near cloud point 1');
+        assert(Number.isNaN(out.values[2]), 'L5 sparse precheck: far surface vertex skipped cleanly');
+    }
+
+    // L5: mol.js _remapHeavyAtoms handles > 65535 chains via Uint32Array
+    {
+        const L = require('./lift.js');
+        const body = L.method('_remapHeavyAtoms');
+        assert(/Uint32Array/.test(body), 'L5: _remapHeavyAtoms selects Uint32Array when chain count > 65535');
+        const obj = vm.runInContext(`({ ${body} })`, sandbox);
+        const nCh = 65537;
+        const coords = new Float32Array(nCh * 3);
+        const owners = new Int32Array(nCh);
+        const chains = new Uint32Array(nCh);
+        const chainNames = new Array(nCh);
+        const selected = new Array(nCh);
+        for (let i = 0; i < nCh; i++) {
+            owners[i] = i;
+            chains[i] = i;
+            chainNames[i] = 'C' + i;
+            selected[i] = i;
+        }
+        const remapped = obj._remapHeavyAtoms({ coords, owners, chains, chainNames }, selected);
+        assert(remapped && remapped.chains instanceof sandbox.Uint32Array, 'L5: > 65535 chains produces Uint32Array');
+        assert.strictEqual(remapped.chains[nCh - 1], nCh - 1);
+    }
+
     console.log('PASS Mode A backbone, PRO dedupe, cis-Pro, D-AA, nucleic, ligands & caOnly');
     console.log('PASS Mode B PDB/CIF/BCIF keepHeavyAtoms, altLoc/HOH filtering & transforms');
     console.log('PASS Gaussian mesher EXP_LUT, owner weights, Uint16/32, CCW winding & large-chain guard');

@@ -814,6 +814,37 @@ function _py2dmolInitSurfaceMesher() {
         const nbrW = o.returnWeights ? new Float32Array(vCount * maxK) : null;
         const values = new Float32Array(vCount);
 
+        const maxSearchR = cutoff * 2;
+        const coarseH = Math.max(maxSearchR, cell * 2);
+        const coarseInv = 1 / coarseH;
+        const coarseCells = new Set();
+        let cMinX = Infinity, cMinY = Infinity, cMinZ = Infinity;
+        let cMaxX = -Infinity, cMaxY = -Infinity, cMaxZ = -Infinity;
+        for (let pi = 0; pi + 2 < cloudPositions.length; pi += 3) {
+            const x = cloudPositions[pi], y = cloudPositions[pi + 1], z = cloudPositions[pi + 2];
+            if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+            if (x < cMinX) cMinX = x; if (x > cMaxX) cMaxX = x;
+            if (y < cMinY) cMinY = y; if (y > cMaxY) cMaxY = y;
+            if (z < cMinZ) cMinZ = z; if (z > cMaxZ) cMaxZ = z;
+            coarseCells.add(_spatialCellKey(Math.floor(x * coarseInv), Math.floor(y * coarseInv), Math.floor(z * coarseInv)));
+        }
+        const hasCoarse = (cMinX <= cMaxX);
+        const hasAnyNearbyCoarse = (vx, vy, vz) => {
+            if (!hasCoarse) return false;
+            if (vx < cMinX - maxSearchR || vx > cMaxX + maxSearchR
+                || vy < cMinY - maxSearchR || vy > cMaxY + maxSearchR
+                || vz < cMinZ - maxSearchR || vz > cMaxZ + maxSearchR) return false;
+            const xi = Math.floor(vx * coarseInv), yj = Math.floor(vy * coarseInv), zk = Math.floor(vz * coarseInv);
+            for (let dz = -1; dz <= 1; dz++) {
+                for (let dy = -1; dy <= 1; dy++) {
+                    for (let dx = -1; dx <= 1; dx++) {
+                        if (coarseCells.has(_spatialCellKey(xi + dx, yj + dy, zk + dz))) return true;
+                    }
+                }
+            }
+            return false;
+        };
+
         const topIdx = new Int32Array(maxK);
         const topW = new Float64Array(maxK);
 
@@ -861,6 +892,10 @@ function _py2dmolInitSurfaceMesher() {
             const vx = surfPositions[v3] + sc[0];
             const vy = surfPositions[v3 + 1] + sc[1];
             const vz = surfPositions[v3 + 2] + sc[2];
+            if (!hasAnyNearbyCoarse(vx, vy, vz)) {
+                values[vi] = NaN;
+                continue;
+            }
             let kFound = queryRadius(vx, vy, vz, cutoff);
             if (kFound === 0 && cutoff * 2 > cutoff) {
                 kFound = queryRadius(vx, vy, vz, cutoff * 2);

@@ -244,7 +244,7 @@ function _filterHeavyAtoms(heavy, frame, st) {
             chains: heavy.chains,
             chainNames: heavy.chainNames || [],
             caOnly: false,
-            nResidues: frame && frame.coords ? frame.coords.length : 100,
+            nResidues: (heavy && heavy.nResidues > 0) ? heavy.nResidues : (frame && frame.coords ? frame.coords.length : 100),
         };
     }
     const m = heavy.owners.length;
@@ -285,7 +285,7 @@ function _filterHeavyAtoms(heavy, frame, st) {
         chains: new ChainArr(chains),
         chainNames: chDict,
         caOnly: false,
-        nResidues: retainedOwners.size || (frame && frame.coords ? frame.coords.length : 100),
+        nResidues: retainedOwners.size || ((heavy && heavy.nResidues > 0) ? heavy.nResidues : (frame && frame.coords ? frame.coords.length : 100)),
     };
 }
 
@@ -432,6 +432,7 @@ function _putCachedMesh(renderer, frameKey, buildKey, mesh) {
                 softProbe: st.softProbe,
                 caOnly: st.caOnly,
                 noWorker: !!(opts && opts.sync),
+                cancelKey: 'surf:' + (this.viewerId || 'default'),
             };
 
             const workers = (typeof window !== 'undefined') ? window.py2dmolWorkers : null;

@@ -322,10 +322,85 @@ function makeMockRenderer() {
     assert.strictEqual(r.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: -5 }), false);
     assert.strictEqual(r.viewerState.zoom, 4.0, 'M6: failed setCamera preserves live state without reverting');
 
-    // L6 structure ID rejection
+    // L6 structure ID rejection and RCSB 4-char / extended PDB_ routing
     await assert.rejects(() => sandbox.window.py2Dmol.fetch('../etc/passwd'), /invalid structure id/);
     await assert.rejects(() => sandbox.window.py2Dmol.fetch('1UBQ?x=1'), /invalid structure id/);
     await assert.rejects(() => sandbox.window.py2Dmol.fetchBinary('ab'), /invalid structure id/);
+    {
+        const seenUrls = [];
+        const prevFetch = sandbox.fetch;
+        sandbox.fetch = async (url) => {
+            seenUrls.push(url);
+            return {
+                ok: true,
+                status: 200,
+                statusText: 'OK',
+                async text() { return 'data_TEST\n'; },
+                async arrayBuffer() { return new Uint8Array([1, 2, 3]).buffer; },
+            };
+        };
+        try {
+            const cifTxt = await sandbox.window.py2Dmol.fetch('pdb_00001ubq');
+            const bcifBuf = await sandbox.window.py2Dmol.fetchBinary('PDB_00001UBQ');
+            assert.strictEqual(cifTxt, 'data_TEST\n');
+            assert.strictEqual(bcifBuf.length, 3);
+            assert.strictEqual(seenUrls[0], 'https://files.rcsb.org/download/PDB_00001UBQ.cif', 'L6: extended PDB_ id routes to files.rcsb.org');
+            assert.strictEqual(seenUrls[1], 'https://models.rcsb.org/PDB_00001UBQ.bcif', 'L6: extended PDB_ id binary routes to models.rcsb.org');
+        } finally {
+            sandbox.fetch = prevFetch;
+        }
+    }
+
+    // M6: whole-scene getCamera/exportCameraJSON omits focalLength unless includeFocalLength is requested,
+    // cross-structure whole-scene import recomputes focalLength, ortho change recomputes copied focalLength,
+    // validCamera enforces focalLength >= 1.0, and _cameraKey detects focalLength edits
+    {
+        const rM6 = makeMockRenderer();
+        rM6.viewerState.ortho = 0.0;
+        rM6.viewerState.center = null;
+        rM6.viewerState.extent = null;
+        rM6.viewerState.focalLength = sandbox.focalLengthFor(14.0, 25.0, 0.0);
+
+        const defaultWholeCam = rM6.getCamera();
+        assert.strictEqual('focalLength' in defaultWholeCam, false, 'M6: default getCamera omits focalLength on whole-scene views');
+        const defaultWholeJson = JSON.parse(rM6.exportCameraJSON(false));
+        assert.strictEqual('focalLength' in defaultWholeJson, false, 'M6: default exportCameraJSON omits focalLength on whole-scene views');
+
+        const optInWholeJson = JSON.parse(rM6.exportCameraJSON(false, { includeFocalLength: true }));
+        assert(Number.isFinite(optInWholeJson.focalLength) && optInWholeJson.focalLength > 1.0, 'M6: includeFocalLength preserves focalLength');
+
+        // Import whole-scene camera (without focalLength) into a larger protein -> recomputed focalLength differs from small-protein 129
+        const rBig = makeMockRenderer();
+        rBig.objectsData.prot.maxExtent = 120.0;
+        rBig.objectsData.prot.stdDev = 70.0;
+        assert.strictEqual(rBig.importCameraJSON(rM6.exportCameraJSON(), { animate: false }), true);
+        assert(rBig.viewerState.focalLength > 150, `M6: cross-structure whole-scene import recomputes focalLength (got ${rBig.viewerState.focalLength})`);
+
+        // Passing full getCamera() spread with altered ortho must recompute focalLength instead of keeping stale whole-scene fl
+        rBig.viewerState.center = null;
+        rBig.viewerState.extent = null;
+        rBig.viewerState.ortho = 0.0;
+        rBig.viewerState.focalLength = sandbox.focalLengthFor(70.0, 120.0, 0.0);
+        const snapWithFl = rBig.getCamera({ includeFocalLength: true });
+        const flBeforeOrtho = rBig.viewerState.focalLength;
+        assert.strictEqual(rBig.setCamera(Object.assign({}, snapWithFl, { ortho: 0.4 }), { animate: false }), true);
+        assert(rBig.viewerState.focalLength > flBeforeOrtho, 'M6: whole-scene ortho change recomputes focalLength even when spread from getCamera');
+
+        // validCamera tightens lower bound to >= 1.0
+        assert.strictEqual(rBig.validCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 1, focalLength: 0.5 }), false);
+        assert.strictEqual(rBig.validCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 1, focalLength: 1.0 }), true);
+
+        // Focused view (center !== null) preserves focalLength in default export and _cameraKey detects focalLength changes
+        let camChanges = 0;
+        const rFocus = makeMockRenderer();
+        const unsubFocus = rFocus.onCameraChange(() => { camChanges++; }, { debounceMs: 0 });
+        rFocus.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], center: [1, 2, 3], extent: 12, zoom: 2.0, ortho: 0.2, focalLength: 85 }, { animate: false });
+        assert.strictEqual(camChanges, 1);
+        assert.strictEqual(rFocus.getCamera().focalLength, 85, 'M6: focused view exposes focalLength');
+        rFocus.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], center: [1, 2, 3], extent: 12, zoom: 2.0, ortho: 0.2, focalLength: 140 }, { animate: false });
+        assert.strictEqual(camChanges, 2, 'M6: _cameraKey fires onCameraChange when focalLength changes');
+        unsubFocus();
+    }
 
     // Opt-in storage persistence (does not touch storage until enabled)
     assert.strictEqual(storageMap.size, 0);

@@ -261,10 +261,14 @@ def main():
                 vA.setCamera(cam0, { animate: false });
                 await raf();
 
-                // 6. Camera JSON roundtrip
+                // 6. Camera JSON roundtrip (focused preserves focalLength; whole-scene omits unless includeFocalLength: true)
                 const exported = vA.exportCameraJSON(true);
                 const parsed = JSON.parse(exported);
                 const imported = vA.importCameraJSON(exported, { animate: false });
+                vA.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], center: null, extent: null, zoom: 1.0 }, { animate: false });
+                const parsedWhole = JSON.parse(vA.exportCameraJSON(false));
+                const parsedWholeOptIn = JSON.parse(vA.exportCameraJSON(false, { includeFocalLength: true }));
+                vA.setCamera(cam0, { animate: false });
 
                 // 7. M8 + M10: second viewer size bucket + dispose releases GPU FBOs, meshes, clouds & configs
                 const wrap2 = document.createElement('div');
@@ -317,7 +321,9 @@ def main():
                     cloudCount: cSum ? cSum.count : 0,
                     projLen: proj ? proj.values.length : 0,
                     camV: parsed.v,
-                    hasFocalLength: Number.isFinite(parsed.focalLength),
+                    hasFocalLengthFocused: Number.isFinite(parsed.focalLength),
+                    hasFocalLengthWholeDefault: 'focalLength' in parsedWhole,
+                    hasFocalLengthWholeOptIn: Number.isFinite(parsedWholeOptIn.focalLength),
                     imported,
                     orientOk: orientOk === vA,
                     orientCenterDiff: Math.hypot(camAfterOrient.center[0], camAfterOrient.center[1], camAfterOrient.center[2]),
@@ -374,7 +380,9 @@ def main():
     )
     c = res["hideCartZ1"]["corner"]
     assert c and abs(c[0] - 16) <= 3 and abs(c[1] - 32) <= 3 and abs(c[2] - 48) <= 3, f"L1 custom background color lost: {c}"
-    assert res["imported"] and res["camV"] == 1 and res["hasFocalLength"], "Camera JSON round-trip failed"
+    assert res["imported"] and res["camV"] == 1 and res["hasFocalLengthFocused"] and not res["hasFocalLengthWholeDefault"] and res["hasFocalLengthWholeOptIn"], (
+        f"Camera JSON round-trip failed: {res['camV']} focused={res['hasFocalLengthFocused']} wholeDef={res['hasFocalLengthWholeDefault']} wholeOpt={res['hasFocalLengthWholeOptIn']}"
+    )
     assert 2 <= res["statsWithTwo"]["fboCount"] <= 4, f"M8 size-bucketed FBO pool unexpected count: {res['statsWithTwo']}"
     assert res["v2DisposedPrev"], "M10 remount did not dispose previous viewer"
     assert res["statsAfterDispose"]["cloudCount"] == 0 and res["statsAfterDispose"]["meshLruCount"] == 0 and not res["statsAfterDispose"]["hasFbo"], (

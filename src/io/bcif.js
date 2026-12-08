@@ -130,11 +130,29 @@ var bcifLite = (() => {
   }
 
   // src/decoder.ts
-  var MAX_BCIF_ELEMENTS = 25000000;
-  var _activeMaxElements = MAX_BCIF_ELEMENTS;
-  function assertBcifSize(n, label) {
-    if (!Number.isInteger(n) || n < 0 || n > _activeMaxElements) {
-      throw new Error(`bcif-lite: ${label} size (${n}) exceeds safe limit ${_activeMaxElements}`);
+  var MAX_BCIF_ELEMENTS = 2500000;
+  var MAX_BCIF_TOTAL_ELEMENTS = 50000000;
+  var _defaultLimits = { maxElements: MAX_BCIF_ELEMENTS, maxTotalElements: MAX_BCIF_TOTAL_ELEMENTS, decodedElements: 0 };
+  var _activeLimits = _defaultLimits;
+  function withLimits(limits, fn) {
+    const prev = _activeLimits;
+    _activeLimits = limits || _defaultLimits;
+    try {
+      return fn();
+    } finally {
+      _activeLimits = prev;
+    }
+  }
+  function assertBcifSize(n, label, trackTotal = true) {
+    const lim = _activeLimits;
+    if (!Number.isInteger(n) || n < 0 || n > lim.maxElements) {
+      throw new Error(`bcif-lite: ${label} size (${n}) exceeds safe limit ${lim.maxElements}`);
+    }
+    if (trackTotal) {
+      if (lim !== _defaultLimits && (lim.decodedElements + n) > lim.maxTotalElements) {
+        throw new Error(`bcif-lite: cumulative decoded elements (${lim.decodedElements + n}) exceeds total budget ${lim.maxTotalElements}`);
+      }
+      if (lim !== _defaultLimits) lim.decodedElements += n;
     }
     return n;
   }
@@ -358,12 +376,12 @@ var bcifLite = (() => {
     const src = viewNumericArray(data.data, byteArray.type);
     const n = src.length;
     const unpack = !!packing && n !== packing.srcSize;
-    if (unpack) assertBcifSize(packing.srcSize, "IntegerPacking.srcSize");
+    if (unpack) assertBcifSize(packing.srcSize, "IntegerPacking.srcSize", false);
     const m = unpack ? packing.srcSize : n;
-    if (rle) assertBcifSize(rle.srcSize, "RunLength.srcSize");
+    if (rle) assertBcifSize(rle.srcSize, "RunLength.srcSize", false);
     const count = rle ? rle.srcSize : m;
     if (!(count > 0)) return void 0;
-    assertBcifSize(count, "fused count");
+    assertBcifSize(count, "fused count", false);
     if (scale && scale.kind === "FixedPoint" && (!Number.isFinite(scale.factor) || scale.factor === 0)) {
       throw new Error(`bcif-lite: invalid FixedPoint factor (${scale.factor})`);
     }
@@ -383,12 +401,16 @@ var bcifLite = (() => {
       plan.lower = packing.isUnsigned ? plan.upper : -plan.upper - 1;
     }
     if (lookup) return scale ? void 0 : fusedStrings(plan, lookup);
-    if (!scale) return fusedNumbers(plan, new Int32Array(count), 0, 0, 0);
-    return scale.kind === "FixedPoint" ? fusedNumbers(plan, makeFloatArray(scale.srcType, count), 1, 1 / scale.factor, 0) : fusedNumbers(
+    if (!scale) return fusedNumbers(plan, makeIntArray(IntDataType.Int32, count), 0, 0, 0);
+    if (scale.kind === "FixedPoint") {
+      return fusedNumbers(plan, makeFloatArray(scale.srcType, count), 1, 1 / scale.factor, 0);
+    }
+    const iqStep = scale.numSteps > 1 ? (scale.max - scale.min) / (scale.numSteps - 1) : 0;
+    return fusedNumbers(
       plan,
       makeFloatArray(scale.srcType, count),
       2,
-      (scale.max - scale.min) / (scale.numSteps - 1),
+      iqStep,
       scale.min
     );
   }
@@ -489,7 +511,7 @@ var bcifLite = (() => {
     }
     return out;
   }
-  function decodeAsFloat32(data) {
+  function decodeAsFloat32(data, nanOnInvalid = false) {
     const head = data.encoding[0];
     if ((head?.kind === "FixedPoint" || head?.kind === "IntervalQuantization") && head.srcType !== FloatDataType.Float32) {
       const rewritten = {
@@ -504,7 +526,7 @@ var bcifLite = (() => {
       const out = new Float32Array(decoded.length);
       for (let i = 0; i < decoded.length; i++) {
         const v = Number.parseFloat(decoded[i]);
-        out[i] = Number.isNaN(v) ? 0 : v;
+        out[i] = Number.isNaN(v) ? (nanOnInvalid ? NaN : 0) : v;
       }
       return out;
     }
@@ -1093,8 +1115,11 @@ var bcifLite = (() => {
     }
     return out;
   }
-  function decodeColumnState(column) {
+  function decodeColumnState(column, rowCount) {
     const mask = column.mask ? toUint8Mask(decodeEncodedData(column.mask)) : void 0;
+    if (mask && mask.length !== rowCount) {
+      throw new Error(`bcif-lite: column ${column.name} mask length (${mask.length}) !== rowCount (${rowCount})`);
+    }
     let hasMissing = false;
     if (mask) {
       for (let i = 0; i < mask.length; i++) {
@@ -1108,6 +1133,9 @@ var bcifLite = (() => {
     if (column.data.encoding[0]?.kind === "StringArray") {
       const rawDict = decodeStringDictionary(column.data);
       if (rawDict) {
+        if (rawDict.indices.length !== rowCount) {
+          throw new Error(`bcif-lite: column ${column.name} length (${rawDict.indices.length}) !== rowCount (${rowCount})`);
+        }
         if (!hasMissing || !mask) {
           dict = rawDict;
         } else {
@@ -1131,14 +1159,18 @@ var bcifLite = (() => {
       }
     }
     const data = dict ? [] : decodeEncodedData(column.data);
+    if (!dict && (!data || data.length !== rowCount)) {
+      throw new Error(`bcif-lite: column ${column.name} length (${data ? data.length : 0}) !== rowCount (${rowCount})`);
+    }
     const isNumeric = dict ? false : isTypedNumberArray(data);
     return { data, mask, hasMissing, isNumeric, dict };
   }
-  function createColumn(column, rowCount) {
+  function createColumn(column, rowCount, limits) {
     let state;
     let cachedFloat32;
+    let cachedFloat32Nan;
     let cachedStringArray;
-    const ensureDecoded = () => state ?? (state = decodeColumnState(column));
+    const ensureDecoded = () => state ?? (state = withLimits(limits, () => decodeColumnState(column, rowCount)));
     const head = column.data.encoding[0];
     const isQuantized = head?.kind === "FixedPoint" || head?.kind === "IntervalQuantization";
     const str = (row) => {
@@ -1212,25 +1244,29 @@ var bcifLite = (() => {
       }
       return toStringArray();
     };
-    const toFloat32Array = () => {
-      if (cachedFloat32) return cachedFloat32;
+    const toFloat32Array = (nanOnInvalid = false) => {
+      if (nanOnInvalid && cachedFloat32Nan) return cachedFloat32Nan;
+      if (!nanOnInvalid && cachedFloat32) return cachedFloat32;
       if (isQuantized && head.srcType !== FloatDataType.Float32) {
-        const f32 = decodeAsFloat32(column.data);
+        const f32 = withLimits(limits, () => decodeAsFloat32(column.data, nanOnInvalid));
+        if (!f32 || f32.length !== rowCount) {
+          throw new Error(`bcif-lite: column ${column.name} length (${f32 ? f32.length : 0}) !== rowCount (${rowCount})`);
+        }
         const s2 = state ?? (column.mask ? ensureDecoded() : void 0);
         if (s2?.hasMissing && s2.mask) {
           const out2 = f32.slice();
           for (let i = 0; i < rowCount; i++) {
             if (s2.mask[i] !== ValueKind.Present) out2[i] = 0;
           }
-          cachedFloat32 = out2;
+          if (nanOnInvalid) cachedFloat32Nan = out2; else cachedFloat32 = out2;
           return out2;
         }
-        cachedFloat32 = f32;
+        if (nanOnInvalid) cachedFloat32Nan = f32; else cachedFloat32 = f32;
         return f32;
       }
       const s = ensureDecoded();
       if (s.isNumeric && !s.hasMissing && s.data instanceof Float32Array) {
-        cachedFloat32 = s.data;
+        if (nanOnInvalid) cachedFloat32Nan = s.data; else cachedFloat32 = s.data;
         return s.data;
       }
       const out = new Float32Array(rowCount);
@@ -1239,7 +1275,7 @@ var bcifLite = (() => {
         for (let i = 0; i < rowCount; i++) {
           if (!s.hasMissing || s.mask[i] === ValueKind.Present) {
             const v = Number.parseFloat(values[indices[i]]);
-            out[i] = Number.isNaN(v) ? 0 : v;
+            out[i] = Number.isNaN(v) ? (nanOnInvalid ? NaN : 0) : v;
           }
         }
       } else if (s.isNumeric) {
@@ -1257,11 +1293,11 @@ var bcifLite = (() => {
         for (let i = 0; i < rowCount; i++) {
           if (!s.hasMissing || s.mask[i] === ValueKind.Present) {
             const v = Number.parseFloat(src[i]);
-            out[i] = Number.isNaN(v) ? 0 : v;
+            out[i] = Number.isNaN(v) ? (nanOnInvalid ? NaN : 0) : v;
           }
         }
       }
-      cachedFloat32 = out;
+      if (nanOnInvalid) cachedFloat32Nan = out; else cachedFloat32 = out;
       return out;
     };
     const toFloat64Array = () => {
@@ -1327,8 +1363,10 @@ var bcifLite = (() => {
       float: floatVal
     };
   }
-  function createCategory(encoded) {
-    assertBcifSize(Number(encoded.rowCount || 0), `category(${encoded.name}).rowCount`);
+  function createCategory(encoded, limits) {
+    withLimits(limits, () => {
+      assertBcifSize(Number(encoded.rowCount || 0), `category(${encoded.name}).rowCount`, false);
+    });
     const exactMap = /* @__PURE__ */ Object.create(null);
     const lowerMap = /* @__PURE__ */ Object.create(null);
     const cache = /* @__PURE__ */ Object.create(null);
@@ -1348,7 +1386,7 @@ var bcifLite = (() => {
         if (existing) return existing;
         const col = exactMap[name] ?? lowerMap[name.toLowerCase()];
         if (!col) return void 0;
-        const wrapped = createColumn(col, encoded.rowCount);
+        const wrapped = createColumn(col, encoded.rowCount, limits);
         cache[name] = wrapped;
         cache[col.name] = wrapped;
         return wrapped;
@@ -1357,16 +1395,16 @@ var bcifLite = (() => {
         const existing = cache[name] ?? cache[name.toLowerCase()];
         if (existing) return existing;
         const col = exactMap[name] ?? lowerMap[name.toLowerCase()];
-        return col ? createColumn(col, encoded.rowCount) : void 0;
+        return col ? createColumn(col, encoded.rowCount, limits) : void 0;
       }
     };
   }
-  function createBlock(encoded) {
+  function createBlock(encoded, limits) {
     const categories = /* @__PURE__ */ Object.create(null);
     const lowerMap = /* @__PURE__ */ Object.create(null);
     const categoryNames = [];
     for (let i = 0; i < encoded.categories.length; i++) {
-      const cat = createCategory(encoded.categories[i]);
+      const cat = createCategory(encoded.categories[i], limits);
       categoryNames.push(cat.name);
       categories[cat.name] = cat;
       lowerMap[cat.name.toLowerCase()] = cat;
@@ -1382,12 +1420,15 @@ var bcifLite = (() => {
     };
   }
   function parseBcif(input, options) {
-    const prevMax = _activeMaxElements;
-    if (options && typeof options.maxElements === "number" && options.maxElements > 0) {
-      _activeMaxElements = options.maxElements | 0;
-    }
-    try {
-      const bytes = toUint8Array(input);
+    const bytes = toUint8Array(input);
+    const maxElements = (options && typeof options.maxElements === "number" && options.maxElements > 0)
+      ? (options.maxElements | 0)
+      : Math.min(MAX_BCIF_ELEMENTS, Math.max(65536, bytes.byteLength * 128));
+    const maxTotalElements = (options && typeof options.maxTotalElements === "number" && options.maxTotalElements > 0)
+      ? (options.maxTotalElements | 0)
+      : Math.min(MAX_BCIF_TOTAL_ELEMENTS, Math.max(1048576, bytes.byteLength * 1024));
+    const limits = { maxElements, maxTotalElements, decodedElements: 0 };
+    return withLimits(limits, () => {
       let wanted;
       if (options?.categories) {
         wanted = /* @__PURE__ */ new Set();
@@ -1404,16 +1445,14 @@ var bcifLite = (() => {
       }
       const blocks = new Array(unpacked.dataBlocks.length);
       for (let i = 0; i < unpacked.dataBlocks.length; i++) {
-        blocks[i] = createBlock(unpacked.dataBlocks[i]);
+        blocks[i] = createBlock(unpacked.dataBlocks[i], limits);
       }
       return {
         version: unpacked.version,
         encoder: unpacked.encoder ?? "",
         blocks
       };
-    } finally {
-      _activeMaxElements = prevMax;
-    }
+    });
   }
   return __toCommonJS(index_exports);
 })();
