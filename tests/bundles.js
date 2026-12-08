@@ -49,8 +49,8 @@ const EXPECT = {
          // ...and the plugin registry, which is in EVERY bundle: a plugin's
          // JavaScript is inlined beside whichever bundle the page carries, and
          // a bundle without the registry would drop it without a word
-         'py2dmolPlugins'],
-        [],
+         'py2dmolPlugins', 'py2dmolCamera'],
+        ['py2dmolLayers', 'py2dmolSurfaceMesher'],
     ],
     // ...the same embed on the CPU painter. Same names, opposite painters -
     // which is the whole contract: one bundle each, and nothing behind either.
@@ -61,8 +61,8 @@ const EXPECT = {
          'parseCIF', 'parsePDB', 'convertParsedToFrameData',
          'py2dmolCartoon', 'py2dmolCartoonPaint', 'C2S',
          'py2dmolPanel', 'wireViewerUI', 'Heatmap', 'py2dmolPlugins',
-         'py2dmolSurfaceMesher', 'py2dmolCamera'],
-        ['py2dmolCartoonGPU', 'py2dmolLayers', 'Align', 'MSA', 'SEQ'],
+         'py2dmolCamera'],
+        ['py2dmolCartoonGPU', 'py2dmolLayers', 'py2dmolSurfaceMesher', 'Align', 'MSA', 'SEQ'],
     ],
     embed: [
         ['py2Dmol', 'wireEmbedUI', 'setupViewport', 'initializePy2DmolViewer',

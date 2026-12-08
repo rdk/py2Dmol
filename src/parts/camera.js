@@ -32,7 +32,8 @@ function _normCenterInput(raw) {
     } else {
         return { ok: false, value: null };
     }
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)
+        || Math.abs(x) > 1e7 || Math.abs(y) > 1e7 || Math.abs(z) > 1e7) {
         return { ok: false, value: null };
     }
     return { ok: true, value: [x, y, z] };
@@ -48,7 +49,7 @@ function _normAspectInput(raw) {
     } else {
         return { ok: false, value: null };
     }
-    if (!Number.isFinite(ax) || !Number.isFinite(ay) || !(ax > 0) || !(ay > 0)) {
+    if (!Number.isFinite(ax) || !Number.isFinite(ay) || !(ax >= 1e-3 && ax <= 1e3) || !(ay >= 1e-3 && ay <= 1e3)) {
         return { ok: false, value: null };
     }
     return { ok: true, value: [ax, ay] };
@@ -61,7 +62,8 @@ function _normClipInput(cam) {
         const n = Number(cam.clip[0]), f = Number(cam.clip[1]);
         const fade = cam.clip.length >= 3 && cam.clip[2] !== undefined && cam.clip[2] !== null
             ? Number(cam.clip[2]) : 0.1;
-        if (!Number.isFinite(n) || !Number.isFinite(f) || !Number.isFinite(fade) || !(n > f)) {
+        if (!Number.isFinite(n) || !Number.isFinite(f) || !Number.isFinite(fade) || !(n > f)
+            || Math.abs(n) > 1e7 || Math.abs(f) > 1e7) {
             return { ok: false, value: null };
         }
         return { ok: true, value: [n, f, _clamp01(fade)] };
@@ -71,7 +73,8 @@ function _normClipInput(cam) {
         const n = Number(cam.clipNear), f = Number(cam.clipFar);
         const fade = typeof cam.clipFade === 'number' && Number.isFinite(cam.clipFade)
             ? _clamp01(cam.clipFade) : 0.1;
-        if (!Number.isFinite(n) || !Number.isFinite(f) || !(n > f)) {
+        if (!Number.isFinite(n) || !Number.isFinite(f) || !(n > f)
+            || Math.abs(n) > 1e7 || Math.abs(f) > 1e7) {
             return { ok: false, value: null };
         }
         return { ok: true, value: [n, f, fade] };
@@ -81,7 +84,7 @@ function _normClipInput(cam) {
 
 /**
  * Validate and canonicalize a camera state (v1 JSON schema or session view).
- * Rejects NaNs, non-positive zoom/extent, singular bases, and det(R) < 0 reflections.
+ * Rejects NaNs, out-of-range zoom/extent/focalLength, singular bases, and det(R) < 0 reflections.
  * Returns canonical normalized object or null if invalid.
  */
 function validCamera(raw) {
@@ -100,7 +103,7 @@ function validCamera(raw) {
     let extent = null;
     if (raw.extent !== undefined && raw.extent !== null) {
         const e = Number(raw.extent);
-        if (!Number.isFinite(e) || !(e > 0)) return null;
+        if (!Number.isFinite(e) || !(e >= 1e-3 && e <= 1e6)) return null;
         extent = e;
     }
 
@@ -110,12 +113,13 @@ function validCamera(raw) {
     let zoom = 1.0;
     if (raw.zoom !== undefined && raw.zoom !== null) {
         const z = Number(raw.zoom);
-        if (!Number.isFinite(z) || !(z > 0)) return null;
+        if (!Number.isFinite(z) || !(z >= 1e-4 && z <= 1e4)) return null;
         zoom = z;
     }
 
     let ortho = 0.5;
-    if (raw.ortho !== undefined && raw.ortho !== null) {
+    const orthoExplicit = (raw.ortho !== undefined && raw.ortho !== null);
+    if (orthoExplicit) {
         const o = Number(raw.ortho);
         if (!Number.isFinite(o) || o < 0 || o > 1) return null;
         ortho = o;
@@ -125,12 +129,13 @@ function validCamera(raw) {
     const rawFl = raw.focalLength !== undefined ? raw.focalLength : raw.focal_length;
     if (rawFl !== undefined && rawFl !== null) {
         const fl = Number(rawFl);
-        if (!Number.isFinite(fl) || !(fl > 0)) return null;
+        if (!Number.isFinite(fl) || !(fl >= 1e-2 && fl <= 1e7)) return null;
         focalLength = fl;
     }
 
     const clipRes = _normClipInput(raw);
     if (!clipRes.ok) return null;
+    const clipExplicit = clipRes.value !== undefined;
 
     const out = {
         v: 1,
@@ -140,9 +145,13 @@ function validCamera(raw) {
         aspect: aRes.value,
         zoom,
         ortho,
-        clip: clipRes.value === undefined ? null : clipRes.value,
+        clip: clipExplicit ? clipRes.value : null,
     };
     if (focalLength !== undefined) out.focalLength = focalLength;
+    Object.defineProperty(out, '_partial', {
+        value: { orthoExplicit, clipExplicit },
+        enumerable: false,
+    });
     return out;
 }
 
@@ -163,8 +172,25 @@ function _cameraKey(c) {
     ].join('|');
 }
 
+function _syncListenerKeys(renderer) {
+    if (!renderer._cameraListeners || renderer._cameraListeners.size === 0) return;
+    const snap = renderer.getCamera();
+    const key = snap ? _cameraKey(snap) : '';
+    for (const entry of renderer._cameraListeners) {
+        entry.lastKey = key;
+        if (entry.timer) {
+            clearTimeout(entry.timer);
+            entry.timer = null;
+        }
+    }
+}
+
 function _syncApplyCamera(renderer, cam, opts) {
     const vs = renderer.viewerState;
+    const partial = cam._partial || { orthoExplicit: true, clipExplicit: true };
+    const resolvedOrtho = partial.orthoExplicit
+        ? cam.ortho
+        : ((typeof vs.ortho === 'number' && Number.isFinite(vs.ortho)) ? _clamp01(vs.ortho) : 0.5);
     const apply = () => {
         vs.rotation = _cloneMat3(cam.rotation);
         vs.center = cam.center ? { x: cam.center[0], y: cam.center[1], z: cam.center[2] } : null;
@@ -190,7 +216,7 @@ function _syncApplyCamera(renderer, cam, opts) {
         vs._wholeSceneSpan = !!(cam.center === null && cam.extent === null && opts.wholeScene !== false);
         vs._baseHalf = null;
 
-        vs.ortho = cam.ortho;
+        vs.ortho = resolvedOrtho;
         const flFn = (typeof focalLengthFor === 'function') ? focalLengthFor : window.py2dmolFocalLengthFor;
         if (cam.focalLength && cam.focalLength > 0) {
             vs.focalLength = cam.focalLength;
@@ -198,29 +224,31 @@ function _syncApplyCamera(renderer, cam, opts) {
             const stats = (renderer.drawnStats && renderer.drawnStats())
                 || (renderer.currentObjectName && renderer.objectsData && renderer.objectsData[renderer.currentObjectName])
                 || null;
-            vs.focalLength = flFn(stats, cam.ortho);
+            vs.focalLength = flFn(stats, resolvedOrtho);
         }
         if (renderer.orthoSlider) {
-            renderer.orthoSlider.value = String(cam.ortho);
+            renderer.orthoSlider.value = String(resolvedOrtho);
         }
 
-        renderer.clipAuto = null;
-        if (cam.clip) {
-            const MIN = 0.5;
-            renderer.clipNear = Math.max(cam.clip[0], cam.clip[1] + MIN);
-            renderer.clipFar = Math.min(cam.clip[1], renderer.clipNear - MIN);
-            renderer.clipFade = cam.clip[2];
-        } else {
-            renderer.clipNear = null;
-            renderer.clipFar = null;
+        if (partial.clipExplicit) {
+            renderer.clipAuto = null;
+            if (cam.clip) {
+                const MIN = 0.5;
+                renderer.clipNear = Math.max(cam.clip[0], cam.clip[1] + MIN);
+                renderer.clipFar = Math.min(cam.clip[1], renderer.clipNear - MIN);
+                renderer.clipFade = cam.clip[2];
+            } else {
+                renderer.clipNear = null;
+                renderer.clipFar = null;
+            }
+            const curObj = renderer.objectsData && renderer.objectsData[renderer.currentObjectName];
+            if (curObj && curObj.viewerState) {
+                curObj.viewerState.clipNear = renderer.clipNear;
+                curObj.viewerState.clipFar = renderer.clipFar;
+                curObj.viewerState.clipFade = renderer.clipFade;
+            }
+            if (typeof renderer._syncClipButton === 'function') renderer._syncClipButton();
         }
-        const curObj = renderer.objectsData && renderer.objectsData[renderer.currentObjectName];
-        if (curObj && curObj.viewerState) {
-            curObj.viewerState.clipNear = renderer.clipNear;
-            curObj.viewerState.clipFar = renderer.clipFar;
-            curObj.viewerState.clipFade = renderer.clipFade;
-        }
-        if (typeof renderer._syncClipButton === 'function') renderer._syncClipButton();
         if (typeof renderer._onExternalCameraSync === 'function') {
             try { renderer._onExternalCameraSync(); } catch (_) {}
         }
@@ -229,17 +257,21 @@ function _syncApplyCamera(renderer, cam, opts) {
         renderer._focusAnim = null;
         renderer.isOrientAnimating = false;
         if (renderer._orientAnim) renderer._orientAnim.active = false;
-        if (opts.silent) renderer._suppressCameraChange = true;
+        if (opts.silent) {
+            renderer._suppressCameraChange = true;
+            _syncListenerKeys(renderer);
+        }
     };
 
+    const renderReason = opts.silent ? 'camera-sync' : (opts.syncReason || opts.reason || 'camera-set');
     if (typeof renderer.batch === 'function') {
         renderer.batch(() => {
             apply();
-            renderer.render(opts.syncReason || opts.reason || 'camera-set');
+            renderer.render(renderReason);
         });
     } else {
         apply();
-        renderer.render(opts.syncReason || opts.reason || 'camera-set');
+        renderer.render(renderReason);
     }
     if (opts.silent) renderer._suppressCameraChange = false;
 }
@@ -273,13 +305,11 @@ window.py2dmolCamera = { validCamera };
                 aspect: (a && Number.isFinite(a.x) && Number.isFinite(a.y) && a.x > 0 && a.y > 0)
                     ? [a.x, a.y] : null,
                 zoom: (typeof vs.zoom === 'number' && Number.isFinite(vs.zoom) && vs.zoom > 0) ? vs.zoom : 1.0,
-                ortho: (typeof vs.ortho === 'number' && Number.isFinite(vs.ortho)) ? _clamp01(vs.ortho) : 1.0,
+                ortho: (typeof vs.ortho === 'number' && Number.isFinite(vs.ortho)) ? _clamp01(vs.ortho) : 0.5,
                 focalLength: (typeof vs.focalLength === 'number' && Number.isFinite(vs.focalLength) && vs.focalLength > 0)
                     ? vs.focalLength : 200.0,
                 clip,
             };
-            const checked = validCamera(snap);
-            if (checked) this._lastGoodCamera = checked;
             return snap;
         },
 
@@ -288,15 +318,19 @@ window.py2dmolCamera = { validCamera };
                 try { return JSON.parse(state); } catch (_) { return null; }
             })() : state;
             const cam = validCamera(parsed);
-            if (!cam) {
-                if (this._lastGoodCamera) {
-                    _syncApplyCamera(this, this._lastGoodCamera, { animate: false, silent: true, reason: 'camera-recover' });
-                }
-                return false;
-            }
-            this._lastGoodCamera = cam;
+            if (!cam) return false;
             const wantAnimate = !!(opts && opts.animate) && !(typeof opts.durationMs === 'number' && opts.durationMs <= 0);
             if (wantAnimate && window.py2dmolOrient && typeof window.py2dmolOrient.flyToCamera === 'function') {
+                const vs = this.viewerState || {};
+                const partial = cam._partial || { orthoExplicit: true, clipExplicit: true };
+                const resolvedOrtho = partial.orthoExplicit
+                    ? cam.ortho
+                    : ((typeof vs.ortho === 'number' && Number.isFinite(vs.ortho)) ? _clamp01(vs.ortho) : 0.5);
+                const resolvedClip = partial.clipExplicit
+                    ? cam.clip
+                    : ((this.clipSlabOn && this.clipSlabOn())
+                        ? [this.clipNear, this.clipFar, typeof this.clipFade === 'number' ? this.clipFade : 0.1]
+                        : null);
                 this.spinVelocityX = 0;
                 this.spinVelocityY = 0;
                 window.py2dmolOrient.flyToCamera(this, {
@@ -305,16 +339,16 @@ window.py2dmolCamera = { validCamera };
                     extent: cam.extent,
                     aspect: cam.aspect,
                     zoom: cam.zoom,
-                    ortho: cam.ortho,
+                    ortho: resolvedOrtho,
                     focalLength: cam.focalLength,
-                    clip: cam.clip,
+                    clip: resolvedClip,
                     wholeScene: !!(cam.center === null && cam.extent === null && opts.wholeScene !== false),
                 }, {
                     animate: true,
                     durationMs: opts.durationMs,
                     keepSpin: false,
                     reason: opts.reason || 'camera-fly',
-                    syncReason: opts.syncReason || 'camera-set',
+                    syncReason: opts.silent ? 'camera-sync' : (opts.syncReason || 'camera-set'),
                     silent: !!opts.silent,
                 });
             } else {
@@ -355,7 +389,10 @@ window.py2dmolCamera = { validCamera };
 
         _onCameraRendered(reason) {
             if (!this._cameraListeners || this._cameraListeners.size === 0) return;
-            if (this._suppressCameraChange || reason === 'camera-sync') return;
+            if (this._suppressCameraChange || reason === 'camera-sync') {
+                _syncListenerKeys(this);
+                return;
+            }
             const snap = this.getCamera();
             if (!snap) return;
             const key = _cameraKey(snap);

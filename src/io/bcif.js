@@ -130,6 +130,14 @@ var bcifLite = (() => {
   }
 
   // src/decoder.ts
+  var MAX_BCIF_ELEMENTS = 25000000;
+  var _activeMaxElements = MAX_BCIF_ELEMENTS;
+  function assertBcifSize(n, label) {
+    if (!Number.isInteger(n) || n < 0 || n > _activeMaxElements) {
+      throw new Error(`bcif-lite: ${label} size (${n}) exceeds safe limit ${_activeMaxElements}`);
+    }
+    return n;
+  }
   function decodeEncodedData(data) {
     return decodeFused(data) ?? decodeEncodedDataSteps(data);
   }
@@ -162,6 +170,7 @@ var bcifLite = (() => {
     }
   }
   function makeIntArray(type, size) {
+    assertBcifSize(size, "int array");
     switch (type) {
       case IntDataType.Int8:
         return new Int8Array(size);
@@ -180,9 +189,13 @@ var bcifLite = (() => {
     }
   }
   function makeFloatArray(type, size) {
+    assertBcifSize(size, "float array");
     return type === FloatDataType.Float32 ? new Float32Array(size) : new Float64Array(size);
   }
   function fixedPoint(data, encoding) {
+    if (!Number.isFinite(encoding.factor) || encoding.factor === 0) {
+      throw new Error(`bcif-lite: invalid FixedPoint factor (${encoding.factor})`);
+    }
     const n = data.length;
     const output = makeFloatArray(encoding.srcType, n);
     const f = 1 / encoding.factor;
@@ -194,7 +207,7 @@ var bcifLite = (() => {
   function intervalQuantization(data, encoding) {
     const n = data.length;
     const output = makeFloatArray(encoding.srcType, n);
-    const step = (encoding.max - encoding.min) / (encoding.numSteps - 1);
+    const step = encoding.numSteps > 1 ? (encoding.max - encoding.min) / (encoding.numSteps - 1) : 0;
     const min = encoding.min;
     for (let i = 0; i < n; i++) {
       output[i] = min + step * data[i];
@@ -202,12 +215,15 @@ var bcifLite = (() => {
     return output;
   }
   function runLength(data, encoding) {
-    const output = makeIntArray(encoding.srcType, encoding.srcSize);
+    const size = assertBcifSize(encoding.srcSize, "RunLength.srcSize");
+    const output = makeIntArray(encoding.srcType, size);
     let outIdx = 0;
-    for (let i = 0, len = data.length; i < len; i += 2) {
+    for (let i = 0, len = data.length; i + 1 < len && outIdx < size; i += 2) {
       const value = data[i];
       const count = data[i + 1];
-      for (let j = 0; j < count; j++) {
+      if (!(count > 0)) continue;
+      const limit = Math.min(size - outIdx, count);
+      for (let j = 0; j < limit; j++) {
         output[outIdx++] = value;
       }
     }
@@ -227,13 +243,14 @@ var bcifLite = (() => {
     const upperLimit = encoding.byteCount === 1 ? 127 : 32767;
     const lowerLimit = -upperLimit - 1;
     const n = data.length;
-    const output = new Int32Array(encoding.srcSize);
+    const size = assertBcifSize(encoding.srcSize, "IntegerPacking.srcSize");
+    const output = new Int32Array(size);
     let i = 0;
     let j = 0;
-    while (i < n) {
+    while (i < n && j < size) {
       let value = 0;
       let t = data[i];
-      while (t === upperLimit || t === lowerLimit) {
+      while ((t === upperLimit || t === lowerLimit) && i + 1 < n) {
         value += t;
         i++;
         t = data[i];
@@ -247,13 +264,14 @@ var bcifLite = (() => {
   function integerPackingUnsigned(data, encoding) {
     const upperLimit = encoding.byteCount === 1 ? 255 : 65535;
     const n = data.length;
-    const output = new Int32Array(encoding.srcSize);
+    const size = assertBcifSize(encoding.srcSize, "IntegerPacking.srcSize");
+    const output = new Int32Array(size);
     let i = 0;
     let j = 0;
-    while (i < n) {
+    while (i < n && j < size) {
       let value = 0;
       let t = data[i];
-      while (t === upperLimit) {
+      while (t === upperLimit && i + 1 < n) {
         value += t;
         i++;
         t = data[i];
@@ -340,9 +358,15 @@ var bcifLite = (() => {
     const src = viewNumericArray(data.data, byteArray.type);
     const n = src.length;
     const unpack = !!packing && n !== packing.srcSize;
+    if (unpack) assertBcifSize(packing.srcSize, "IntegerPacking.srcSize");
     const m = unpack ? packing.srcSize : n;
+    if (rle) assertBcifSize(rle.srcSize, "RunLength.srcSize");
     const count = rle ? rle.srcSize : m;
     if (!(count > 0)) return void 0;
+    assertBcifSize(count, "fused count");
+    if (scale && scale.kind === "FixedPoint" && (!Number.isFinite(scale.factor) || scale.factor === 0)) {
+      throw new Error(`bcif-lite: invalid FixedPoint factor (${scale.factor})`);
+    }
     const plan = {
       src,
       n,
@@ -488,7 +512,15 @@ var bcifLite = (() => {
   }
 
   // src/msgpack.ts
-  var utf8Decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  var utf8Decoder = null;
+  function getUtf8Decoder() {
+    if (!utf8Decoder) {
+      utf8Decoder = (typeof TextDecoder === "function")
+        ? new TextDecoder("utf-8", { ignoreBOM: true })
+        : { decode(b) { return Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString("utf8"); } };
+    }
+    return utf8Decoder;
+  }
   function createMsgPackState(buffer, ext) {
     return {
       buffer,
@@ -545,7 +577,7 @@ var bcifLite = (() => {
         return out;
       }
     }
-    const value = utf8Decoder.decode(buf.subarray(o, o + length));
+    const value = getUtf8Decoder().decode(buf.subarray(o, o + length));
     state.offset = o + length;
     return value;
   }
@@ -1296,6 +1328,7 @@ var bcifLite = (() => {
     };
   }
   function createCategory(encoded) {
+    assertBcifSize(Number(encoded.rowCount || 0), `category(${encoded.name}).rowCount`);
     const exactMap = /* @__PURE__ */ Object.create(null);
     const lowerMap = /* @__PURE__ */ Object.create(null);
     const cache = /* @__PURE__ */ Object.create(null);
@@ -1349,30 +1382,38 @@ var bcifLite = (() => {
     };
   }
   function parseBcif(input, options) {
-    const bytes = toUint8Array(input);
-    let wanted;
-    if (options?.categories) {
-      wanted = /* @__PURE__ */ new Set();
-      for (const name of options.categories) {
-        wanted.add(normalizeCategoryName(name));
+    const prevMax = _activeMaxElements;
+    if (options && typeof options.maxElements === "number" && options.maxElements > 0) {
+      _activeMaxElements = options.maxElements | 0;
+    }
+    try {
+      const bytes = toUint8Array(input);
+      let wanted;
+      if (options?.categories) {
+        wanted = /* @__PURE__ */ new Set();
+        for (const name of options.categories) {
+          wanted.add(normalizeCategoryName(name));
+        }
       }
+      const unpacked = wanted ? unpackFileFiltered(bytes, wanted) : decodeMsgPack(bytes);
+      if (!unpacked || !Array.isArray(unpacked.dataBlocks)) {
+        throw new Error("Invalid BinaryCIF container: missing dataBlocks");
+      }
+      if (options?.checkVersion !== false) {
+        checkVersion(unpacked.version);
+      }
+      const blocks = new Array(unpacked.dataBlocks.length);
+      for (let i = 0; i < unpacked.dataBlocks.length; i++) {
+        blocks[i] = createBlock(unpacked.dataBlocks[i]);
+      }
+      return {
+        version: unpacked.version,
+        encoder: unpacked.encoder ?? "",
+        blocks
+      };
+    } finally {
+      _activeMaxElements = prevMax;
     }
-    const unpacked = wanted ? unpackFileFiltered(bytes, wanted) : decodeMsgPack(bytes);
-    if (!unpacked || !Array.isArray(unpacked.dataBlocks)) {
-      throw new Error("Invalid BinaryCIF container: missing dataBlocks");
-    }
-    if (options?.checkVersion !== false) {
-      checkVersion(unpacked.version);
-    }
-    const blocks = new Array(unpacked.dataBlocks.length);
-    for (let i = 0; i < unpacked.dataBlocks.length; i++) {
-      blocks[i] = createBlock(unpacked.dataBlocks[i]);
-    }
-    return {
-      version: unpacked.version,
-      encoder: unpacked.encoder ?? "",
-      blocks
-    };
   }
   return __toCommonJS(index_exports);
 })();

@@ -74,6 +74,9 @@ function _packVec3(src) {
 }
 
 function _sanitizeScalarChannel(arr, n) {
+    if (!arr || (typeof arr.length !== 'number' && !ArrayBuffer.isView(arr))) {
+        throw new TypeError('py2Dmol.setPointCloud: scalar channel data must be an array or typed array');
+    }
     const values = new Float32Array(n);
     let min = Infinity, max = -Infinity, finiteCount = 0;
     for (let i = 0; i < n; i++) {
@@ -96,12 +99,24 @@ function _sanitizeScalarChannel(arr, n) {
     };
 }
 
+function _normCategoryId(cid, fallback) {
+    const n = Number(cid);
+    if (!Number.isFinite(n)) {
+        if (fallback !== undefined) return fallback;
+        throw new RangeError(`py2Dmol.setPointCloud: category id must be finite (got ${cid})`);
+    }
+    if (n < -2147483648 || n > 2147483647) {
+        throw new RangeError(`py2Dmol.setPointCloud: category id ${cid} exceeds 32-bit signed integer range`);
+    }
+    return Math.trunc(n);
+}
+
 function _buildCategoryTable(rawCat, n) {
     const rawIds = ArrayBuffer.isView(rawCat) || Array.isArray(rawCat) ? rawCat : (rawCat && rawCat.ids) || [];
     const slotById = new Map();
     const idList = [];
     const slotOf = (cid) => {
-        const key = Number(cid) | 0;
+        const key = _normCategoryId(cid);
         let s = slotById.get(key);
         if (s === undefined) {
             s = idList.length;
@@ -112,7 +127,8 @@ function _buildCategoryTable(rawCat, n) {
     };
     const pointSlots = new Float32Array(n);
     for (let i = 0; i < n; i++) {
-        const cid = i < rawIds.length && Number.isFinite(Number(rawIds[i])) ? (Number(rawIds[i]) | 0) : 0;
+        const cid = i < rawIds.length && rawIds[i] !== null && rawIds[i] !== undefined
+            ? _normCategoryId(rawIds[i]) : 0;
         pointSlots[i] = slotOf(cid);
     }
     const colorsSpec = (!Array.isArray(rawCat) && !ArrayBuffer.isView(rawCat) && rawCat && rawCat.colors) ? rawCat.colors : null;
@@ -203,18 +219,25 @@ function _ensureCloudSpatialGrid(cloud) {
 function _unprojectRay(renderer, xCss, yCss) {
     const vs = renderer.viewerState || {};
     const R = vs.rotation || [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-    let dw = renderer.width || 600, dh = renderer.height || 600;
+    let dw = renderer.displayWidth || renderer.width || 600;
+    let dh = renderer.displayHeight || renderer.height || 600;
     if (renderer.canvas && typeof renderer.canvas.getBoundingClientRect === 'function') {
         const rect = renderer.canvas.getBoundingClientRect();
         if (rect && rect.width > 1 && rect.height > 1) { dw = rect.width; dh = rect.height; }
     }
     const obj = renderer.currentObjectName && renderer.objectsData ? renderer.objectsData[renderer.currentObjectName] : null;
-    const c = vs.center || (obj && obj.center ? { x: obj.center[0], y: obj.center[1], z: obj.center[2] } : { x: 0, y: 0, z: 0 });
+    const c = vs.center
+        || (typeof renderer._computeViewCentre === 'function' ? renderer._computeViewCentre(obj) : null)
+        || (obj && obj.center ? { x: obj.center[0], y: obj.center[1], z: obj.center[2] } : { x: 0, y: 0, z: 0 });
     const ext = (typeof vs.extent === 'number' && vs.extent > 0) ? vs.extent : ((obj && obj.maxExtent) || 30);
     const asp = vs.extentAspect || { x: 1, y: 1 };
     const halfX = ext * asp.x, halfY = ext * asp.y;
     const zoom = (typeof vs.zoom === 'number' && vs.zoom > 0) ? vs.zoom : 1.0;
-    const sc = Math.min(dw / (halfX * 2), dh / (halfY * 2)) * zoom;
+    const sc = (typeof renderer._viewportScale === 'function')
+        ? renderer._viewportScale(dw, dh, obj)
+        : ((typeof renderer._viewScale === 'number' && renderer._viewScale > 0)
+            ? renderer._viewScale
+            : Math.min((dw * 0.85) / (halfX * 2), (dh * 0.85) / (halfY * 2)) * zoom);
     const ortho = (typeof vs.ortho === 'number') ? vs.ortho : 0.5;
     const fl = (typeof vs.focalLength === 'number' && vs.focalLength > 0) ? vs.focalLength : 200;
     const persp = ortho < 0.999;
@@ -255,6 +278,33 @@ function _unprojectRay(renderer, xCss, yCss) {
         worldDir: toWorldDir(dxView, dyView, dzView),
         ext: Math.max(ext, 40),
     };
+}
+
+function collectCategoryPoints(layer, categoryId, categoryName) {
+    if (!layer || !layer.positions || !layer.count) return null;
+    const catKey = categoryName || layer.activeCategory || 'pocket';
+    const cat = (layer.categories && (layer.categories[catKey] || layer.categories.default)) || null;
+    if (!cat || !cat.slotById || !cat.pointSlots) return null;
+    const numId = Number(categoryId);
+    if (!Number.isFinite(numId)) return null;
+    const slot = cat.slotById.get(_normCategoryId(numId, numId | 0));
+    if (slot === undefined) return null;
+    const points = [];
+    const normals = layer.normals ? [] : null;
+    const pos = layer.positions, norm = layer.normals, slots = cat.pointSlots;
+    for (let i = 0; i < layer.count; i++) {
+        if ((slots[i] | 0) !== slot) continue;
+        const p3 = i * 3;
+        const x = pos[p3], y = pos[p3 + 1], z = pos[p3 + 2];
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+        points.push([x, y, z]);
+        if (normals) normals.push([norm[p3], norm[p3 + 1], norm[p3 + 2]]);
+    }
+    return points.length ? { points, normals } : null;
+}
+
+if (typeof window !== 'undefined') {
+    window.py2dmolPointCloud = { collectCategoryPoints };
 }
 
 function _computeCloudBounds(positions, radii, radius, sizeScale) {
@@ -315,13 +365,20 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
                 this.removePointCloud(key);
                 return null;
             }
+            if (this.useGPU === false || this.drawMode === true || (typeof window !== 'undefined' && !window.py2dmolLayers && window.py2dmolCartoonPaint)) {
+                if (!this._warnedNoLayerCloud && typeof console !== 'undefined' && console.warn) {
+                    this._warnedNoLayerCloud = true;
+                    console.warn('py2Dmol.setPointCloud: point clouds require WebGL2 (GPU mode)');
+                }
+                return null;
+            }
             const positions = _packVec3(spec.positions);
             if (!positions || positions.length < 3) {
                 this.removePointCloud(key);
                 return null;
             }
             const count = (positions.length / 3) | 0;
-            const channels = {};
+            const channels = Object.create(null);
             if (spec.channels && typeof spec.channels === 'object') {
                 for (const name of Object.keys(spec.channels)) {
                     channels[name] = _sanitizeScalarChannel(spec.channels[name], count);
@@ -330,7 +387,7 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
             if (spec.values && !channels.default) {
                 channels[spec.channel || 'default'] = _sanitizeScalarChannel(spec.values, count);
             }
-            const categories = {};
+            const categories = Object.create(null);
             if (spec.categories && typeof spec.categories === 'object') {
                 for (const name of Object.keys(spec.categories)) {
                     categories[name] = _buildCategoryTable(spec.categories[name], count);
@@ -379,9 +436,10 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
             const vmax = (typeof spec.vmax === 'number' && Number.isFinite(spec.vmax)) ? spec.vmax : (chRec ? chRec.max : 1);
             const sc = _parseRgba255(spec.solidColor || [64, 184, 255], [64, 184, 255, 255]);
 
+            const recSeq = _nextCloudSeq++;
             const rec = {
                 id: key,
-                seq: _nextCloudSeq++,
+                seq: recSeq,
                 count,
                 positions,
                 normals: normals && normals.length >= count * 3 ? normals : null,
@@ -406,13 +464,17 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
                 depthMode: spec.depthMode === 'front' ? 'front' : 'scene',
                 space: spec.space === 'view' ? 'view' : 'world',
                 visible: spec.visible !== false,
-                geomVersion: 1,
+                geomVersion: recSeq,
                 styleVersion: 1,
                 grid: null,
             };
 
             rec.bounds = _computeCloudBounds(positions, radii, radius, rec.sizeScale);
             if (!this._pointLayers) this._pointLayers = new Map();
+            if (this._pointLayers.has(key)) {
+                const layers = (typeof window !== 'undefined') ? window.py2dmolLayers : null;
+                if (layers && typeof layers.releaseCloud === 'function') layers.releaseCloud(this, key);
+            }
             this._pointLayers.set(key, rec);
             this.render('pointcloud-set');
             return this.getPointCloudSummary(key);
@@ -567,6 +629,7 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
             const ch = chName ? rec.channels[chName] : null;
             if (!ch) return null;
 
+            const pGen = (this._projGen = (this._projGen || 0) + 1);
             surf.projection = {
                 cloudId: rec.id,
                 channel: chName,
@@ -583,7 +646,12 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
 
             if (!surf.mesh || !surf.mesh.positions) return null;
             const meshId = surf.mesh._id || surf.mesh.vertexCount;
-            const cacheKey = `s:${meshId}:c:${rec.id}:${rec.seq}:${rec.geomVersion}`;
+            const cut = (opts.cutoff > 0) ? opts.cutoff : 6.5;
+            const eps = (opts.eps > 0) ? opts.eps : 0.25;
+            const pow = (opts.power > 0) ? opts.power : 2;
+            const mk = (opts.maxNeighbors > 0) ? (opts.maxNeighbors | 0) : 12;
+            const cs = (opts.cellSize > 0) ? opts.cellSize : 4.0;
+            const cacheKey = `s:${meshId}:c:${rec.id}:${rec.seq}:${rec.geomVersion}:${cut}:${eps}:${pow}:${mk}:${cs}`;
             const projSpec = {
                 cacheKey,
                 surfPositions: surf.mesh.positions,
@@ -600,7 +668,7 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
                 const res = mesher.projectPointsToSurface(surf.mesh.positions, surf.mesh.centre, rec.positions, ch.values, opts);
                 vals = res ? res.values : null;
             }
-            if (this._disposed || !this._surfaceLayer || !this._surfaceLayer.projection) return null;
+            if (this._disposed || pGen !== this._projGen || !this._surfaceLayer || !this._surfaceLayer.projection) return null;
             if (!vals) return null;
             const valid = new Uint8Array(vals.length);
             for (let i = 0; i < vals.length; i++) valid[i] = Number.isFinite(vals[i]) ? 255 : 0;
@@ -611,6 +679,11 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
             return { values: vals, valid, vmin: this._surfaceLayer.vmin, vmax: this._surfaceLayer.vmax };
         },
 
+        /**
+         * Analytic CPU ray-sphere pick for world-space point clouds (3D-DDA spatial hash).
+         * Returns nearest hit along the ray within each depthMode ('front' precedes 'scene').
+         * Note: analytical test (does not occlude against structure/surface) and skips space='view' overlays.
+         */
         pickPointCloud(xCss, yCss, opts = {}) {
             if (!this._pointLayers || this._pointLayers.size === 0) return null;
             const targetId = opts && opts.cloudId !== undefined ? String(opts.cloudId) : null;
@@ -620,7 +693,8 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
             const clipNear = this.clipNear, clipFar = this.clipFar;
             const ro = ray.worldOrigin, rd = ray.worldDir, R = ray.R, ctr = ray.center;
             let best = null;
-            let bestOrder = -Infinity;
+            let bestFront = false;
+            let bestDist = Infinity;
 
             for (const [cid, cloud] of this._pointLayers) {
                 if (!cloud.visible || (targetId && cid !== targetId)) continue;
@@ -642,6 +716,7 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
 
                 const h = grid.cellSize;
                 const inv = grid.invCell;
+                const keyOf = grid.keyOf || ((x, y, z) => `${x},${y},${z}`);
                 const fCh = cloud.filterChannel ? cloud.channels[cloud.filterChannel] : null;
                 const hasFilter = !!(fCh && Array.isArray(cloud.filterRange) && cloud.filterRange.length >= 2);
                 const [fLo, fHi] = hasFilter ? _computeFilterBounds(cloud) : [-1e30, 1e30];
@@ -667,13 +742,14 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
                 if (!Number.isFinite(tNextY)) tNextY = Infinity;
                 if (!Number.isFinite(tNextZ)) tNextZ = Infinity;
 
+                const isFront = cloud.depthMode === 'front';
                 const visitedCells = new Set();
                 const testedPts = new Set();
                 const checkCell = (cx0, cy0, cz0) => {
                     for (let dz = -padCells; dz <= padCells; dz++) {
                         for (let dy = -padCells; dy <= padCells; dy++) {
                             for (let dx = -padCells; dx <= padCells; dx++) {
-                                const ck = `${cx0 + dx},${cy0 + dy},${cz0 + dz}`;
+                                const ck = keyOf(cx0 + dx, cy0 + dy, cz0 + dz);
                                 if (visitedCells.has(ck)) continue;
                                 visitedCells.add(ck);
                                 const list = grid.cells.get(ck);
@@ -701,9 +777,9 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
                                     const rPick = Math.max(pr, minPickPx / Math.max(1e-4, ray.sc * pe));
                                     const tHit = _raySphereHitViewT(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], px, py, pz, rPick);
                                     if (tHit < 0) continue;
-                                    const score = (cloud.depthMode === 'front' ? 1e6 : 0) + vz;
-                                    if (score > bestOrder) {
-                                        bestOrder = score;
+                                    if ((isFront && !bestFront) || (isFront === bestFront && tHit < bestDist)) {
+                                        bestFront = isFront;
+                                        bestDist = tHit;
                                         const vals = {};
                                         for (const cn of Object.keys(cloud.channels)) vals[cn] = cloud.channels[cn].values[pi];
                                         const cats = {};

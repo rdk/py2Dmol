@@ -147,6 +147,14 @@ async function mountGridAsync(items, options) {
 }
 
 function _mountFrames(el, id, frames, opts) {
+    const prevReg = (typeof window !== 'undefined' && window.py2dmol_viewers) ? window.py2dmol_viewers[id] : null;
+    if (prevReg && prevReg.renderer && typeof prevReg.renderer.dispose === 'function') {
+        try { prevReg.renderer.dispose(); } catch (_) {}
+    } else if (el && el._py2dmolRenderer && typeof el._py2dmolRenderer.dispose === 'function') {
+        try { el._py2dmolRenderer.dispose(); } catch (_) {}
+    }
+    if (el) el._py2dmolRenderer = null;
+
     // ...with chrome, that means the notebook's own markup and wiring; without
     // it, a bare canvas and nothing else.
     //
@@ -252,6 +260,7 @@ function _mountFrames(el, id, frames, opts) {
     const entry = (window.py2dmol_viewers || {})[id];
     if (!entry) throw new Error('py2Dmol.show: the viewer did not start');
     const renderer = entry.renderer;
+    if (el) el._py2dmolRenderer = renderer;
     attach(renderer);
     // ...the Style panel only when asked; the play strip is part of the shell
     // and the renderer hides it itself when there is nothing to play.
@@ -359,7 +368,15 @@ const SHELL = (id) => `
 // SCOPED TO THE CONTAINER, every rule. `#${id}` in front of each selector is
 // what makes this safe to inject into someone else's page - viewer.html's
 // stylesheet says `select { ... }` and would take their dropdowns with it.
-const SHELL_CSS = (id) => `
+function _escapeCssIdent(s) {
+    const str = String(s == null ? '' : s);
+    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(str);
+    return str.replace(/([^A-Za-z0-9_-])/g, '\\$1').replace(/^(\d)/, '\\3$1 ');
+}
+
+const SHELL_CSS = (rawId) => {
+    const id = _escapeCssIdent(rawId);
+    return `
 /* WRAPS WHEN THERE IS NO ROOM. The panel column is a fixed 190px and the
    canvas is whatever the caller asked for, so on a container narrower than the
    two together the panel stuck out of the side of the host page's layout.
@@ -456,6 +473,7 @@ const SHELL_CSS = (id) => `
   width: 13px; height: 13px; border-radius: 50%; background: #3b82f6; border: 2px solid #fff;
   margin-top: -4px; }
 `;
+};
 
 /** Put the shell and its stylesheet into the container, once. */
 function installShell(el, id) {
@@ -1035,12 +1053,21 @@ async function framesFromTextAsync(text, opts) {
     return framesFromText(payload, opts);
 }
 
+function _normalizeStructureId(id, callerName) {
+    const key = String(id == null ? '' : id).trim();
+    if (!key) throw new Error(`${callerName}: needs a PDB or UniProt id`);
+    if (!/^[A-Za-z0-9_-]{4,20}$/.test(key)) {
+        throw new Error(`${callerName}: invalid structure id "${key}"`);
+    }
+    return key;
+}
+
 async function fetchBinaryStructure(id) {
-    const key = String(id || '').trim();
-    if (!key) throw new Error('py2Dmol.fetchBinary: needs a PDB or UniProt id');
+    const key = _normalizeStructureId(id, 'py2Dmol.fetchBinary');
+    const upper = encodeURIComponent(key.toUpperCase());
     const url = key.length === 4
-        ? `https://models.rcsb.org/${key.toUpperCase()}.bcif`
-        : `https://alphafold.ebi.ac.uk/files/AF-${key.toUpperCase()}-F1-model_v6.bcif`;
+        ? `https://models.rcsb.org/${upper}.bcif`
+        : `https://alphafold.ebi.ac.uk/files/AF-${upper}-F1-model_v6.bcif`;
     try {
         const res = await fetch(url);
         if (res.ok) return new Uint8Array(await res.arrayBuffer());
@@ -1079,13 +1106,13 @@ function workerStats() {
  * one copy rather than one per page is the point.
  */
 async function fetchStructure(id) {
-    const key = String(id || '').trim();
-    if (!key) throw new Error('py2Dmol.fetch: needs a PDB or UniProt id');
+    const key = _normalizeStructureId(id, 'py2Dmol.fetch');
+    const upper = encodeURIComponent(key.toUpperCase());
     // FOUR CHARACTERS IS A PDB ENTRY, which is the rule the web app uses and
     // the one the archives themselves imply: a UniProt accession is six or ten.
     const url = key.length === 4
-        ? `https://files.rcsb.org/download/${key.toUpperCase()}.cif`
-        : `https://alphafold.ebi.ac.uk/files/AF-${key.toUpperCase()}-F1-model_v6.cif`;
+        ? `https://files.rcsb.org/download/${upper}.cif`
+        : `https://alphafold.ebi.ac.uk/files/AF-${upper}-F1-model_v6.cif`;
     const res = await fetch(url);
     if (!res.ok) {
         throw new Error(`py2Dmol.fetch: ${key} came back ${res.status}`
@@ -1235,7 +1262,7 @@ function transformFrame(frame, xf) {
         }
         heavyAtoms = Object.assign({}, heavyAtoms, { coords: dst });
     }
-    const out = Object.assign({}, frame, { coords, sidechains });
+    const out = Object.assign({}, frame, { coords, coordsFlat: null, sidechains });
     if (heavyAtoms !== undefined) out.heavyAtoms = heavyAtoms;
     return out;
 }

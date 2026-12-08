@@ -2178,15 +2178,27 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             if (gpu && typeof gpu.releaseOwner === 'function') gpu.releaseOwner(this);
             const layers = (typeof window !== 'undefined') ? window.py2dmolLayers : null;
             if (layers && typeof layers.releaseOwner === 'function') layers.releaseOwner(this);
+            this._surfaceLayer = null;
+            this._surfaceCache = null;
+            if (this._surfaceLru) this._surfaceLru.length = 0;
+            if (this._pointLayers) this._pointLayers.clear();
+            this._pointLayers = null;
+            this._surfMergedFrame = null;
+            this._surfMergedCoords = null;
             if (this._cameraListeners) {
                 for (const entry of this._cameraListeners) {
                     if (entry && entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
                 }
                 this._cameraListeners = null;
             }
-            if (typeof window !== 'undefined' && window.py2dmol_viewers && this.viewerId) {
-                const reg = window.py2dmol_viewers[this.viewerId];
-                if (reg && reg.renderer === this) delete window.py2dmol_viewers[this.viewerId];
+            if (typeof window !== 'undefined' && this.viewerId) {
+                if (window.py2dmol_viewers) {
+                    const reg = window.py2dmol_viewers[this.viewerId];
+                    if (reg && reg.renderer === this) delete window.py2dmol_viewers[this.viewerId];
+                }
+                if (window.py2dmol_configs) {
+                    delete window.py2dmol_configs[this.viewerId];
+                }
             }
         }
 
@@ -4643,6 +4655,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                     if (typeof kabschRigidTransform === 'function' && typeof applyRigidTransformPoints === 'function') {
                         const xf = kabschRigidTransform(data.coords, prev.coords, data.allow_reflection === true);
                         data.coords = applyRigidTransformPoints(data.coords, xf);
+                        data.coordsFlat = null;
                         const u = xf.u, t = xf.t;
                         if (data.sidechains && data.sidechains.frameOf && data.sidechains.coef) {
                             const fo = data.sidechains.frameOf;
@@ -4674,6 +4687,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                     } else {
                         data.coords = align_a_to_b(data.coords, data.coords, prev.coords,
                             data.allow_reflection === true);
+                        data.coordsFlat = null;
                     }
                 }
             }
@@ -7425,7 +7439,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 pae,
                 bonds: bonds.length > 0 ? bonds : null,
                 sidechains: this._mergeSidechainTables(sideRows),
-                heavyAtoms: this._mergeHeavyAtoms(heavyRows),
+                heavyAtoms: (typeof this._mergeHeavyAtoms === 'function') ? this._mergeHeavyAtoms(heavyRows) : null,
                 sourceIdMap,
                 sourceNames,
                 sourceOffsets,
@@ -7443,17 +7457,13 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             for (const p of live) total += p.heavy.owners.length;
             const coords = new Float32Array(total * 3);
             const owners = new Int32Array(total);
-            const chains = new Uint16Array(total);
             const chainNames = [];
             const chainMap = new Map();
             const multi = parts.length > 1;
-            let cursor = 0;
+            const remapTables = [];
             for (const p of live) {
-                const h = p.heavy;
-                const m = h.owners.length;
-                coords.set(h.coords.subarray(0, m * 3), cursor * 3);
-                const srcNames = h.chainNames || [];
-                const cidRemap = new Uint16Array(Math.max(1, srcNames.length));
+                const srcNames = p.heavy.chainNames || [];
+                const cidRemap = new Int32Array(Math.max(1, srcNames.length));
                 for (let ci = 0; ci < cidRemap.length; ci++) {
                     const base = srcNames[ci] !== undefined ? srcNames[ci] : 'A';
                     const key = multi ? `${p.name}:${base}` : base;
@@ -7465,7 +7475,16 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                     }
                     cidRemap[ci] = mapped;
                 }
-                const off = p.offset;
+                remapTables.push(cidRemap);
+            }
+            const chains = (chainNames.length > 65535) ? new Uint32Array(total) : new Uint16Array(total);
+            let cursor = 0;
+            for (let pi = 0; pi < live.length; pi++) {
+                const h = live[pi].heavy;
+                const m = h.owners.length;
+                coords.set(h.coords.subarray(0, m * 3), cursor * 3);
+                const cidRemap = remapTables[pi];
+                const off = live[pi].offset;
                 for (let k = 0; k < m; k++) {
                     owners[cursor + k] = h.owners[k] + off;
                     const oc = h.chains ? h.chains[k] : 0;
@@ -8254,10 +8273,14 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             this.clipFar = null;
             this.clipFade = 0.1;
             if (this._syncClipButton) this._syncClipButton();
-            if (this._surfaceLayer || (this._pointLayers && this._pointLayers.size > 0)) {
+            if (this._surfaceLayer || this._surfaceCache || (this._pointLayers && this._pointLayers.size > 0)) {
                 this._surfaceLayer = null;
+                this._surfaceCache = null;
+                if (this._surfaceLru) this._surfaceLru.length = 0;
                 if (this._pointLayers) this._pointLayers.clear();
                 this._pointLayers = null;
+                this._surfMergedFrame = null;
+                this._surfMergedCoords = null;
                 const layers = (typeof window !== 'undefined') ? window.py2dmolLayers : null;
                 if (layers && typeof layers.releaseOwner === 'function') layers.releaseOwner(this);
             }

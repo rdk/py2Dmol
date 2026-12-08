@@ -14,7 +14,7 @@ loop, and --virtual-time-budget does not end one either.
 No dependency: the WebSocket framing below is about sixty lines, against
 adding websockets/playwright to a project that has none.
 """
-import base64, json, os, socket, struct, subprocess, time, urllib.request, shutil
+import base64, glob, json, os, socket, struct, subprocess, time, urllib.request, shutil
 
 
 class WS:
@@ -76,11 +76,14 @@ class WS:
 
 
 def chrome_binary():
-    """The Chrome this machine has: the macOS app, else one on PATH.
+    """The Chrome this machine has: PY2DMOL_CHROME, macOS app, PATH, or Playwright cache.
 
     The path used to be the macOS app's, written into launch(), so every probe
     died on Linux with FileNotFoundError before it opened a page.
     """
+    env_bin = os.environ.get("PY2DMOL_CHROME")
+    if env_bin and os.path.exists(env_bin):
+        return env_bin
     mac = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     if os.path.exists(mac):
         return mac
@@ -88,11 +91,18 @@ def chrome_binary():
         found = shutil.which(name)
         if found:
             return found
-    raise RuntimeError("no Chrome found: not the macOS app, and none of"
-                       " google-chrome, chromium on PATH")
+    for pat in (
+        os.path.expanduser("~/.cache/ms-playwright/chromium-*/chrome-linux*/chrome"),
+        os.path.expanduser("~/.cache/ms-playwright/chromium_headless_shell-*/chrome-linux*/headless_shell"),
+    ):
+        hits = sorted(glob.glob(pat), reverse=True)
+        for h in hits:
+            if os.path.isfile(h) and os.access(h, os.X_OK):
+                return h
+    raise RuntimeError("no Chrome found: set PY2DMOL_CHROME, or install google-chrome/chromium")
 
 
-def launch(port, profile):
+def launch(port, profile, extra_args=None):
     # 🔴 AN ORPHAN CHROME FROM A CRASHED RUN SQUATS THE DEBUGGING PORT, AND
     # WHAT IT SERVES YOU IS ITS OWN WARM CACHE.
     #
@@ -112,10 +122,13 @@ def launch(port, profile):
     subprocess.run(["pkill", "-9", "-f", "user-data-dir=" + profile],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     shutil.rmtree(profile, ignore_errors=True)
-    p = subprocess.Popen([chrome_binary(),
+    cmd = [chrome_binary(),
         "--headless=new", "--user-data-dir=" + profile, "--no-first-run",
-        "--hide-scrollbars", "--remote-debugging-port=%d" % port, "about:blank"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        "--hide-scrollbars", "--remote-debugging-port=%d" % port]
+    if extra_args:
+        cmd.extend(list(extra_args))
+    cmd.append("about:blank")
+    p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     end = time.time() + 25
     while time.time() < end:
         try:

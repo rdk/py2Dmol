@@ -87,7 +87,7 @@
                 }
                 heavyAtoms = { ...heavyAtoms, coords: dst };
             }
-            return { ...frame, coords, sidechains, heavyAtoms };
+            return { ...frame, coords, coordsFlat: null, sidechains, heavyAtoms };
         },
 
         /**

@@ -2944,10 +2944,11 @@ function _cvStep5AttachSidechains(st) {
         result.sidechains = sidechains;
     }
     if (heavyOut && heavyOut.owners.length > 0) {
+        const ChainArr = heavyOut.chainNames && heavyOut.chainNames.length > 65535 ? Uint32Array : Uint16Array;
         result.heavyAtoms = {
             coords: new Float32Array(heavyOut.coords),
             owners: new Int32Array(heavyOut.owners),
-            chains: new Uint16Array(heavyOut.chains),
+            chains: new ChainArr(heavyOut.chains),
             chainNames: heavyOut.chainNames,
         };
     }

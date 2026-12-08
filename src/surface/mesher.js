@@ -98,6 +98,7 @@ function _py2dmolInitSurfaceMesher() {
         const sc = frame.sidechains || null;
         const scCoveredPos = new Set();
         const scHasBackboneN = new Set();
+        const retainedOwners = new Set();
 
         const tmp = [0, 0, 0];
         const tmpPrev = [0, 0, 0];
@@ -136,6 +137,11 @@ function _py2dmolInitSurfaceMesher() {
                 if (owner < 0 || owner >= n) continue;
                 const chName = chains ? String(chains[owner] || 'A') : 'A';
                 if (chainFilter && !chainFilter.has(chName)) continue;
+                const tOwner = types ? types[owner] : 'P';
+                if (tOwner === 'L') {
+                    if (excludeLigands === 'all') continue;
+                    if (excludeLigands === true && !(includeShortPeptides && shortPepFlags[owner])) continue;
+                }
                 const chId = chainIdOf(chName);
                 const c0 = k * 3;
                 const cx = sc.coef[c0], cy = sc.coef[c0 + 1], cz = sc.coef[c0 + 2];
@@ -143,6 +149,7 @@ function _py2dmolInitSurfaceMesher() {
                 if (fo < 0) {
                     if (_xyzAt(coords, owner, tmp)) {
                         pushAtom(tmp[0] + cx, tmp[1] + cy, tmp[2] + cz, owner, chId);
+                        retainedOwners.add(owner);
                     }
                     continue;
                 }
@@ -160,6 +167,7 @@ function _py2dmolInitSurfaceMesher() {
                         anchorOrigin[2] + anchorFr[2] * cx + anchorFr[5] * cy + anchorFr[8] * cz,
                         owner, chId
                     );
+                    retainedOwners.add(owner);
                 }
             }
         }
@@ -177,9 +185,11 @@ function _py2dmolInitSurfaceMesher() {
                 if (excludeLigands === 'all') continue;
                 if (excludeLigands === true && !(includeShortPeptides && shortPepFlags[i])) continue;
                 pushAtom(tmp[0], tmp[1], tmp[2], i, chId);
+                retainedOwners.add(i);
                 continue;
             }
 
+            retainedOwners.add(i);
             // Polymer base atom (CA for protein, C4' for nucleic)
             pushAtom(tmp[0], tmp[1], tmp[2], i, chId);
 
@@ -273,13 +283,14 @@ function _py2dmolInitSurfaceMesher() {
         }
 
         const caOnly = nonGlyPolymer > 0 && (scCoveredPoly / nonGlyPolymer) < 0.10;
+        const ChainArr = chainDict.length > 65535 ? Uint32Array : Uint16Array;
         return {
             coords: new Float32Array(outCoords),
             owners: new Int32Array(outOwners),
-            chains: new Uint16Array(outChains),
+            chains: new ChainArr(outChains),
             chainNames: chainDict,
             caOnly,
-            nResidues: n,
+            nResidues: retainedOwners.size || n,
         };
     }
 
@@ -289,6 +300,7 @@ function _py2dmolInitSurfaceMesher() {
      */
     function buildGaussianSurface(atomData, options) {
         if (!atomData || !atomData.coords || !atomData.coords.length) return null;
+        if (options && options.maxPoints !== undefined && !(Number(options.maxPoints) > 0)) return null;
         const o = Object.assign({
             sigma: 1.9,
             iso: 1.0,
@@ -298,6 +310,10 @@ function _py2dmolInitSurfaceMesher() {
             softProbe: false,
             caOnly: false,
         }, options || {});
+        o.sigma = Math.max(0.4, Number.isFinite(Number(o.sigma)) ? Number(o.sigma) : 1.9);
+        o.iso = Math.max(0.05, Number.isFinite(Number(o.iso)) ? Number(o.iso) : 1.0);
+        o.spacing = Math.max(0.25, Number.isFinite(Number(o.spacing)) ? Number(o.spacing) : 1.1);
+        o.maxPoints = Math.max(4096, Number.isFinite(Number(o.maxPoints)) ? (Number(o.maxPoints) | 0) : 800000);
 
         const rawCoords = atomData.coords;
         const rawOwners = atomData.owners;
@@ -393,18 +409,19 @@ function _py2dmolInitSurfaceMesher() {
                 (Math.ceil((hiX - loX + 2 * (c + 2 * hh)) / hh) + 1)
                 * (Math.ceil((hiY - loY + 2 * (c + 2 * hh)) / hh) + 1)
                 * (Math.ceil((hiZ - loZ + 2 * (c + 2 * hh)) / hh) + 1);
-            while (countPts(h, cut) > o.maxPoints) h *= 1.15;
+            for (let iter = 0; iter < 64 && countPts(h, cut) > o.maxPoints; iter++) h *= 1.15;
 
             // Large single-chain inflation guard (e.g. 28S rRNA / viral capsid)
             if (h > 0.95 * sigma) {
                 sigma = Math.max(sigma, h * 1.08);
                 cut = 3.5 * sigma;
-                while (countPts(h, cut) > o.maxPoints) {
+                for (let iter = 0; iter < 64 && countPts(h, cut) > o.maxPoints; iter++) {
                     h *= 1.15;
                     sigma = Math.max(baseSigma, h * 1.08);
                     cut = 3.5 * sigma;
                 }
             }
+            if (countPts(h, cut) > o.maxPoints) continue;
             prepLut(sigma);
 
             const nx = Math.ceil((hiX - loX + 2 * (cut + 2 * h)) / h) + 1;
@@ -455,36 +472,50 @@ function _py2dmolInitSurfaceMesher() {
                 }
             }
 
-            // Coarse 4 A Gaussian field on 3 A grid for wide cleft AO
-            const ch = 3, cs = 4, ccut = 2.5 * cs, ccut2 = ccut * ccut;
+            // Coarse 4 A Gaussian field on 3 A grid for wide cleft AO (capped for outliers)
+            let ch = 3, cs = 4, ccut = 2.5 * cs;
+            const coarseCap = Math.min(o.maxPoints, 500000);
+            const coarsePts = (cStep, cPad) =>
+                (Math.ceil((hiX - loX + 2 * (cPad + cStep)) / cStep) + 2)
+                * (Math.ceil((hiY - loY + 2 * (cPad + cStep)) / cStep) + 2)
+                * (Math.ceil((hiZ - loZ + 2 * (cPad + cStep)) / cStep) + 2);
+            for (let iter = 0; iter < 64 && coarsePts(ch, ccut) > coarseCap; iter++) {
+                ch *= 1.25;
+                cs = Math.max(4, ch * 1.2);
+                ccut = 2.5 * cs;
+            }
+            const ccut2 = ccut * ccut;
             const cnx = Math.ceil((hiX - loX + 2 * (ccut + ch)) / ch) + 2;
             const cny = Math.ceil((hiY - loY + 2 * (ccut + ch)) / ch) + 2;
             const cnz = Math.ceil((hiZ - loZ + 2 * (ccut + ch)) / ch) + 2;
             const corgX = loX - ccut - ch, corgY = loY - ccut - ch, corgZ = loZ - ccut - ch;
-            const C = new Float32Array(cnx * cny * cnz);
+            const C = (cnx * cny * cnz <= coarseCap) ? new Float32Array(cnx * cny * cnz) : null;
             const crc = Math.ceil(ccut / ch), cinv = 1 / (2 * cs * cs);
-            for (let a = 0; a < nAtoms; a++) {
-                const ao = atomIndices[a] * 3;
-                const x = rawCoords[ao], y = rawCoords[ao + 1], z = rawCoords[ao + 2];
-                const ci = Math.round((x - corgX) / ch), cj = Math.round((y - corgY) / ch), ck = Math.round((z - corgZ) / ch);
-                const k0 = Math.max(0, ck - crc), k1 = Math.min(cnz - 1, ck + crc);
-                const j0 = Math.max(0, cj - crc), j1 = Math.min(cny - 1, cj + crc);
-                const i0 = Math.max(0, ci - crc), i1 = Math.min(cnx - 1, ci + crc);
-                for (let k = k0; k <= k1; k++) {
-                    const dz = corgZ + k * ch - z;
-                    for (let j = j0; j <= j1; j++) {
-                        const dy = corgY + j * ch - y;
-                        let cq = i0 + cnx * (j + cny * k);
-                        for (let i = i0; i <= i1; i++, cq++) {
-                            const dx = corgX + i * ch - x;
-                            const d2 = dx * dx + dy * dy + dz * dz;
-                            if (d2 < ccut2) C[cq] += Math.exp(-d2 * cinv);
+            if (C) {
+                for (let a = 0; a < nAtoms; a++) {
+                    const ao = atomIndices[a] * 3;
+                    const x = rawCoords[ao], y = rawCoords[ao + 1], z = rawCoords[ao + 2];
+                    const ci = Math.round((x - corgX) / ch), cj = Math.round((y - corgY) / ch), ck = Math.round((z - corgZ) / ch);
+                    const k0 = Math.max(0, ck - crc), k1 = Math.min(cnz - 1, ck + crc);
+                    const j0 = Math.max(0, cj - crc), j1 = Math.min(cny - 1, cj + crc);
+                    const i0 = Math.max(0, ci - crc), i1 = Math.min(cnx - 1, ci + crc);
+                    for (let k = k0; k <= k1; k++) {
+                        const dz = corgZ + k * ch - z;
+                        for (let j = j0; j <= j1; j++) {
+                            const dy = corgY + j * ch - y;
+                            let cq = i0 + cnx * (j + cny * k);
+                            for (let i = i0; i <= i1; i++, cq++) {
+                                const dx = corgX + i * ch - x;
+                                const d2 = dx * dx + dy * dy + dz * dz;
+                                if (d2 < ccut2) C[cq] += Math.exp(-d2 * cinv);
+                            }
                         }
                     }
                 }
             }
             const cFull = 0.09 * Math.pow(2 * Math.PI * cs * cs, 1.5);
             const sampleCoarse = (x, y, z) => {
+                if (!C) return 0;
                 const fx = Math.min(cnx - 1.001, Math.max(0, (x - corgX) / ch));
                 const fy = Math.min(cny - 1.001, Math.max(0, (y - corgY) / ch));
                 const fz = Math.min(cnz - 1.001, Math.max(0, (z - corgZ) / ch));
@@ -704,23 +735,29 @@ function _py2dmolInitSurfaceMesher() {
         };
     }
 
+    function _spatialCellKey(ix, iy, iz) {
+        if (ix >= -65536 && ix < 65536 && iy >= -65536 && iy < 65536 && iz >= -65536 && iz < 65536) {
+            return ((ix + 65536) * 131072 + (iy + 65536)) * 131072 + (iz + 65536);
+        }
+        return `${ix},${iy},${iz}`;
+    }
+
     /** Build a uniform spatial grid index (default 4 A cells) over valid finite 3D points. */
     function buildSpatialHash(positions, cellSize) {
         const h = (cellSize > 0) ? cellSize : 4.0;
         const inv = 1 / h;
         const n = (positions.length / 3) | 0;
         const cells = new Map();
-        const keyOf = (ix, iy, iz) => `${ix},${iy},${iz}`;
         for (let i = 0; i < n; i++) {
             const o = i * 3;
             const x = positions[o], y = positions[o + 1], z = positions[o + 2];
             if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
-            const k = keyOf(Math.floor(x * inv), Math.floor(y * inv), Math.floor(z * inv));
+            const k = _spatialCellKey(Math.floor(x * inv), Math.floor(y * inv), Math.floor(z * inv));
             let arr = cells.get(k);
             if (!arr) { arr = []; cells.set(k, arr); }
             arr.push(i);
         }
-        return { cellSize: h, invCell: inv, cells, count: n };
+        return { cellSize: h, invCell: inv, cells, count: n, keyOf: _spatialCellKey };
     }
 
     /**
@@ -735,15 +772,23 @@ function _py2dmolInitSurfaceMesher() {
         const eps = (o.eps > 0) ? o.eps : 0.25;
         const power = (o.power > 0) ? o.power : 2;
         const maxK = (o.maxNeighbors > 0) ? (o.maxNeighbors | 0) : 12;
+        const cell = (o.cellSize > 0) ? o.cellSize : 4.0;
 
-        // Reuse precomputed sparse weight table if provided (O(V * k) fast channel swap!)
-        if (o.weights && o.weights.vCount === vCount && o.weights.maxK === maxK) {
-            const { nbrIdx, nbrW } = o.weights;
+        // Reuse precomputed sparse weight table only when caller does not specify mismatched IDW parameters
+        const w0 = o.weights;
+        if (w0 && w0.vCount === vCount && (w0.maxK > 0)
+            && (o.maxNeighbors === undefined || w0.maxK === maxK)
+            && (o.cutoff === undefined || w0.cutoff === undefined || Math.abs(w0.cutoff - cutoff) < 1e-9)
+            && (o.eps === undefined || w0.eps === undefined || Math.abs(w0.eps - eps) < 1e-9)
+            && (o.power === undefined || w0.power === undefined || Math.abs(w0.power - power) < 1e-9)
+            && (o.cellSize === undefined || w0.cellSize === undefined || Math.abs(w0.cellSize - cell) < 1e-9)) {
+            const { nbrIdx, nbrW } = w0;
+            const wMaxK = w0.maxK;
             const values = new Float32Array(vCount);
             for (let vi = 0; vi < vCount; vi++) {
-                const base = vi * maxK;
+                const base = vi * wMaxK;
                 let wSum = 0, valSum = 0;
-                for (let k = 0; k < maxK; k++) {
+                for (let k = 0; k < wMaxK; k++) {
                     const idx = nbrIdx[base + k];
                     if (idx < 0) break;
                     const v = cloudValues[idx];
@@ -754,15 +799,15 @@ function _py2dmolInitSurfaceMesher() {
                 }
                 values[vi] = wSum > 0 ? (valSum / wSum) : NaN;
             }
-            return { values, weights: o.weights };
+            return { values, weights: w0 };
         }
 
         if (!cloudPositions || !cloudPositions.length) return null;
         const sc = surfCentre || [0, 0, 0];
-        const cell = (o.cellSize > 0) ? o.cellSize : 4.0;
         const grid = o.grid || buildSpatialHash(cloudPositions, cell);
         const inv = grid.invCell;
         const cells = grid.cells;
+        const keyOf = grid.keyOf || _spatialCellKey;
 
         const nbrIdx = o.returnWeights ? new Int32Array(vCount * maxK) : null;
         if (nbrIdx) nbrIdx.fill(-1);
@@ -781,7 +826,7 @@ function _py2dmolInitSurfaceMesher() {
             for (let dz = -rc; dz <= rc; dz++) {
                 for (let dy = -rc; dy <= rc; dy++) {
                     for (let dx = -rc; dx <= rc; dx++) {
-                        const list = cells.get(`${ci + dx},${cj + dy},${ck + dz}`);
+                        const list = cells.get(keyOf(ci + dx, cj + dy, ck + dz));
                         if (!list) continue;
                         for (let m = 0; m < list.length; m++) {
                             const pi = list[m];
@@ -839,7 +884,7 @@ function _py2dmolInitSurfaceMesher() {
 
         return {
             values,
-            weights: nbrIdx ? { vCount, maxK, nbrIdx, nbrW } : null,
+            weights: nbrIdx ? { vCount, maxK, cutoff, eps, power, cellSize: cell, nbrIdx, nbrW } : null,
         };
     }
 

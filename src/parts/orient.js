@@ -991,8 +991,11 @@ function orientToPoints(renderer, xyzInput, options = {}) {
 function orientToPocket(renderer, cloudId, pocketId, options = {}) {
     if (!renderer || !renderer._pointLayers) return renderer;
     const layer = renderer._pointLayers.get(cloudId);
-    if (!layer || typeof layer.collectCategoryPoints !== 'function') return renderer;
-    const collected = layer.collectCategoryPoints(renderer, pocketId);
+    if (!layer) return renderer;
+    const pc = (typeof window !== 'undefined') ? window.py2dmolPointCloud : null;
+    const collected = (pc && typeof pc.collectCategoryPoints === 'function')
+        ? pc.collectCategoryPoints(layer, pocketId, options.category)
+        : (typeof layer.collectCategoryPoints === 'function' ? layer.collectCategoryPoints(renderer, pocketId) : null);
     if (!collected || !collected.points || !collected.points.length) return renderer;
 
     const pts = collected.points;

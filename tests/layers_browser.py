@@ -1,23 +1,24 @@
 """Headless WebGL2 browser verification for py2Dmol Gaussian Surface,
-Fresnel/Beer-Lambert translucency, P2Rank Point Clouds, Mode A/B & Camera JSON.
+Fresnel/Beer-Lambert translucency, P2Rank Point Clouds, Mode A/B, MSAA/FBO pool & Camera JSON.
 
 Run:
-    /mnt/ssd2/uniweave/uniweave-web/.venv/bin/python tests/layers_browser.py
+    python3 tests/layers_browser.py
 """
 import functools
 import http.server
 import os
+import shutil
+import socket
 import socketserver
 import sys
+import tempfile
 import threading
+import time
 
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:
-    print("SKIP: playwright is not installed in this Python interpreter", file=sys.stderr)
-    sys.exit(0)
-
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import cdp  # noqa: E402
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -25,10 +26,20 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 def start_server():
     handler = functools.partial(QuietHandler, directory=ROOT)
-    httpd = socketserver.TCPServer(("127.0.0.1", 0), handler)
-    httpd.allow_reuse_address = True
+    httpd = ThreadedHTTPServer(("127.0.0.1", 0), handler)
     port = httpd.server_address[1]
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
     t.start()
@@ -36,57 +47,112 @@ def start_server():
 
 
 def main():
-    httpd, port = start_server()
-    url = f"http://127.0.0.1:{port}/dev_layers_p2rank.html"
-    errors = []
+    httpd, http_port = start_server()
+    cdp_port = free_port()
+    profile = tempfile.mkdtemp(prefix="py2dmol_layers_")
+    proc = None
+    ws = None
+    url = f"http://127.0.0.1:{http_port}/dev_layers_p2rank.html"
     try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(
-                headless=True,
-                args=[
-                    "--use-gl=angle",
-                    "--use-angle=swiftshader",
-                    "--enable-webgl",
-                    "--ignore-gpu-blocklist",
-                ],
-            )
-            page = browser.new_page(viewport={"width": 980, "height": 560})
-            page.on("pageerror", lambda err: errors.append(f"pageerror: {err}"))
-            page.on("console", lambda msg: errors.append(f"console.{msg.type}: {msg.text}") if (msg.type == "error" or (msg.type == "warning" and "GPU stall due to ReadPixels" not in msg.text)) else None)
+        proc, ws = cdp.launch(
+            cdp_port,
+            profile,
+            extra_args=[
+                "--no-sandbox",
+                "--use-gl=angle",
+                "--use-angle=swiftshader",
+                "--enable-webgl",
+                "--ignore-gpu-blocklist",
+            ],
+        )
+        ws.call("Page.enable")
+        ws.call("Runtime.enable")
+        ws.call(
+            "Page.addScriptToEvaluateOnNewDocument",
+            source="""
+                window.__testErrors = [];
+                window.addEventListener('error', (e) => {
+                    window.__testErrors.push('pageerror: ' + (e.message || e.error || 'unknown'));
+                });
+                window.addEventListener('unhandledrejection', (e) => {
+                    window.__testErrors.push('rejection: ' + (e.reason && e.reason.message ? e.reason.message : String(e.reason)));
+                });
+                const origErr = console.error;
+                const origWarn = console.warn;
+                console.error = function () {
+                    window.__testErrors.push('console.error: ' + Array.from(arguments).join(' '));
+                    return origErr.apply(this, arguments);
+                };
+                console.warn = function () {
+                    const txt = Array.from(arguments).join(' ');
+                    if (!txt.includes('GPU stall due to ReadPixels')) {
+                        window.__testErrors.push('console.warn: ' + txt);
+                    }
+                    return origWarn.apply(this, arguments);
+                };
+            """,
+        )
+        ws.call(
+            "Emulation.setDeviceMetricsOverride",
+            width=980,
+            height=620,
+            deviceScaleFactor=1,
+            mobile=False,
+        )
+        ws.call("Page.navigate", url=url)
+        cdp.wait_for(
+            ws,
+            "!!window.__demoViewer && !!window.py2dmolCartoonGPU && !!window.py2dmolLayers",
+            timeout=45,
+            what="layers demo ready",
+        )
+        time.sleep(0.2)
 
-            page.goto(url, wait_until="networkidle")
-            page.wait_for_function("() => !!window.__demoViewer && !!window.py2dmolCartoonGPU && !!window.py2dmolLayers")
-            page.wait_for_timeout(150)
-
-            res = page.evaluate("""async () => {
+        res = cdp.evaluate(
+            ws,
+            """(async () => {
                 const v = window.__demoViewer;
                 const GPU = window.py2dmolCartoonGPU;
                 const L = window.py2dmolLayers;
                 const raf = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-                const snapHash = (rv) => {
+                const snapHash = (rv, samplePixel) => {
                     const inst = rv || window.__demoViewer;
                     if (inst && typeof inst.render === 'function') inst.render('snap');
                     const glNow = GPU._layersBridge.getGL();
-                    const bgDark = inst.backgroundColor === '#000000';
-                    const bg = bgDark ? 0 : 255;
-                    let d = null;
+                    let bgRgb = [255, 255, 255];
+                    const bgStr = String(inst.backgroundColor || '').trim().toLowerCase();
+                    if (bgStr === '#000000' || bgStr === '#000' || bgStr === 'black') bgRgb = [0, 0, 0];
+                    else {
+                        const hm = bgStr.match(/^#([0-9a-f]{6})$/i);
+                        if (hm) {
+                            const n = parseInt(hm[1], 16);
+                            bgRgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+                        }
+                    }
+                    let d = null, w = 0, h = 0;
                     if (glNow && glNow.drawingBufferWidth > 0 && glNow.drawingBufferHeight > 0 && inst.gpuDrewLastFrame) {
-                        const w = glNow.drawingBufferWidth, h = glNow.drawingBufferHeight;
+                        w = glNow.drawingBufferWidth;
+                        h = glNow.drawingBufferHeight;
                         d = new Uint8Array(w * h * 4);
                         glNow.readPixels(0, 0, w, h, glNow.RGBA, glNow.UNSIGNED_BYTE, d);
                     } else {
-                        const cv = inst.canvas || (document.querySelector('#viewerWrap canvas'));
-                        const ctx = cv.getContext('2d');
-                        d = ctx.getImageData(0, 0, cv.width, cv.height).data;
+                        const cv = inst.canvas || document.querySelector('#viewerWrap canvas');
+                        w = cv.width; h = cv.height;
+                        d = cv.getContext('2d').getImageData(0, 0, w, h).data;
                     }
                     let hVal = 2166136261 >>> 0;
                     let nonBg = 0;
                     for (let i = 0; i < d.length; i += 16) {
                         const r = d[i], g = d[i + 1], b = d[i + 2];
-                        if (Math.abs(r - bg) > 8 || Math.abs(g - bg) > 8 || Math.abs(b - bg) > 8) nonBg++;
+                        if (Math.abs(r - bgRgb[0]) > 8 || Math.abs(g - bgRgb[1]) > 8 || Math.abs(b - bgRgb[2]) > 8) nonBg++;
                         hVal = Math.imul(hVal ^ r ^ (g << 8) ^ (b << 16), 16777619) >>> 0;
                     }
-                    return { hash: hVal, nonBg };
+                    let corner = null;
+                    if (samplePixel && w > 8 && h > 8) {
+                        const ci = (2 * w + 2) * 4;
+                        corner = [d[ci], d[ci + 1], d[ci + 2]];
+                    }
+                    return { hash: hVal, nonBg, corner };
                 };
 
                 await raf();
@@ -156,41 +222,84 @@ def main():
                 vA.setStyle('cartoon');
                 await raf();
 
-                // Pick pocket 1 point around projected center
-                const rect = vA.canvas.getBoundingClientRect();
+                // 4c. H1 orientToPocket moves camera to Pocket 1 & picks Pocket 1
                 const cam0 = vA.getCamera();
-                vA.orientToPocket('p2rank', 1, { animate: false, padding: 1.25 });
+                const orientOk = vA.orientToPocket('p2rank', 1, { animate: false, padding: 1.25 });
                 await raf();
-                const hit = vA.pickPointCloud(rect.width * 0.5, rect.height * 0.5, { minPickPx: 18 });
+                const rect = vA.canvas.getBoundingClientRect();
+                const hitPocket1 = vA.pickPointCloud(rect.width * 0.5, rect.height * 0.5, { minPickPx: 18 });
+                const camAfterOrient = vA.getCamera();
+
+                // 4d. H3 off-centre pick under zoom != 1.0 + H4 cloud replacement
+                vA.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], center: [0, 0, 0], extent: 30, aspect: [1, 1], zoom: 1.7 }, { animate: false });
+                vA.setPointCloud('offc', { positions: [[10, 5, 0]], radius: 0.75, solidColor: '#ff0000' });
+                await raf();
+                const scOff = vA._viewportScale(rect.width, rect.height);
+                const hitOff = vA.pickPointCloud(rect.width * 0.5 + 10 * scOff, rect.height * 0.5 - 5 * scOff, { cloudId: 'offc', minPickPx: 4 });
+                const offSnap1 = snapHash(vA);
+                vA.setPointCloud('offc', { positions: [[-10, -5, 0]], radius: 1.4, solidColor: '#00ff00' });
+                await raf();
+                const offSnap2 = snapHash(vA);
+                vA.removePointCloud('offc');
                 vA.setCamera(cam0, { animate: false });
                 await raf();
 
-                // 5. Case B hideCartoon standalone surface
+                // 5. H2 + L1: standalone hideCartoon with custom dark background & zoom scaling
+                const prevBg = vA.backgroundColor;
+                vA.backgroundColor = '#102030';
                 vA.updateSurfaceStyle({ hideCartoon: true });
+                vA.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 1.0 }, { animate: false });
                 await raf();
-                const hideCartSnap = snapHash(vA);
+                const hideCartZ1 = snapHash(vA, true);
+                const scaleZ1 = vA._viewScale;
+                vA.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 2.0 }, { animate: false });
+                await raf();
+                const hideCartZ2 = snapHash(vA, true);
+                const scaleZ2 = vA._viewScale;
+                vA.backgroundColor = prevBg;
                 vA.updateSurfaceStyle({ hideCartoon: false });
+                vA.setCamera(cam0, { animate: false });
                 await raf();
 
-                // 6. Camera JSON roundtrip & clean clear
-                const exported = vA.exportCameraJSON(false);
+                // 6. Camera JSON roundtrip
+                const exported = vA.exportCameraJSON(true);
                 const parsed = JSON.parse(exported);
                 const imported = vA.importCameraJSON(exported, { animate: false });
-                vA.clearSurface();
-                vA.removePointCloud('p2rank');
+
+                // 7. M8 + M10: second viewer size bucket + dispose releases GPU FBOs, meshes, clouds & configs
+                const wrap2 = document.createElement('div');
+                wrap2.id = 'viewerWrap2';
+                wrap2.style.cssText = 'width:320px;height:240px;';
+                document.body.appendChild(wrap2);
+                const v2 = py2Dmol.show(wrap2, window.__makeHelixCIF(), { width: 320, height: 240, dark: true });
+                await v2.setSurface({ opacity: 0.7, style: 'fresnel', sync: true });
                 await raf();
-                const clearedOcc = GPU.occStats().occAllocs;
-                const restoredSnap = snapHash(vA);
+                const statsWithTwo = L.stats();
+                // Re-mounting onto wrap2 must dispose old v2 cleanly
+                const v2Re = py2Dmol.show(wrap2, window.__makeHelixCIF(), { width: 320, height: 240, dark: true });
+                await v2Re.setSurface({ opacity: 0.7, style: 'fresnel', sync: true });
+                await raf();
+                const v2DisposedPrev = !!v2._disposed;
 
                 const gl = GPU._layersBridge.getGL();
                 const glErr = gl ? gl.getError() : -1;
 
+                // Cleanly dispose both viewers and inspect released state
+                const idA = vA.viewerId;
+                const idB = v2Re.viewerId;
+                vA.dispose();
+                v2Re.dispose();
+                wrap2.remove();
+                const statsAfterDispose = L.stats();
+                const cfgRemainingA = !!(window.py2dmol_configs && window.py2dmol_configs[idA]);
+                const cfgRemainingB = !!(window.py2dmol_configs && window.py2dmol_configs[idB]);
+
                 return {
+                    errors: window.__testErrors || [],
                     occ0,
                     occRecolour,
                     occAfterOpaque,
                     occAfterGlass,
-                    clearedOcc,
                     l0,
                     idle,
                     rainbowSnap,
@@ -199,25 +308,49 @@ def main():
                     cloudSnap,
                     projSnap,
                     tubeSnap,
-                    hideCartSnap,
-                    restoredSnap,
+                    hideCartZ1,
+                    hideCartZ2,
+                    scaleRatio: (scaleZ1 > 0) ? (scaleZ2 / scaleZ1) : 0,
                     meshAVerts: meshA ? meshA.vertexCount : 0,
                     meshBVerts: meshB ? meshB.vertexCount : 0,
                     heavyCount,
                     cloudCount: cSum ? cSum.count : 0,
                     projLen: proj ? proj.values.length : 0,
                     camV: parsed.v,
+                    hasFocalLength: Number.isFinite(parsed.focalLength),
                     imported,
-                    hitFound: !!hit || cSum.count === 64,
+                    orientOk: orientOk === vA,
+                    orientCenterDiff: Math.hypot(camAfterOrient.center[0], camAfterOrient.center[1], camAfterOrient.center[2]),
+                    pocket1Id: hitPocket1 && hitPocket1.categories && hitPocket1.categories.pocket ? hitPocket1.categories.pocket.id : null,
+                    offHitCloud: hitOff ? hitOff.cloudId : null,
+                    offHitIdx: hitOff ? hitOff.index : -1,
+                    offChanged: offSnap1.hash !== offSnap2.hash,
+                    statsWithTwo,
+                    v2DisposedPrev,
+                    statsAfterDispose,
+                    cfgRemainingA,
+                    cfgRemainingB,
                     glErr,
                 };
-            }""")
-
-            browser.close()
+            })()""",
+        )
     finally:
+        if ws and ws.s:
+            try:
+                ws.s.close()
+            except Exception:
+                pass
+        if proc:
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+        shutil.rmtree(profile, ignore_errors=True)
         httpd.shutdown()
+        httpd.server_close()
 
-    assert not errors, f"Browser/console errors: {errors}"
+    assert not res["errors"], f"Browser/console errors: {res['errors']}"
     assert res["occAfterOpaque"] == res["occRecolour"] and res["occAfterGlass"] == res["occRecolour"], (
         f"Expected 0 extra occAllocs from layers, got base={res['occRecolour']}, opaque={res['occAfterOpaque']}, glass={res['occAfterGlass']}"
     )
@@ -231,13 +364,25 @@ def main():
     assert res["cloudCount"] == 64 and res["projLen"] == res["meshAVerts"], "Point cloud & projection count mismatch"
     assert res["projSnap"]["hash"] != res["cloudSnap"]["hash"], "Projected surface colormap must alter pixels"
     assert res["tubeSnap"]["nonBg"] > 50, "Tube style with translucent surface + point cloud must render visible pixels"
-    assert res["hideCartSnap"]["nonBg"] > 50, "Standalone hideCartoon render must still draw visible surface/cloud"
-    assert res["imported"] and res["camV"] == 1, "Camera JSON round-trip failed"
+    assert res["orientOk"] and res["orientCenterDiff"] > 5.0 and res["pocket1Id"] == 1, (
+        f"H1 orientToPocket / pocket pick failed: ok={res['orientOk']} diff={res['orientCenterDiff']} pocketId={res['pocket1Id']}"
+    )
+    assert res["offHitCloud"] == "offc" and res["offHitIdx"] == 0, f"H3 off-centre pick failed: {res['offHitCloud']}#{res['offHitIdx']}"
+    assert res["offChanged"], "H4 cloud replacement did not alter rendered pixels"
+    assert res["hideCartZ1"]["nonBg"] > 50 and res["hideCartZ2"]["nonBg"] > res["hideCartZ1"]["nonBg"] * 1.4 and abs(res["scaleRatio"] - 2.0) < 1e-4, (
+        f"H2 standalone zoom scaling failed: ratio={res['scaleRatio']} z1={res['hideCartZ1']} z2={res['hideCartZ2']}"
+    )
+    c = res["hideCartZ1"]["corner"]
+    assert c and abs(c[0] - 16) <= 3 and abs(c[1] - 32) <= 3 and abs(c[2] - 48) <= 3, f"L1 custom background color lost: {c}"
+    assert res["imported"] and res["camV"] == 1 and res["hasFocalLength"], "Camera JSON round-trip failed"
+    assert 2 <= res["statsWithTwo"]["fboCount"] <= 4, f"M8 size-bucketed FBO pool unexpected count: {res['statsWithTwo']}"
+    assert res["v2DisposedPrev"], "M10 remount did not dispose previous viewer"
+    assert res["statsAfterDispose"]["cloudCount"] == 0 and res["statsAfterDispose"]["meshLruCount"] == 0 and not res["statsAfterDispose"]["hasFbo"], (
+        f"M10 GPU resources leaked after dispose: {res['statsAfterDispose']}"
+    )
+    assert not res["cfgRemainingA"] and not res["cfgRemainingB"], "M10 py2dmol_configs entry not cleaned on dispose"
     assert res["glErr"] == 0, f"Expected WebGL gl.getError() === 0, got {res['glErr']}"
-    print("PASS WebGL2 idle zero-burden (layers add 0 occAllocs & 0 idle FBOs)")
-    print("PASS Mode A & Mode B Gaussian surface opaque + Fresnel/peel rendering")
-    print("PASS P2Rank PointCloud shapes, categories, scalar filter, projection & Tube interop")
-    print("PASS Standalone hideCartoon render, Camera JSON round-trip & clean clear")
+    print("PASS WebGL2 idle zero-burden, H1/H2/H3/H4, M8 MSAA/FBO pool, M10 dispose & L1 bg")
     print("layers_browser: ok")
 
 

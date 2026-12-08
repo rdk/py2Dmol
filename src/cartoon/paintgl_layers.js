@@ -38,7 +38,7 @@ uniform float uFL;
 
 out vec3 vNorm;
 out vec4 vEnc;
-out float vResId;
+flat out float vResId;
 out vec2 vProj;
 out float vZv;
 invariant gl_Position;
@@ -114,7 +114,7 @@ ${COLORMAP_GLSL}
 
 in vec3 vNorm;
 in vec4 vEnc;
-in float vResId;
+flat in float vResId;
 in vec2 vProj;
 in float vZv;
 
@@ -165,7 +165,7 @@ void main() {
       baseCol = texelFetch(uResPalTex, ivec2(rid & 255, rid >> 8), 0).rgb;
     }
   } else if (uColorMode == 2) {
-    if (vProj.y > 0.5 && vProj.x == vProj.x) {
+    if (vProj.y > 0.5 && !isnan(vProj.x) && !isinf(vProj.x)) {
       float span = max(1e-6, uValMax - uValMin);
       baseCol = sampleColormap(uCmap, (vProj.x - uValMin) / span);
     } else {
@@ -339,7 +339,7 @@ void main() {
     float spec = pow(max(0.0, reflect(-lit, sn).z), 22.0) * 0.25;
     litMul = vec3(0.42 + 0.58 * ndl) + vec3(spec);
     zFrag = vZv + nz * vRadEffA;
-    alphaMul = smoothstep(1.0, 0.88, r);
+    alphaMul = (uOpacity >= 0.995) ? 1.0 : smoothstep(1.0, 0.88, r);
   } else if (uShape == 1 || uShape == 2) {
     float rim = smoothstep(1.0, 0.72, r);
     alphaMul = rim;
@@ -361,7 +361,7 @@ void main() {
   vec3 col = uSolidCol;
   float a = uOpacity * alphaMul;
   if (uColorMode == 1) {
-    if (vVal == vVal) {
+    if (!isnan(vVal) && !isinf(vVal)) {
       float span = max(1e-6, uValMax - uValMin);
       col = sampleColormap(uCmap, (vVal - uValMin) / span);
     } else {
@@ -385,17 +385,18 @@ let stLastEpoch = -1;
 let handlesGl = null;
 let progSurf = null;
 let progPoints = null;
+let progsFailed = false;
 let surfLocs = null;
 let pointLocs = null;
 let quadCornerVbo = null;
 let unitDummyCatTex = null;
 let unitDummyDepthTex = null;
 
-// Single-sample offscreen scene target & translucent peel buffers (zero occAllocs!)
-let fboW = 0, fboH = 0;
-let layerFbo = null, layerColorTex = null, layerDepthTex = null;
-let surfFrontFbo = null, surfFrontDepthTex = null, surfFrontDummyCol = null;
-let peelDepthFbo = null, peelDepthTex = null, peelDummyCol = null;
+// Size-bucketed offscreen scene targets (optional MSAA + resolved single-sample) & peel buffers
+const MAX_FBO_BUCKETS = 4;
+const fboPool = new Map();
+const fboByHandle = new WeakMap();
+let lastBucketKey = null;
 
 let meshGlMap = new WeakMap();
 const meshGlLru = [];
@@ -403,8 +404,27 @@ const MAX_MESH_GL_LRU = 16;
 
 const cloudGlMap = new Map();
 const resPalMap = new Map();
+const activeOwners = new Set();
+let ownerIdMap = new WeakMap();
+let ownerSeq = 0;
 
 let resetHookRegistered = false;
+
+function _deleteFboBucket(glNow, b) {
+    if (!b || !glNow) return;
+    try { if (b.msaaFbo) glNow.deleteFramebuffer(b.msaaFbo); } catch (_) {}
+    try { if (b.msaaColRb) glNow.deleteRenderbuffer(b.msaaColRb); } catch (_) {}
+    try { if (b.msaaDepthRb) glNow.deleteRenderbuffer(b.msaaDepthRb); } catch (_) {}
+    try { if (b.fbo) glNow.deleteFramebuffer(b.fbo); } catch (_) {}
+    try { if (b.colorTex) glNow.deleteTexture(b.colorTex); } catch (_) {}
+    try { if (b.depthTex) glNow.deleteTexture(b.depthTex); } catch (_) {}
+    try { if (b.frontFbo) glNow.deleteFramebuffer(b.frontFbo); } catch (_) {}
+    try { if (b.frontDepthTex) glNow.deleteTexture(b.frontDepthTex); } catch (_) {}
+    try { if (b.frontDummyCol) glNow.deleteRenderbuffer(b.frontDummyCol); } catch (_) {}
+    try { if (b.peelFbo) glNow.deleteFramebuffer(b.peelFbo); } catch (_) {}
+    try { if (b.peelDepthTex) glNow.deleteTexture(b.peelDepthTex); } catch (_) {}
+    try { if (b.peelDummyCol) glNow.deleteRenderbuffer(b.peelDummyCol); } catch (_) {}
+}
 
 function _deleteAllResources(glNow) {
     const canDel = !!(glNow && handlesGl === glNow && (typeof glNow.isContextLost !== 'function' || !glNow.isContextLost()));
@@ -414,14 +434,8 @@ function _deleteAllResources(glNow) {
         if (quadCornerVbo) try { glNow.deleteBuffer(quadCornerVbo); } catch (_) {}
         if (unitDummyCatTex) try { glNow.deleteTexture(unitDummyCatTex); } catch (_) {}
         if (unitDummyDepthTex) try { glNow.deleteTexture(unitDummyDepthTex); } catch (_) {}
-        for (const f of [layerFbo, surfFrontFbo, peelDepthFbo]) {
-            if (f) try { glNow.deleteFramebuffer(f); } catch (_) {}
-        }
-        for (const t of [layerColorTex, layerDepthTex, surfFrontDepthTex, peelDepthTex]) {
-            if (t) try { glNow.deleteTexture(t); } catch (_) {}
-        }
-        for (const rb of [surfFrontDummyCol, peelDummyCol]) {
-            if (rb) try { glNow.deleteRenderbuffer(rb); } catch (_) {}
+        for (const b of fboPool.values()) {
+            _deleteFboBucket(glNow, b);
         }
         for (const rec of meshGlLru) {
             _deleteMeshRec(glNow, rec);
@@ -434,16 +448,15 @@ function _deleteAllResources(glNow) {
         }
     }
     handlesGl = null;
-    progSurf = null; progPoints = null; surfLocs = null; pointLocs = null;
+    progSurf = null; progPoints = null; progsFailed = false; surfLocs = null; pointLocs = null;
     quadCornerVbo = null; unitDummyCatTex = null; unitDummyDepthTex = null;
-    fboW = 0; fboH = 0;
-    layerFbo = null; layerColorTex = null; layerDepthTex = null;
-    surfFrontFbo = null; surfFrontDepthTex = null; surfFrontDummyCol = null;
-    peelDepthFbo = null; peelDepthTex = null; peelDummyCol = null;
+    fboPool.clear();
+    lastBucketKey = null;
     meshGlMap = new WeakMap();
     meshGlLru.length = 0;
     cloudGlMap.clear();
     resPalMap.clear();
+    activeOwners.clear();
 }
 
 function _deleteMeshRec(gl, rec) {
@@ -491,82 +504,87 @@ function _syncEpoch(B) {
 
 function _ensurePrograms(B, gl) {
     handlesGl = gl;
+    if (progsFailed) return false;
     if (!progSurf) {
         const res = B.linkProgs([['layersSurf', SURF_VS, _buildSurfFS(B.CLIP_GLSL)]], true);
-        if (res && res.prog) {
-            progSurf = res.prog;
-            surfLocs = {
-                uRot: gl.getUniformLocation(progSurf, 'uRot'),
-                uShift: gl.getUniformLocation(progSurf, 'uShift'),
-                uSize: gl.getUniformLocation(progSurf, 'uSize'),
-                uZRange: gl.getUniformLocation(progSurf, 'uZRange'),
-                uScale: gl.getUniformLocation(progSurf, 'uScale'),
-                uPersp: gl.getUniformLocation(progSurf, 'uPersp'),
-                uFL: gl.getUniformLocation(progSurf, 'uFL'),
-                uViewportOrg: gl.getUniformLocation(progSurf, 'uViewportOrg'),
-                uClipNear: gl.getUniformLocation(progSurf, 'uClipNear'),
-                uClipFar: gl.getUniformLocation(progSurf, 'uClipFar'),
-                uClipFade: gl.getUniformLocation(progSurf, 'uClipFade'),
-                uZOnly: gl.getUniformLocation(progSurf, 'uZOnly'),
-                uColorMode: gl.getUniformLocation(progSurf, 'uColorMode'),
-                uSurfStyle: gl.getUniformLocation(progSurf, 'uSurfStyle'),
-                uCmap: gl.getUniformLocation(progSurf, 'uCmap'),
-                uOpacity: gl.getUniformLocation(progSurf, 'uOpacity'),
-                uValMin: gl.getUniformLocation(progSurf, 'uValMin'),
-                uValMax: gl.getUniformLocation(progSurf, 'uValMax'),
-                uSolidCol: gl.getUniformLocation(progSurf, 'uSolidCol'),
-                uResPalTex: gl.getUniformLocation(progSurf, 'uResPalTex'),
-                uFrontDepthTex: gl.getUniformLocation(progSurf, 'uFrontDepthTex'),
-                uPeelDepthTex: gl.getUniformLocation(progSurf, 'uPeelDepthTex'),
-                aPos: gl.getAttribLocation(progSurf, 'aPos'),
-                aNormOct: gl.getAttribLocation(progSurf, 'aNormOct'),
-                aEnc: gl.getAttribLocation(progSurf, 'aEnc'),
-                aResId: gl.getAttribLocation(progSurf, 'aResId'),
-                aProj: gl.getAttribLocation(progSurf, 'aProj'),
-            };
+        if (!res || !res.prog) {
+            progsFailed = true;
+            return false;
         }
+        progSurf = res.prog;
+        surfLocs = {
+            uRot: gl.getUniformLocation(progSurf, 'uRot'),
+            uShift: gl.getUniformLocation(progSurf, 'uShift'),
+            uSize: gl.getUniformLocation(progSurf, 'uSize'),
+            uZRange: gl.getUniformLocation(progSurf, 'uZRange'),
+            uScale: gl.getUniformLocation(progSurf, 'uScale'),
+            uPersp: gl.getUniformLocation(progSurf, 'uPersp'),
+            uFL: gl.getUniformLocation(progSurf, 'uFL'),
+            uViewportOrg: gl.getUniformLocation(progSurf, 'uViewportOrg'),
+            uClipNear: gl.getUniformLocation(progSurf, 'uClipNear'),
+            uClipFar: gl.getUniformLocation(progSurf, 'uClipFar'),
+            uClipFade: gl.getUniformLocation(progSurf, 'uClipFade'),
+            uZOnly: gl.getUniformLocation(progSurf, 'uZOnly'),
+            uColorMode: gl.getUniformLocation(progSurf, 'uColorMode'),
+            uSurfStyle: gl.getUniformLocation(progSurf, 'uSurfStyle'),
+            uCmap: gl.getUniformLocation(progSurf, 'uCmap'),
+            uOpacity: gl.getUniformLocation(progSurf, 'uOpacity'),
+            uValMin: gl.getUniformLocation(progSurf, 'uValMin'),
+            uValMax: gl.getUniformLocation(progSurf, 'uValMax'),
+            uSolidCol: gl.getUniformLocation(progSurf, 'uSolidCol'),
+            uResPalTex: gl.getUniformLocation(progSurf, 'uResPalTex'),
+            uFrontDepthTex: gl.getUniformLocation(progSurf, 'uFrontDepthTex'),
+            uPeelDepthTex: gl.getUniformLocation(progSurf, 'uPeelDepthTex'),
+            aPos: gl.getAttribLocation(progSurf, 'aPos'),
+            aNormOct: gl.getAttribLocation(progSurf, 'aNormOct'),
+            aEnc: gl.getAttribLocation(progSurf, 'aEnc'),
+            aResId: gl.getAttribLocation(progSurf, 'aResId'),
+            aProj: gl.getAttribLocation(progSurf, 'aProj'),
+        };
     }
     if (!progPoints) {
         const resP = B.linkProgs([['layersPoints', POINT_VS, _buildPointFS(B.CLIP_GLSL)]], true);
-        if (resP && resP.prog) {
-            progPoints = resP.prog;
-            pointLocs = {
-                uRot: gl.getUniformLocation(progPoints, 'uRot'),
-                uShift: gl.getUniformLocation(progPoints, 'uShift'),
-                uSize: gl.getUniformLocation(progPoints, 'uSize'),
-                uZRange: gl.getUniformLocation(progPoints, 'uZRange'),
-                uScale: gl.getUniformLocation(progPoints, 'uScale'),
-                uPersp: gl.getUniformLocation(progPoints, 'uPersp'),
-                uFL: gl.getUniformLocation(progPoints, 'uFL'),
-                uPxScale: gl.getUniformLocation(progPoints, 'uPxScale'),
-                uSizeScale: gl.getUniformLocation(progPoints, 'uSizeScale'),
-                uSpace: gl.getUniformLocation(progPoints, 'uSpace'),
-                uColorMode: gl.getUniformLocation(progPoints, 'uColorMode'),
-                uFilterOn: gl.getUniformLocation(progPoints, 'uFilterOn'),
-                uFilterMin: gl.getUniformLocation(progPoints, 'uFilterMin'),
-                uFilterMax: gl.getUniformLocation(progPoints, 'uFilterMax'),
-                uViewportOrg: gl.getUniformLocation(progPoints, 'uViewportOrg'),
-                uClipNear: gl.getUniformLocation(progPoints, 'uClipNear'),
-                uClipFar: gl.getUniformLocation(progPoints, 'uClipFar'),
-                uClipFade: gl.getUniformLocation(progPoints, 'uClipFade'),
-                uShape: gl.getUniformLocation(progPoints, 'uShape'),
-                uCmap: gl.getUniformLocation(progPoints, 'uCmap'),
-                uWriteDepth: gl.getUniformLocation(progPoints, 'uWriteDepth'),
-                uValMin: gl.getUniformLocation(progPoints, 'uValMin'),
-                uValMax: gl.getUniformLocation(progPoints, 'uValMax'),
-                uOpacity: gl.getUniformLocation(progPoints, 'uOpacity'),
-                uSolidCol: gl.getUniformLocation(progPoints, 'uSolidCol'),
-                uCatPalTex: gl.getUniformLocation(progPoints, 'uCatPalTex'),
-                aCorner: gl.getAttribLocation(progPoints, 'aCorner'),
-                aPos: gl.getAttribLocation(progPoints, 'aPos'),
-                aRad: gl.getAttribLocation(progPoints, 'aRad'),
-                aVal: gl.getAttribLocation(progPoints, 'aVal'),
-                aFilterVal: gl.getAttribLocation(progPoints, 'aFilterVal'),
-                aCatSlot: gl.getAttribLocation(progPoints, 'aCatSlot'),
-                aCol: gl.getAttribLocation(progPoints, 'aCol'),
-                aNorm: gl.getAttribLocation(progPoints, 'aNorm'),
-            };
+        if (!resP || !resP.prog) {
+            progsFailed = true;
+            return false;
         }
+        progPoints = resP.prog;
+        pointLocs = {
+            uRot: gl.getUniformLocation(progPoints, 'uRot'),
+            uShift: gl.getUniformLocation(progPoints, 'uShift'),
+            uSize: gl.getUniformLocation(progPoints, 'uSize'),
+            uZRange: gl.getUniformLocation(progPoints, 'uZRange'),
+            uScale: gl.getUniformLocation(progPoints, 'uScale'),
+            uPersp: gl.getUniformLocation(progPoints, 'uPersp'),
+            uFL: gl.getUniformLocation(progPoints, 'uFL'),
+            uPxScale: gl.getUniformLocation(progPoints, 'uPxScale'),
+            uSizeScale: gl.getUniformLocation(progPoints, 'uSizeScale'),
+            uSpace: gl.getUniformLocation(progPoints, 'uSpace'),
+            uColorMode: gl.getUniformLocation(progPoints, 'uColorMode'),
+            uFilterOn: gl.getUniformLocation(progPoints, 'uFilterOn'),
+            uFilterMin: gl.getUniformLocation(progPoints, 'uFilterMin'),
+            uFilterMax: gl.getUniformLocation(progPoints, 'uFilterMax'),
+            uViewportOrg: gl.getUniformLocation(progPoints, 'uViewportOrg'),
+            uClipNear: gl.getUniformLocation(progPoints, 'uClipNear'),
+            uClipFar: gl.getUniformLocation(progPoints, 'uClipFar'),
+            uClipFade: gl.getUniformLocation(progPoints, 'uClipFade'),
+            uShape: gl.getUniformLocation(progPoints, 'uShape'),
+            uCmap: gl.getUniformLocation(progPoints, 'uCmap'),
+            uWriteDepth: gl.getUniformLocation(progPoints, 'uWriteDepth'),
+            uValMin: gl.getUniformLocation(progPoints, 'uValMin'),
+            uValMax: gl.getUniformLocation(progPoints, 'uValMax'),
+            uOpacity: gl.getUniformLocation(progPoints, 'uOpacity'),
+            uSolidCol: gl.getUniformLocation(progPoints, 'uSolidCol'),
+            uCatPalTex: gl.getUniformLocation(progPoints, 'uCatPalTex'),
+            aCorner: gl.getAttribLocation(progPoints, 'aCorner'),
+            aPos: gl.getAttribLocation(progPoints, 'aPos'),
+            aRad: gl.getAttribLocation(progPoints, 'aRad'),
+            aVal: gl.getAttribLocation(progPoints, 'aVal'),
+            aFilterVal: gl.getAttribLocation(progPoints, 'aFilterVal'),
+            aCatSlot: gl.getAttribLocation(progPoints, 'aCatSlot'),
+            aCol: gl.getAttribLocation(progPoints, 'aCol'),
+            aNorm: gl.getAttribLocation(progPoints, 'aNorm'),
+        };
     }
     if (!quadCornerVbo) {
         quadCornerVbo = gl.createBuffer();
@@ -631,36 +649,78 @@ function _ensureDepthFbo(gl, fbo, depthTex, dummyCol, w, h) {
     return { f, dt, colRb };
 }
 
-function _ensureSceneFbo(gl, w, h) {
-    if (layerFbo && fboW === w && fboH === h) return layerFbo;
-    if (layerFbo) try { gl.deleteFramebuffer(layerFbo); } catch (_) {}
-    if (layerColorTex) try { gl.deleteTexture(layerColorTex); } catch (_) {}
-    if (layerDepthTex) try { gl.deleteTexture(layerDepthTex); } catch (_) {}
-    fboW = w;
-    fboH = h;
-    layerFbo = gl.createFramebuffer();
-    layerColorTex = _makeNearestTex(gl, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, w, h);
-    layerDepthTex = _makeNearestTex(gl, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, w, h);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, layerFbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, layerColorTex, 0);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, layerDepthTex, 0);
-    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-
-    // Clear stale peel targets so they re-allocate lazily when translucent surface actually draws
-    if (surfFrontFbo) { try { gl.deleteFramebuffer(surfFrontFbo); gl.deleteTexture(surfFrontDepthTex); if (surfFrontDummyCol) gl.deleteRenderbuffer(surfFrontDummyCol); } catch (_) {} surfFrontFbo = null; surfFrontDepthTex = null; surfFrontDummyCol = null; }
-    if (peelDepthFbo) { try { gl.deleteFramebuffer(peelDepthFbo); gl.deleteTexture(peelDepthTex); if (peelDummyCol) gl.deleteRenderbuffer(peelDummyCol); } catch (_) {} peelDepthFbo = null; peelDepthTex = null; peelDummyCol = null; }
-    return layerFbo;
+function _ensureSceneFbo(gl, w, h, wantMsaa) {
+    const key = `${w}x${h}`;
+    let b = fboPool.get(key);
+    if (b) {
+        fboPool.delete(key);
+        fboPool.set(key, b);
+    } else {
+        const fbo = gl.createFramebuffer();
+        const colorTex = _makeNearestTex(gl, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, w, h);
+        const depthTex = _makeNearestTex(gl, gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, w, h);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, colorTex, 0);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depthTex, 0);
+        gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            try { gl.deleteFramebuffer(fbo); gl.deleteTexture(colorTex); gl.deleteTexture(depthTex); } catch (_) {}
+            return null;
+        }
+        let msaaFbo = null, msaaColRb = null, msaaDepthRb = null, samples = 0;
+        const maxSamples = wantMsaa && typeof gl.renderbufferStorageMultisample === 'function'
+            ? (gl.getParameter(gl.MAX_SAMPLES) | 0) : 0;
+        const targetSamples = Math.min(4, maxSamples);
+        if (targetSamples >= 2) {
+            msaaFbo = gl.createFramebuffer();
+            msaaColRb = gl.createRenderbuffer();
+            msaaDepthRb = gl.createRenderbuffer();
+            gl.bindRenderbuffer(gl.RENDERBUFFER, msaaColRb);
+            gl.renderbufferStorageMultisample(gl.RENDERBUFFER, targetSamples, gl.RGBA8, w, h);
+            gl.bindRenderbuffer(gl.RENDERBUFFER, msaaDepthRb);
+            gl.renderbufferStorageMultisample(gl.RENDERBUFFER, targetSamples, gl.DEPTH_COMPONENT24, w, h);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, msaaFbo);
+            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, msaaColRb);
+            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, msaaDepthRb);
+            gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+            if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE) {
+                samples = targetSamples;
+            } else {
+                try { gl.deleteFramebuffer(msaaFbo); gl.deleteRenderbuffer(msaaColRb); gl.deleteRenderbuffer(msaaDepthRb); } catch (_) {}
+                msaaFbo = null; msaaColRb = null; msaaDepthRb = null; samples = 0;
+            }
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        b = {
+            key, w, h, fbo, colorTex, depthTex,
+            msaaFbo, msaaColRb, msaaDepthRb, samples,
+            frontFbo: null, frontDepthTex: null, frontDummyCol: null,
+            peelFbo: null, peelDepthTex: null, peelDummyCol: null,
+        };
+        fboPool.set(key, b);
+        fboByHandle.set(fbo, b);
+        if (msaaFbo) fboByHandle.set(msaaFbo, b);
+        while (fboPool.size > MAX_FBO_BUCKETS) {
+            const oldestKey = fboPool.keys().next().value;
+            if (oldestKey === key) break;
+            const oldB = fboPool.get(oldestKey);
+            fboPool.delete(oldestKey);
+            _deleteFboBucket(gl, oldB);
+        }
+    }
+    lastBucketKey = key;
+    return b;
 }
 
-function _ensurePeelFbos(gl, w, h) {
-    if (!surfFrontFbo) {
-        const s = _ensureDepthFbo(gl, null, null, null, w, h);
-        surfFrontFbo = s.f; surfFrontDepthTex = s.dt; surfFrontDummyCol = s.colRb;
+function _ensurePeelFbos(gl, b) {
+    if (!b.frontFbo) {
+        const s = _ensureDepthFbo(gl, null, null, null, b.w, b.h);
+        b.frontFbo = s.f; b.frontDepthTex = s.dt; b.frontDummyCol = s.colRb;
     }
-    if (!peelDepthFbo) {
-        const p = _ensureDepthFbo(gl, null, null, null, w, h);
-        peelDepthFbo = p.f; peelDepthTex = p.dt; peelDummyCol = p.colRb;
+    if (!b.peelFbo) {
+        const p = _ensureDepthFbo(gl, null, null, null, b.w, b.h);
+        b.peelFbo = p.f; b.peelDepthTex = p.dt; b.peelDummyCol = p.colRb;
     }
 }
 
@@ -693,30 +753,39 @@ function _surfColorModeIndex(name) {
     return 0;
 }
 
-function _parseCssRgb255(col) {
-    if (!col) return [185, 195, 210];
-    if (typeof col === 'object' && col.r !== undefined) {
-        return [col.r | 0, col.g | 0, col.b | 0];
+function _parseCssRgb255(col, fallback) {
+    const def = fallback || [185, 195, 210];
+    if (!col) return def;
+    if (typeof col === 'object' && !Array.isArray(col) && col.r !== undefined) {
+        return [Math.round(col.r), Math.round(col.g), Math.round(col.b)];
     }
     if (Array.isArray(col) && col.length >= 3) {
         const s = (col[0] <= 1 && col[1] <= 1 && col[2] <= 1) ? 255 : 1;
         return [Math.round(col[0] * s), Math.round(col[1] * s), Math.round(col[2] * s)];
     }
     if (typeof col === 'string') {
-        const m = col.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-        if (m) return [+m[1], +m[2], +m[3]];
-        const hx = col.trim().match(/^#([0-9a-f]{6})$/i);
+        const s = col.trim().toLowerCase();
+        if (s === 'black') return [0, 0, 0];
+        if (s === 'white') return [255, 255, 255];
+        const m = s.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/);
+        if (m) return [Math.round(+m[1]), Math.round(+m[2]), Math.round(+m[3])];
+        const hx3 = s.match(/^#([0-9a-f]{3})$/i);
+        if (hx3) {
+            const h = hx3[1];
+            return [parseInt(h[0] + h[0], 16), parseInt(h[1] + h[1], 16), parseInt(h[2] + h[2], 16)];
+        }
+        const hx = s.match(/^#([0-9a-f]{6})(?:[0-9a-f]{2})?$/i);
         if (hx) {
             const n = parseInt(hx[1], 16);
             return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
         }
     }
-    return [185, 195, 210];
+    return def;
 }
 
 function _syncResPaletteTex(gl, renderer) {
     const n = (renderer && renderer.coords) ? renderer.coords.length : 1;
-    const cols = renderer && (renderer._effectiveColorMode === 'plddt' || renderer.colorMode === 'plddt' || renderer.colorMode === 'deepmind')
+    const cols = renderer && (renderer.colorMode === 'plddt' || renderer.colorMode === 'deepmind')
         ? renderer.plddtColors : renderer && renderer.colors;
     const sig = `${n}:${renderer && renderer.currentObjectName}:${renderer && renderer.currentFrame}:${renderer && renderer.colorMode}:${renderer && renderer.ssPalette}:${cols ? cols.length : 0}`;
     let rec = resPalMap.get(renderer);
@@ -753,7 +822,7 @@ function _syncResPaletteTex(gl, renderer) {
     return rec.tex;
 }
 
-function _ensureMeshBuffers(gl, mesh, surfState) {
+function _ensureMeshBuffers(gl, mesh, surfState, renderer) {
     let rec = meshGlMap.get(mesh);
     if (!rec) {
         const vboPos = gl.createBuffer();
@@ -791,7 +860,9 @@ function _ensureMeshBuffers(gl, mesh, surfState) {
             idxCount: mesh.indices.length,
             projValsRef: null,
             hasProj: false,
+            owners: new Set(),
         };
+        if (renderer) rec.owners.add(renderer);
         meshGlMap.set(mesh, rec);
         meshGlLru.push(rec);
         while (meshGlLru.length > MAX_MESH_GL_LRU) {
@@ -802,6 +873,7 @@ function _ensureMeshBuffers(gl, mesh, surfState) {
             }
         }
     } else {
+        if (renderer && rec.owners) rec.owners.add(renderer);
         const idx = meshGlLru.indexOf(rec);
         if (idx >= 0 && idx < meshGlLru.length - 1) {
             meshGlLru.splice(idx, 1);
@@ -847,9 +919,18 @@ function _ensureMeshBuffers(gl, mesh, surfState) {
     return rec;
 }
 
+function _ownerTag(renderer) {
+    if (!renderer || typeof renderer !== 'object') return 'anon';
+    let tag = ownerIdMap.get(renderer);
+    if (!tag) {
+        tag = `${renderer.viewerId || 'r'}#${++ownerSeq}`;
+        ownerIdMap.set(renderer, tag);
+    }
+    return tag;
+}
+
 function _ownerKey(renderer, cid) {
-    const id = renderer && renderer.viewerId ? renderer.viewerId : 'r';
-    return `${id}:${cid}`;
+    return `${_ownerTag(renderer)}:${cid}`;
 }
 
 function _syncCloudGl(gl, renderer, cloud) {
@@ -858,6 +939,7 @@ function _syncCloudGl(gl, renderer, cloud) {
     if (!rec) {
         rec = {
             key: k,
+            owner: renderer,
             geomVersion: -1,
             palVersion: -1,
             vao: gl.createVertexArray(),
@@ -872,6 +954,12 @@ function _syncCloudGl(gl, renderer, cloud) {
             activeChannel: null,
             filterChannel: null,
             activeCategory: null,
+            hasRadArray: false,
+            hasColArray: false,
+            hasNormArray: false,
+            hasValArray: false,
+            hasFltArray: false,
+            hasCatArray: false,
         };
         cloudGlMap.set(k, rec);
     }
@@ -901,27 +989,33 @@ function _syncCloudGl(gl, renderer, cloud) {
         bindInst(pointLocs.aPos, rec.vboPos, cloud.positions, 3, gl.FLOAT, false);
         if (cloud.radii) {
             bindInst(pointLocs.aRad, rec.vboRad, cloud.radii, 1, gl.FLOAT, false);
-        } else if (pointLocs.aRad >= 0) {
-            gl.disableVertexAttribArray(pointLocs.aRad);
-            gl.vertexAttrib1f(pointLocs.aRad, cloud.radius);
+            rec.hasRadArray = true;
+        } else {
+            if (pointLocs.aRad >= 0) gl.disableVertexAttribArray(pointLocs.aRad);
+            rec.hasRadArray = false;
         }
         if (cloud.colors) {
             bindInst(pointLocs.aCol, rec.vboCol, cloud.colors, 4, gl.UNSIGNED_BYTE, true);
-        } else if (pointLocs.aCol >= 0) {
-            gl.disableVertexAttribArray(pointLocs.aCol);
-            gl.vertexAttrib4f(pointLocs.aCol, 1, 1, 1, 1);
+            rec.hasColArray = true;
+        } else {
+            if (pointLocs.aCol >= 0) gl.disableVertexAttribArray(pointLocs.aCol);
+            rec.hasColArray = false;
         }
         if (cloud.normals) {
             bindInst(pointLocs.aNorm, rec.vboNorm, cloud.normals, 3, gl.FLOAT, false);
-        } else if (pointLocs.aNorm >= 0) {
-            gl.disableVertexAttribArray(pointLocs.aNorm);
-            gl.vertexAttrib3f(pointLocs.aNorm, 0, 0, 1);
+            rec.hasNormArray = true;
+        } else {
+            if (pointLocs.aNorm >= 0) gl.disableVertexAttribArray(pointLocs.aNorm);
+            rec.hasNormArray = false;
         }
         gl.bindVertexArray(null);
         rec.geomVersion = cloud.geomVersion;
         rec.activeChannel = null;
         rec.filterChannel = null;
         rec.activeCategory = null;
+        rec.hasValArray = false;
+        rec.hasFltArray = false;
+        rec.hasCatArray = false;
     }
 
     if (rec.activeChannel !== cloud.activeChannel) {
@@ -932,9 +1026,10 @@ function _syncCloudGl(gl, renderer, cloud) {
             gl.enableVertexAttribArray(pointLocs.aVal);
             gl.vertexAttribPointer(pointLocs.aVal, 1, gl.FLOAT, false, 0, 0);
             gl.vertexAttribDivisor(pointLocs.aVal, 1);
-        } else if (pointLocs.aVal >= 0) {
-            gl.disableVertexAttribArray(pointLocs.aVal);
-            gl.vertexAttrib1f(pointLocs.aVal, 0);
+            rec.hasValArray = true;
+        } else {
+            if (pointLocs.aVal >= 0) gl.disableVertexAttribArray(pointLocs.aVal);
+            rec.hasValArray = false;
         }
         gl.bindVertexArray(null);
         rec.activeChannel = cloud.activeChannel;
@@ -948,9 +1043,10 @@ function _syncCloudGl(gl, renderer, cloud) {
             gl.enableVertexAttribArray(pointLocs.aFilterVal);
             gl.vertexAttribPointer(pointLocs.aFilterVal, 1, gl.FLOAT, false, 0, 0);
             gl.vertexAttribDivisor(pointLocs.aFilterVal, 1);
-        } else if (pointLocs.aFilterVal >= 0) {
-            gl.disableVertexAttribArray(pointLocs.aFilterVal);
-            gl.vertexAttrib1f(pointLocs.aFilterVal, 0);
+            rec.hasFltArray = true;
+        } else {
+            if (pointLocs.aFilterVal >= 0) gl.disableVertexAttribArray(pointLocs.aFilterVal);
+            rec.hasFltArray = false;
         }
         gl.bindVertexArray(null);
         rec.filterChannel = cloud.filterChannel;
@@ -964,9 +1060,10 @@ function _syncCloudGl(gl, renderer, cloud) {
             gl.enableVertexAttribArray(pointLocs.aCatSlot);
             gl.vertexAttribPointer(pointLocs.aCatSlot, 1, gl.FLOAT, false, 0, 0);
             gl.vertexAttribDivisor(pointLocs.aCatSlot, 1);
-        } else if (pointLocs.aCatSlot >= 0) {
-            gl.disableVertexAttribArray(pointLocs.aCatSlot);
-            gl.vertexAttrib1f(pointLocs.aCatSlot, -1.0);
+            rec.hasCatArray = true;
+        } else {
+            if (pointLocs.aCatSlot >= 0) gl.disableVertexAttribArray(pointLocs.aCatSlot);
+            rec.hasCatArray = false;
         }
         gl.bindVertexArray(null);
         rec.activeCategory = cloud.activeCategory;
@@ -982,7 +1079,7 @@ function _syncCloudGl(gl, renderer, cloud) {
             buf[s * 4] = cat.paletteRGBA[s * 4];
             buf[s * 4 + 1] = cat.paletteRGBA[s * 4 + 1];
             buf[s * 4 + 2] = cat.paletteRGBA[s * 4 + 2];
-            buf[s * 4 + 3] = cat.visible[s] ? Math.max(1, cat.paletteRGBA[s * 4 + 3]) : 0;
+            buf[s * 4 + 3] = cat.visible[s] ? Math.max(2, cat.paletteRGBA[s * 4 + 3]) : 0;
         }
         gl.activeTexture(gl.TEXTURE6);
         gl.bindTexture(gl.TEXTURE_2D, rec.catTex);
@@ -1066,6 +1163,12 @@ function _drawPointClouds(gl, B, renderer, params, targetDepthMode) {
         gl.uniform3f(pointLocs.uSolidCol, cloud.solidColor[0], cloud.solidColor[1], cloud.solidColor[2]);
 
         gl.bindVertexArray(rec.vao);
+        if (pointLocs.aRad >= 0 && !rec.hasRadArray) gl.vertexAttrib1f(pointLocs.aRad, cloud.radius);
+        if (pointLocs.aVal >= 0 && !rec.hasValArray) gl.vertexAttrib1f(pointLocs.aVal, 0.0);
+        if (pointLocs.aFilterVal >= 0 && !rec.hasFltArray) gl.vertexAttrib1f(pointLocs.aFilterVal, 0.0);
+        if (pointLocs.aCatSlot >= 0 && !rec.hasCatArray) gl.vertexAttrib1f(pointLocs.aCatSlot, -1.0);
+        if (pointLocs.aCol >= 0 && !rec.hasColArray) gl.vertexAttrib4f(pointLocs.aCol, 1.0, 1.0, 1.0, 1.0);
+        if (pointLocs.aNorm >= 0 && !rec.hasNormArray) gl.vertexAttrib3f(pointLocs.aNorm, 0.0, 0.0, 1.0);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, n);
     }
     gl.bindVertexArray(null);
@@ -1083,11 +1186,11 @@ function _bindDummyDepthSamplers(gl, setUniforms) {
     gl.activeTexture(gl.TEXTURE0);
 }
 
-function _drawSurface(gl, renderer, params) {
+function _drawSurface(gl, renderer, params, bucket) {
     const st = renderer._surfaceLayer;
     if (!st || !st.enabled || !st.mesh || !st.mesh.triCount) return;
     const mesh = st.mesh;
-    const rec = _ensureMeshBuffers(gl, mesh, st);
+    const rec = _ensureMeshBuffers(gl, mesh, st, renderer);
     const palTex = _syncResPaletteTex(gl, renderer);
     const translucent = st.opacity < 0.995 || st.style === 'fresnel' || st.style === 'glass' || st.style === 'silhouette';
 
@@ -1129,13 +1232,13 @@ function _drawSurface(gl, renderer, params) {
         return;
     }
 
-    _ensurePeelFbos(gl, params.w, params.h);
+    _ensurePeelFbos(gl, bucket);
 
-    // Pass 1: copy existing scene depth from layerFbo -> surfFrontFbo, write closest surface front depth
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, params.fbo);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, surfFrontFbo);
+    // Pass 1: copy existing scene depth from resolved scene FBO -> bucket.frontFbo, write closest surface front depth
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, bucket.fbo);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, bucket.frontFbo);
     gl.blitFramebuffer(0, 0, params.w, params.h, 0, 0, params.w, params.h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, surfFrontFbo);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bucket.frontFbo);
     gl.viewport(0, 0, params.w, params.h);
     _bindDummyDepthSamplers(gl, true);
     gl.enable(gl.DEPTH_TEST);
@@ -1147,14 +1250,14 @@ function _drawSurface(gl, renderer, params) {
     gl.drawElements(gl.TRIANGLES, rec.idxCount, rec.idxType, 0);
 
     // Pass 2: peel second surface depth layer behind dFront
-    gl.bindFramebuffer(gl.FRAMEBUFFER, peelDepthFbo);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bucket.peelFbo);
     gl.viewport(0, 0, params.w, params.h);
     gl.clearDepth(1.0);
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.depthFunc(gl.LESS);
     gl.depthMask(true);
     gl.activeTexture(gl.TEXTURE7);
-    gl.bindTexture(gl.TEXTURE_2D, surfFrontDepthTex);
+    gl.bindTexture(gl.TEXTURE_2D, bucket.frontDepthTex);
     gl.uniform1i(surfLocs.uFrontDepthTex, 7);
     gl.activeTexture(gl.TEXTURE8);
     gl.bindTexture(gl.TEXTURE_2D, unitDummyDepthTex);
@@ -1163,8 +1266,8 @@ function _drawSurface(gl, renderer, params) {
     gl.uniform1i(surfLocs.uZOnly, 2);
     gl.drawElements(gl.TRIANGLES, rec.idxCount, rec.idxType, 0);
 
-    // Pass 3: shade front shell with Beer-Lambert thickness + Fresnel + enclosure AO over layerFbo
-    gl.bindFramebuffer(gl.FRAMEBUFFER, params.fbo);
+    // Pass 3: shade front shell with Beer-Lambert thickness + Fresnel + enclosure AO over resolved scene FBO
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bucket.fbo);
     gl.viewport(0, 0, params.w, params.h);
     gl.colorMask(true, true, true, true);
     gl.depthFunc(gl.LEQUAL);
@@ -1175,10 +1278,10 @@ function _drawSurface(gl, renderer, params) {
     gl.bindTexture(gl.TEXTURE_2D, palTex);
     gl.uniform1i(surfLocs.uResPalTex, 6);
     gl.activeTexture(gl.TEXTURE7);
-    gl.bindTexture(gl.TEXTURE_2D, surfFrontDepthTex);
+    gl.bindTexture(gl.TEXTURE_2D, bucket.frontDepthTex);
     gl.uniform1i(surfLocs.uFrontDepthTex, 7);
     gl.activeTexture(gl.TEXTURE8);
-    gl.bindTexture(gl.TEXTURE_2D, peelDepthTex);
+    gl.bindTexture(gl.TEXTURE_2D, bucket.peelDepthTex);
     gl.uniform1i(surfLocs.uPeelDepthTex, 8);
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform1i(surfLocs.uZOnly, 0);
@@ -1187,7 +1290,7 @@ function _drawSurface(gl, renderer, params) {
     gl.bindVertexArray(null);
 }
 
-function _presentSceneToBackbuffer(gl, B, vx, vy, w, h) {
+function _presentSceneToBackbuffer(gl, B, bucket, vx, vy, w, h) {
     const progCopy = B.getCopyProg();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     B.setActiveViewport(vx, vy, w, h, true);
@@ -1196,7 +1299,7 @@ function _presentSceneToBackbuffer(gl, B, vx, vy, w, h) {
     gl.colorMask(true, true, true, true);
     gl.useProgram(progCopy);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, layerColorTex);
+    gl.bindTexture(gl.TEXTURE_2D, bucket.colorTex);
     gl.uniform1i(gl.getUniformLocation(progCopy, 'uSrc'), 0);
     gl.uniform2f(gl.getUniformLocation(progCopy, 'uViewportOrg'), vx, vy);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -1217,15 +1320,18 @@ function _restoreGLState(gl) {
 }
 
 function _layerExtentAt(renderer, centre) {
-    const cx = centre ? centre[0] : 0;
-    const cy = centre ? centre[1] : 0;
-    const cz = centre ? centre[2] : 0;
+    const cx = centre && Number.isFinite(centre[0]) ? centre[0] : 0;
+    const cy = centre && Number.isFinite(centre[1]) ? centre[1] : 0;
+    const cz = centre && Number.isFinite(centre[2]) ? centre[2] : 0;
     let maxR = 0;
     const st = renderer && renderer._surfaceLayer;
     if (st && st.enabled && st.mesh) {
         const mc = st.mesh.centre;
-        const d = Math.hypot(mc[0] - cx, mc[1] - cy, mc[2] - cz) + (st.mesh.radius || 0);
-        if (d > maxR) maxR = d;
+        if (mc && Number.isFinite(mc[0]) && Number.isFinite(mc[1]) && Number.isFinite(mc[2])) {
+            const mr = Number.isFinite(st.mesh.radius) ? st.mesh.radius : 0;
+            const d = Math.hypot(mc[0] - cx, mc[1] - cy, mc[2] - cz) + mr;
+            if (Number.isFinite(d) && d > maxR) maxR = d;
+        }
     }
     if (renderer && renderer._pointLayers) {
         for (const cloud of renderer._pointLayers.values()) {
@@ -1233,28 +1339,51 @@ function _layerExtentAt(renderer, centre) {
             if (!cloud.bounds) {
                 const pos = cloud.positions;
                 let lx = Infinity, ly = Infinity, lz = Infinity, hx = -Infinity, hy = -Infinity, hz = -Infinity;
+                let hasFinite = false;
                 for (let i = 0; i + 2 < pos.length; i += 3) {
                     const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+                    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+                    hasFinite = true;
                     if (x < lx) lx = x; if (x > hx) hx = x;
                     if (y < ly) ly = y; if (y > hy) hy = y;
                     if (z < lz) lz = z; if (z > hz) hz = z;
                 }
+                if (!hasFinite) continue;
                 const bx = Math.max(Math.abs(lx - cx), Math.abs(hx - cx));
                 const by = Math.max(Math.abs(ly - cy), Math.abs(hy - cy));
                 const bz = Math.max(Math.abs(lz - cz), Math.abs(hz - cz));
-                const r = Math.hypot(bx, by, bz) + cloud.radius * cloud.sizeScale + 2;
-                if (r > maxR) maxR = r;
+                const pr = (Number.isFinite(cloud.radius) ? cloud.radius : 0.8) * (Number.isFinite(cloud.sizeScale) ? cloud.sizeScale : 1.0);
+                const r = Math.hypot(bx, by, bz) + pr + 2;
+                if (Number.isFinite(r) && r > maxR) maxR = r;
             } else {
                 const b = cloud.bounds;
+                if (!Number.isFinite(b.minX) || !Number.isFinite(b.maxX)
+                    || !Number.isFinite(b.minY) || !Number.isFinite(b.maxY)
+                    || !Number.isFinite(b.minZ) || !Number.isFinite(b.maxZ)) {
+                    continue;
+                }
                 const rx = Math.max(Math.abs(b.minX - cx), Math.abs(b.maxX - cx));
                 const ry = Math.max(Math.abs(b.minY - cy), Math.abs(b.maxY - cy));
                 const rz = Math.max(Math.abs(b.minZ - cz), Math.abs(b.maxZ - cz));
-                const r = Math.hypot(rx, ry, rz) + b.maxRad + 2;
-                if (r > maxR) maxR = r;
+                const mr = Number.isFinite(b.maxRad) ? b.maxRad : 0;
+                const r = Math.hypot(rx, ry, rz) + mr + 2;
+                if (Number.isFinite(r) && r > maxR) maxR = r;
             }
         }
     }
     return maxR;
+}
+
+function _computeLayerScale(renderer, displayWidth, displayHeight, B, fr) {
+    const vp = B.getViewport();
+    const ratio = displayWidth > 0 ? vp.w / displayWidth : 1;
+    if (renderer && typeof renderer._viewportScale === 'function') {
+        const obj = (renderer.drawnStats && renderer.drawnStats())
+            || (renderer.objectsData && renderer.objectsData[renderer.currentObjectName])
+            || null;
+        return renderer._viewportScale(displayWidth, displayHeight, obj) * ratio;
+    }
+    return B.spanFit(displayWidth, displayHeight, fr.half) * 0.85 * ratio;
 }
 
 window.py2dmolLayers = {
@@ -1271,17 +1400,22 @@ window.py2dmolLayers = {
     },
 
     expandRadius(renderer, baseR, framed) {
+        const safeBase = (Number.isFinite(baseR) && baseR > 0) ? baseR : 30;
         const c = (renderer && renderer.viewerState && renderer.viewerState.center)
             ? [renderer.viewerState.center.x, renderer.viewerState.center.y, renderer.viewerState.center.z]
             : ((framed && framed.center) || [0, 0, 0]);
         const lr = _layerExtentAt(renderer, c);
-        return Math.max(baseR || 30, lr + 4);
+        if (!(Number.isFinite(lr) && lr > 0)) return safeBase;
+        const cap = Math.max(safeBase * 12, 500);
+        return Math.min(cap, Math.max(safeBase, lr + 4));
     },
 
     expandZRange(renderer, zr, centre) {
         const lr = _layerExtentAt(renderer, centre);
-        if (!(lr > 0)) return zr;
-        const pad = lr + 4;
+        if (!(Number.isFinite(lr) && lr > 0)) return zr;
+        const baseZ = (zr && Number.isFinite(zr[1])) ? Math.abs(zr[1]) : 50;
+        const cap = Math.max(baseZ * 12, 500);
+        const pad = Math.min(cap, lr + 4);
         return [Math.min(zr[0], -pad), Math.max(zr[1], pad)];
     },
 
@@ -1291,7 +1425,8 @@ window.py2dmolLayers = {
         _syncEpoch(B);
         const gl = B.getGL();
         if (!gl || !_ensurePrograms(B, gl)) return null;
-        return _ensureSceneFbo(gl, w, h);
+        const b = _ensureSceneFbo(gl, w, h, true);
+        return b ? (b.msaaFbo || b.fbo) : null;
     },
 
     compositeAndPresent(renderer, params) {
@@ -1299,13 +1434,25 @@ window.py2dmolLayers = {
         if (!B || !params || !params.fbo) return false;
         const gl = B.getGL();
         if (!gl || !_ensurePrograms(B, gl)) return false;
+        if (renderer) activeOwners.add(renderer);
+        let bucket = fboByHandle.get(params.fbo) || null;
+        if (!bucket) {
+            bucket = _ensureSceneFbo(gl, params.w, params.h, false);
+        }
+        if (!bucket) return false;
         try {
-            gl.bindFramebuffer(gl.FRAMEBUFFER, params.fbo);
+            if (bucket.msaaFbo && params.fbo === bucket.msaaFbo) {
+                gl.bindFramebuffer(gl.READ_FRAMEBUFFER, bucket.msaaFbo);
+                gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, bucket.fbo);
+                gl.blitFramebuffer(0, 0, bucket.w, bucket.h, 0, 0, bucket.w, bucket.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+                gl.blitFramebuffer(0, 0, bucket.w, bucket.h, 0, 0, bucket.w, bucket.h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+            }
+            gl.bindFramebuffer(gl.FRAMEBUFFER, bucket.fbo);
             gl.viewport(0, 0, params.w, params.h);
             _drawPointClouds(gl, B, renderer, params, 'scene');
-            _drawSurface(gl, renderer, params);
+            _drawSurface(gl, renderer, params, bucket);
             _drawPointClouds(gl, B, renderer, params, 'front');
-            _presentSceneToBackbuffer(gl, B, params.vx, params.vy, params.w, params.h);
+            _presentSceneToBackbuffer(gl, B, bucket, params.vx, params.vy, params.w, params.h);
             return true;
         } finally {
             _restoreGLState(gl);
@@ -1314,13 +1461,12 @@ window.py2dmolLayers = {
 
     compositeDeferred(renderer, displayWidth, displayHeight, z) {
         const B = _bridge();
-        if (!B || !layerFbo) return false;
+        const b = lastBucketKey ? fboPool.get(lastBucketKey) : null;
+        if (!B || !b) return false;
         const vp = B.getViewport();
         const fr = B.viewSpanOf(renderer, true);
-        const vs = renderer.viewerState || {};
-        const ratio = displayWidth > 0 ? vp.w / displayWidth : 1;
         return this.compositeAndPresent(renderer, {
-            fbo: layerFbo,
+            fbo: b.msaaFbo || b.fbo,
             w: vp.w,
             h: vp.h,
             vx: vp.x,
@@ -1328,7 +1474,7 @@ window.py2dmolLayers = {
             displayWidth,
             displayHeight,
             rot: B.currentRot(),
-            scale: B.spanFit(displayWidth, displayHeight, fr.half) * ((typeof vs.zoom === 'number' && vs.zoom > 0) ? vs.zoom : 1) * ratio,
+            scale: _computeLayerScale(renderer, displayWidth, displayHeight, B, fr),
             centre: fr.centre,
             persp: B.isPersp(),
             fl: B.focalLength(),
@@ -1366,16 +1512,20 @@ window.py2dmolLayers = {
         const clipOn = renderer.clipSlabOn && renderer.clipSlabOn();
         B.setClipSlab(clipOn ? renderer.clipNear : 0, clipOn ? renderer.clipFar : 0,
             renderer.clipFadeWidth ? renderer.clipFadeWidth() : 0);
-        const dark = renderer.backgroundColor === '#000000';
-        B.setPaper(dark ? [0, 0, 0] : [255, 255, 255], dark ? 255 : 0);
+        const bgRgb = _parseCssRgb255(renderer.backgroundColor || '#ffffff', [255, 255, 255]);
+        const bgLuma = 0.2126 * bgRgb[0] + 0.7152 * bgRgb[1] + 0.0722 * bgRgb[2];
+        B.setPaper(bgRgb, bgLuma < 128 ? 255 : 0);
 
         const gl = B.getGL();
         if (!gl || !_ensurePrograms(B, gl)) return false;
-        const fbo = _ensureSceneFbo(gl, vp.w, vp.h);
+        const bucket = _ensureSceneFbo(gl, vp.w, vp.h, false);
+        if (!bucket) return false;
+        const fbo = bucket.fbo;
         const fr = B.viewSpanOf(renderer, true);
-        const zR = Math.max(30, _layerExtentAt(renderer, fr.centre) + 4);
+        const extR = _layerExtentAt(renderer, fr.centre);
+        const zR = Math.max(30, Math.min(5000, (Number.isFinite(extR) ? extR : 30) + 4));
         const ratio = displayWidth > 0 ? vp.w / displayWidth : 1;
-        const scale = B.spanFit(displayWidth, displayHeight, fr.half) * ((typeof vs.zoom === 'number' && vs.zoom > 0) ? vs.zoom : 1) * ratio;
+        const scale = _computeLayerScale(renderer, displayWidth, displayHeight, B, fr);
 
         try {
             gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
@@ -1430,22 +1580,48 @@ window.py2dmolLayers = {
             if (canDel && pr.tex) try { gl.deleteTexture(pr.tex); } catch (_) {}
             resPalMap.delete(renderer);
         }
-        const prefix = (renderer && renderer.viewerId ? renderer.viewerId : 'r') + ':';
         for (const [k, c] of Array.from(cloudGlMap.entries())) {
-            if (k.startsWith(prefix)) {
+            if (c.owner === renderer) {
                 if (canDel) _deleteCloudRec(gl, c);
                 cloudGlMap.delete(k);
             }
         }
+        for (let i = meshGlLru.length - 1; i >= 0; i--) {
+            const rec = meshGlLru[i];
+            if (rec && rec.owners && rec.owners.has(renderer)) {
+                rec.owners.delete(renderer);
+                if (rec.owners.size === 0) {
+                    meshGlMap.delete(rec.mesh);
+                    if (canDel) _deleteMeshRec(gl, rec);
+                    meshGlLru.splice(i, 1);
+                }
+            }
+        }
+        activeOwners.delete(renderer);
+        if (activeOwners.size === 0 && resPalMap.size === 0 && cloudGlMap.size === 0 && meshGlLru.length === 0) {
+            if (canDel) {
+                for (const b of fboPool.values()) _deleteFboBucket(gl, b);
+            }
+            fboPool.clear();
+            lastBucketKey = null;
+        }
     },
 
     stats() {
+        let lastB = null;
+        if (lastBucketKey && fboPool.has(lastBucketKey)) lastB = fboPool.get(lastBucketKey);
+        else if (fboPool.size > 0) {
+            for (const b of fboPool.values()) lastB = b;
+        }
         return {
-            hasFbo: !!layerFbo,
-            fboW,
-            fboH,
+            hasFbo: fboPool.size > 0,
+            fboCount: fboPool.size,
+            fboW: lastB ? lastB.w : 0,
+            fboH: lastB ? lastB.h : 0,
+            msaaSamples: lastB ? lastB.samples : 0,
             cloudCount: cloudGlMap.size,
             meshLruCount: meshGlLru.length,
+            ownerCount: activeOwners.size,
             epoch: stLastEpoch,
         };
     },

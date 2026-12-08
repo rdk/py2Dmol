@@ -78,12 +78,27 @@ function makeRenderer(frames) {
             this.clipNear = null;
             this.clipFar = null;
             this.clipFade = 0.1;
+            this.useGPU = true;
+            this.drawMode = false;
             this.renders = [];
         }
         clipSlabOn() { return this.clipNear !== null && this.clipFar !== null && this.clipNear > this.clipFar; }
         render(reason) { this.renders.push(reason); }
         _parkedFrameIndex() { return this.currentFrame; }
         _resolvedFrame(o, idx) { return o.frames[idx]; }
+        _computeViewCentre(o) {
+            const c = (o && o.center) || [0, 0, 0];
+            return { x: c[0], y: c[1], z: c[2] };
+        }
+        _viewHalfSpan(o) {
+            const ext = this.viewerState.extent || (o && o.maxExtent) || 30;
+            const z = (this.viewerState.zoom > 0) ? this.viewerState.zoom : 1;
+            return { x: ext / z, y: ext / z };
+        }
+        _viewportScale(dw, dh, o) {
+            const h = this._viewHalfSpan(o);
+            return Math.min((dw * 0.85) / (h.x * 2), (dh * 0.85) / (h.y * 2));
+        }
     }
     for (const part of sandbox.window.py2dmolMolParts || []) {
         Object.assign(Renderer.prototype, part.proto);
@@ -325,7 +340,7 @@ function makeRenderer(frames) {
     assert.strictEqual(hit4, null, 'Scalar filter range hides filtered point in picking');
 
     // NaN at index 2 [6,0,0] must NEVER pass filter
-    const scX = 300 + 6 * (600 / 60);
+    const scX = 300 + 6 * r._viewportScale(600, 600, r.objectsData.obj1);
     assert.strictEqual(r.pickPointCloud(scX, 300, { cloudId: 'p2rank' }), null, 'NaN scalar value rejected by range filter');
 
     // Sync surface build + updateSurfaceStyle cache reuse + point cloud projection
@@ -339,6 +354,149 @@ function makeRenderer(frames) {
     assert(proj && proj.values.length === mesh.vertexCount, 'Point cloud projected onto surface vertices');
     r.clearSurface();
     assert.strictEqual(r.getSurface(), null, 'clearSurface removed active surface');
+
+    // 6. M2 mesher guards (spacing<=0, maxPoints<=0, NaN/outlier coordinates)
+    const sampleAtomData = {
+        coords: new Float32Array([0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2]),
+        owners: new Int32Array([0, 0, 1, 1]),
+        chains: new Uint16Array([0, 0, 0, 0]),
+        chainNames: ['A'],
+        nResidues: 2,
+    };
+    assert.strictEqual(mesher.buildGaussianSurface(sampleAtomData, { maxPoints: 0 }), null, 'maxPoints: 0 returns null');
+    assert.strictEqual(mesher.buildGaussianSurface(sampleAtomData, { maxPoints: -3 }), null, 'maxPoints: -3 returns null');
+    const clampedMesh = mesher.buildGaussianSurface(sampleAtomData, { spacing: -1, sigma: 0, iso: -2 });
+    assert(clampedMesh && clampedMesh.vertexCount > 0, 'Non-positive spacing/sigma/iso clamp safely');
+    const outlierMesh = mesher.buildGaussianSurface({
+        coords: new Float32Array([0, 0, 0, 1.5, 0, 0, 1e4, 0, 0, NaN, 0, 0]),
+        owners: new Int32Array([0, 0, 1, 2]),
+        chains: new Uint16Array([0, 0, 0, 0]),
+        chainNames: ['A'],
+        nResidues: 3,
+    }, { spacing: 1.2, maxPoints: 4000 });
+    assert(outlierMesh && Number.isFinite(outlierMesh.positions[0]), 'Outlier / NaN atoms terminate cleanly with finite vertices');
+
+    // 7. M1 in-flight race & error latch clear + H6 explicit atom content stamp
+    let resolveAsyncBuild;
+    sandbox.window.py2dmolWorkers = {
+        isSupported: () => true,
+        buildSurfaceAsync: () => new Promise((resolve) => { resolveAsyncBuild = resolve; }),
+        projectToSurfaceAsync: async () => null,
+    };
+    const pBuild = r.setSurface({ preset: 'standard', sync: false });
+    assert.strictEqual(r.getSurface().building, true, 'Surface marked building while worker in-flight');
+    r.updateSurfaceStyle({ opacity: 0.33 });
+    resolveAsyncBuild(mesh);
+    await pBuild;
+    assert.strictEqual(r.getSurface().building, false, 'Building cleared after resolution');
+    assert.strictEqual(r.getSurface().opacity, 0.33, 'In-flight updateSurfaceStyle preserved');
+
+    sandbox.window.py2dmolWorkers = {
+        isSupported: () => true,
+        buildSurfaceAsync: async () => { throw new Error('boom-worker'); },
+    };
+    await assert.rejects(() => r.setSurface({ preset: 'detailed', sync: false }), /boom-worker/);
+    assert.strictEqual(r.getSurface().building, false, 'Building latch cleared on worker error');
+    delete sandbox.window.py2dmolWorkers;
+
+    const expA = await r.setSurface({
+        atoms: [[0, 0, 0], [3, 0, 0], [6, 0, 0], [0, 3, 0], [6, 0, 0]],
+        atomChains: ['A', 'A', 'B', 'B', 'A'],
+        sync: true,
+    });
+    const expB = await r.setSurface({
+        atoms: [[0, 0, 0], [3, 4, 0], [6, -4, 0], [0, 3, 0], [6, 0, 0]],
+        atomChains: ['A', 'A', 'B', 'B', 'A'],
+        sync: true,
+    });
+    assert(expA && expB && Math.hypot(expA.positions[0] - expB.positions[0], expA.positions[1] - expB.positions[1], expA.positions[2] - expB.positions[2]) > 0.1,
+        'H6: identical length/endpoints explicit atom arrays produce distinct surface meshes');
+
+    // 8. M4 multi-object shownObjects merge
+    const rMulti = makeRenderer([{
+        coords: [[0, 0, 0], [3.8, 0, 0]],
+        chains: ['A', 'A'],
+        position_types: ['P', 'P'],
+        position_names: ['ALA', 'GLY'],
+    }]);
+    rMulti.objectsData.obj2 = {
+        frames: [{
+            coords: [[0, 12, 0], [3.8, 12, 0]],
+            chains: ['B', 'B'],
+            position_types: ['P', 'P'],
+            position_names: ['VAL', 'LEU'],
+        }],
+        center: [0, 6, 0],
+        maxExtent: 30,
+    };
+    rMulti.shownObjects = new Set(['obj1', 'obj2']);
+    rMulti._mergeObjects = (names) => {
+        const coords = [], chains = [], position_types = [], position_names = [];
+        for (const nm of names) {
+            const f = rMulti.objectsData[nm].frames[0];
+            coords.push(...f.coords);
+            chains.push(...f.chains);
+            position_types.push(...f.position_types);
+            position_names.push(...f.position_names);
+        }
+        return { coords, chains, position_types, position_names, sidechains: null };
+    };
+    const multiMesh = await rMulti.setSurface({ preset: 'coarse', sync: true });
+    let maxResId = -1;
+    for (let i = 0; i < multiMesh.resIds.length; i++) if (multiMesh.resIds[i] > maxResId) maxResId = multiMesh.resIds[i];
+    assert(maxResId >= 2, `M4: merged shownObjects surface includes residues from obj2 (maxResId=${maxResId})`);
+
+    // 9. M9 non-GPU / drawMode warnings + M11 weight cache validation
+    const rCpu = makeRenderer(r.objectsData.obj1.frames);
+    rCpu.useGPU = false;
+    assert.strictEqual(await rCpu.setSurface({ sync: true }), null, 'setSurface returns null when useGPU=false');
+    assert.strictEqual(rCpu.setPointCloud('p', { positions: [[0, 0, 0]] }), null, 'setPointCloud returns null when useGPU=false');
+    rCpu.useGPU = true;
+    rCpu.drawMode = true;
+    assert.strictEqual(await rCpu.setSurface({ sync: true }), null, 'setSurface returns null when drawMode=true');
+    assert.strictEqual(rCpu.setPointCloud('p', { positions: [[0, 0, 0]] }), null, 'setPointCloud returns null when drawMode=true');
+
+    const wSurf = new Float32Array([0, 0, 0]);
+    const wCloud = new Float32Array([0.1, 0, 0, 3.0, 0, 0]);
+    const wVals = new Float32Array([10.0, 50.0]);
+    const wOut1 = mesher.projectPointsToSurface(wSurf, [0, 0, 0], wCloud, wVals, { returnWeights: true, cutoff: 1.0, maxK: 1 });
+    assert(Math.abs(wOut1.values[0] - 10.0) < 1e-4);
+    const wOut2 = mesher.projectPointsToSurface(wSurf, [0, 0, 0], wCloud, wVals, { weights: wOut1.weights, cutoff: 4.0, maxK: 2 });
+    assert(wOut2.values[0] > 10.1, 'M11: incompatible cutoff/maxK ignores stale cached weights and recomputes');
+
+    // 10. H3 off-centre zoom pick, L3 input validation, L4 tHit ordering, L5 filtered nResidues
+    assert.throws(() => r.setPointCloud('nullch', { positions: [[0, 0, 0]], channels: { p: null } }), TypeError);
+    assert.throws(() => r.setPointCloud('nancat', { positions: [[0, 0, 0]], categories: { c: { ids: [NaN] } } }), RangeError);
+    assert.throws(() => r.setPointCloud('bigintcat', { positions: [[0, 0, 0]], categories: { c: { ids: [1e12] } } }), RangeError);
+    const safeCloud = r.setPointCloud('safeProto', {
+        positions: [[8, 4, 0]],
+        radius: 0.7,
+        channels: { __proto__: [1.5], constructor: [2.5] },
+    });
+    assert(safeCloud && safeCloud.count === 1, 'Reserved property names handled safely in channels');
+    r.clipNear = null; r.clipFar = null;
+    r.viewerState.zoom = 1.5;
+    const zScale = r._viewportScale(600, 600, r.objectsData.obj1);
+    const hitOff = r.pickPointCloud(300 + 8 * zScale, 300 - 4 * zScale, { cloudId: 'safeProto', minPickPx: 3 });
+    assert(hitOff && hitOff.cloudId === 'safeProto' && hitOff.index === 0, 'H3: off-centre zoom pick hits using 0.85 padding');
+
+    // L4 depth tie/tHit ordering + front vs scene precedence
+    r.viewerState.zoom = 1.0;
+    r.setPointCloud('orderTest', { positions: [[0, 0, 1], [0, 0, 3]], radius: 2.0, depthMode: 'scene' });
+    const hitSceneClose = r.pickPointCloud(300, 300, { cloudId: 'orderTest' });
+    assert.strictEqual(hitSceneClose.index, 1, 'L4: closer point (smallest tHit) wins within scene depthMode');
+    r.setPointCloud('frontOverlay', { positions: [[0, 0, -5]], radius: 1.0, depthMode: 'front' });
+    const hitFront = r.pickPointCloud(300, 300);
+    assert.strictEqual(hitFront.cloudId, 'frontOverlay', 'L4: front depthMode overlays scene clouds');
+
+    const modeAExcl = mesher.collectModeAAtoms({
+        coords: [[0, 0, 0], [3.8, 0, 0], [10, 0, 0]],
+        chains: ['A', 'A', 'L'],
+        position_types: ['P', 'P', 'L'],
+        position_names: ['ALA', 'GLY', 'ATP'],
+        sidechains: null,
+    }, { excludeLigands: true });
+    assert.strictEqual(modeAExcl.nResidues, 2, 'L5: nResidues reflects retained residue count');
 
     console.log('PASS Mode A backbone, PRO dedupe, cis-Pro, D-AA, nucleic, ligands & caOnly');
     console.log('PASS Mode B PDB/CIF/BCIF keepHeavyAtoms, altLoc/HOH filtering & transforms');

@@ -116,7 +116,7 @@ function loadEnv(workerMode) {
     };
 
     vm.createContext(ctxObj);
-    for (const rel of ['src/io/math.js', 'src/io/sidechains.js', 'src/io/bonds.js', 'src/io/bcif.js', 'src/io/parse.js', 'src/io/parse_bcif.js', 'src/cartoon/geom.js', 'src/io/worker_pool.js']) {
+    for (const rel of ['src/io/math.js', 'src/io/sidechains.js', 'src/io/bonds.js', 'src/io/bcif.js', 'src/io/parse.js', 'src/io/parse_bcif.js', 'src/surface/mesher.js', 'src/cartoon/geom.js', 'src/io/worker_pool.js']) {
         vm.runInContext(fs.readFileSync(path.join(ROOT, rel), 'utf8'), ctxObj, { filename: rel });
     }
     return ctxObj;
@@ -282,5 +282,68 @@ function buildTestCif() {
     console.log('PASS CSP asynchronous onerror fallback and cleanup');
     passed++;
 
-    console.log(`worker_pool.js: ${passed}/5 checks OK`);
+    // 6. M5 lifecycle hardening: terminate() rejects pending, resetStats() keeps everCompleted, deterministic error rethrows, timeout evicts slot
+    {
+        const envHang = loadEnv('ok');
+        const hangSlot = envHang.py2dmolWorkers.prewarm(1);
+        assert.strictEqual(hangSlot, 1);
+        // Replace worker postMessage after first ping completes so everCompleted = true
+        await envHang.py2dmolWorkers.runTask('ping', {});
+        envHang.py2dmolWorkers.resetStats();
+
+        // Dispatch a task whose response never arrives, then terminate()
+        const pend = envHang.py2dmolWorkers.runTask('ping', {}, [], 5000);
+        // Make MockWorker drop responses by stubbing onmessage via evaluate in worker realm? Wait: test timeout cleanly using hang worker
+        // First wait a tick? No: terminate() immediately while pend is still in flight
+        envHang.py2dmolWorkers.terminate();
+        await assert.rejects(() => pend, /worker-terminated/);
+
+        // Spawn fresh worker on envHang after resetStats(), simulate crash via runTask + error
+        let hung = false;
+        const origWorker = envHang.Worker;
+        envHang.Worker = function HangingWorker(url) {
+            const w = new origWorker(url);
+            const origPost = w.postMessage;
+            w.postMessage = (m, t) => {
+                if (hung && m && m.cmd === 'buildSurface') {
+                    // hang silently
+                    return;
+                }
+                if (m && m.cmd === 'buildSurface') {
+                    // Simulate deterministic error response
+                    setTimeout(() => {
+                        if (w.onmessage) w.onmessage({ data: { id: m.id, ok: false, error: 'deterministic-boom' } });
+                    }, 0);
+                    return;
+                }
+                origPost.call(w, m, t);
+            };
+            w._triggerCrash = () => {
+                if (w.onerror) w.onerror({ message: 'later-crash' });
+            };
+            return w;
+        };
+        await assert.rejects(() => envHang.py2dmolWorkers.buildSurfaceAsync({
+            coords: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]),
+            owners: new Int32Array([0, 0, 0, 0]),
+            chains: new Uint16Array([0, 0, 0, 0]),
+            chainNames: ['A'],
+        }, {}), /deterministic-boom/);
+        assert.strictEqual(envHang.py2dmolWorkers.getStats().fallbackCount, 0, 'M5: deterministic error must NOT fall back to main thread');
+
+        // Timeout test
+        hung = true;
+        await assert.rejects(() => envHang.py2dmolWorkers.buildSurfaceAsync({
+            coords: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]),
+            owners: new Int32Array([0, 0, 0, 0]),
+            chains: new Uint16Array([0, 0, 0, 0]),
+            chainNames: ['A'],
+        }, { workerTimeoutMs: 40 }), /worker-timeout/);
+        assert.strictEqual(envHang.py2dmolWorkers.getStats().workerBlocked, false, 'M5: resetStats + post-completion crash/timeout preserves supported status');
+        envHang.py2dmolWorkers.terminate();
+        console.log('PASS M5 terminate rejection, resetStats/everCompleted guard, deterministic error & timeout');
+        passed++;
+    }
+
+    console.log(`worker_pool.js: ${passed}/6 checks OK`);
 })();

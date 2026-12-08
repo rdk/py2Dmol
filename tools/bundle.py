@@ -179,9 +179,9 @@ BUNDLES = {
     # Worth removing even though it is small, because the notebook bundle is
     # INLINED INTO THE .ipynb, uncompressed, once per show() cell. Bytes here
     # are paid again for every viewer in the document.
-    'notebook': ['math', 'sidechains', 'bonds', 'surface-mesher', 'svg', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
+    'notebook': ['math', 'sidechains', 'bonds', 'svg', 'objstate', 'viewport', 'shadow', 'clip', 'focus',
                  'mol-sidechains', 'capture', 'savepanel', 'multi', 'panel', 'selpanel',
-                 'orient', 'camera', 'surface', 'pointcloud', 'slots', 'ui', 'plugins', 'mol', 'geom', 'paintgl', 'paintgl-layers', 'paint2d', 'heatmap', 'plddt', 'scatter'],
+                 'orient', 'camera', 'slots', 'ui', 'plugins', 'mol', 'geom', 'paintgl', 'paint2d', 'heatmap', 'plddt', 'scatter'],
     # ONE NOTEBOOK BUNDLE, WITH BOTH PAINTERS. There were three - GPU, 2D, and
     # a tube-only one without the cartoon geometry - and they existed for one
     # reason: this file is inlined into the .ipynb, uncompressed, ONCE PER
@@ -268,9 +268,9 @@ BUNDLES = {
     #
     # NOT A FALLBACK. Neither bundle has anything behind it; parts/embed.js asks
     # which painter is present and refuses a request for the other one.
-    'embed.cpu': ['math', 'sidechains', 'bonds', 'bcif', 'parse', 'parse-bcif', 'surface-mesher', 'workerpool', 'objstate', 'svg', 'viewport', 'shadow',
+    'embed.cpu': ['math', 'sidechains', 'bonds', 'bcif', 'parse', 'parse-bcif', 'workerpool', 'objstate', 'svg', 'viewport', 'shadow',
                   'clip', 'focus', 'mol-sidechains', 'capture', 'savepanel', 'multi',
-                  'panel', 'selpanel', 'orient', 'camera', 'surface', 'pointcloud', 'slots', 'ui', 'embed', 'plugins', 'mol', 'geom', 'paint2d',
+                  'panel', 'selpanel', 'orient', 'camera', 'slots', 'ui', 'embed', 'plugins', 'mol', 'geom', 'paint2d',
                   'heatmap', 'plddt'],
     # THE WEBSITE, PLUS THE EMBED API. Set-for-set this is exactly `web` plus
     # ONE module - parts/embed.js - so a page gets the whole app (the panels,

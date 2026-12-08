@@ -48,12 +48,14 @@ vm.runInContext([
     L.topFunction('halfSpanOf'),
     L.topFunction('setViewSpan'),
 ].join('\n'), sandbox);
+vm.runInContext(fs.readFileSync('src/parts/pointcloud.js', 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync('src/parts/orient.js', 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync('src/parts/camera.js', 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync('src/parts/embed.js', 'utf8'), sandbox);
 
 function makeMockRenderer() {
     const camPart = sandbox.window.py2dmolMolParts.find((p) => p.name === 'camera');
+    const pcPart = sandbox.window.py2dmolMolParts.find((p) => p.name === 'pointcloud');
     const r = {
         viewerState: {
             rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
@@ -121,6 +123,7 @@ function makeMockRenderer() {
             if (typeof this._onCameraRendered === 'function') this._onCameraRendered(reason);
         },
     };
+    Object.defineProperties(r, Object.getOwnPropertyDescriptors(pcPart.proto));
     Object.defineProperties(r, Object.getOwnPropertyDescriptors(camPart.proto));
     return r;
 }
@@ -223,18 +226,20 @@ function makeMockRenderer() {
     console.log('PASS animated null center/extent interpolation & durationMs=0');
 }
 
-// 4. orientToPoints & orientToPocket outward mouth orientation (empty object.frames ok!)
+// 4. orientToPoints & orientToPocket outward mouth orientation (real pointcloud.js + empty frames!)
 {
     const r = makeMockRenderer();
     r.objectsData = {}; // no object frames needed for orientToPoints!
     const pocketPts = [[20, 0, 0], [22, 3, 0], [22, -3, 0], [21, 0, 4], [21, 0, -4]];
     const pocketNorms = [[1, 0, 0], [1, 0, 0], [1, 0, 0], [1, 0, 0], [1, 0, 0]];
-    r._pointLayers = new Map([
-        ['p2rank', {
-            collectCategoryPoints: (_ren, pid) => pid === 1 ? { points: pocketPts, normals: pocketNorms } : null,
-        }],
-    ]);
-    r.orientToPocket('p2rank', 1, { animate: false });
+    r.setPointCloud('p2rank', {
+        positions: pocketPts,
+        normals: pocketNorms,
+        categories: { pocket: { ids: [1, 1, 1, 1, 1] } },
+        activeCategory: 'pocket',
+    });
+    const orientOk = r.orientToPocket('p2rank', 1, { animate: false });
+    assert.strictEqual(orientOk, r, 'orientToPocket works with real pointcloud.js rec without stub');
     const R = r.viewerState.rotation;
     // R[2] should align along +X outward normal [1, 0, 0]
     assert(R[2][0] > 0.99 && Math.abs(sandbox.mat3Det(R) - 1) < 1e-6, 'orientToPocket faces outward normal +X');
@@ -243,12 +248,13 @@ function makeMockRenderer() {
     console.log('PASS orientToPoints & orientToPocket outward mouth + empty-frames');
 }
 
-// 5. superposeFrame & transformFrame preserve sidechains (frameOf === -1) & heavyAtoms
+// 5. superposeFrame & transformFrame preserve sidechains (frameOf === -1) & heavyAtoms and clear coordsFlat
 {
     const mCoords = [[0, 0, 0], [4, 0, 0], [4, 3, 0], [0, 3, 0]];
     const rCoords = [[10, 20, 0], [10, 24, 0], [7, 24, 0], [7, 20, 0]]; // +90 deg about Z + translate(10,20,0)
     const mobileFrame = {
         coords: mCoords,
+        coordsFlat: new Float32Array([0, 0, 0, 4, 0, 0, 4, 3, 0, 0, 3, 0]),
         sidechains: {
             pos: new Int32Array([0]),
             frameOf: new Int32Array([-1]),
@@ -262,6 +268,7 @@ function makeMockRenderer() {
         },
     };
     const out = sandbox.window.py2Dmol.superposeFrame(mobileFrame, { coords: rCoords });
+    assert.strictEqual(out.coordsFlat, null, 'H5: superposeFrame invalidates stale coordsFlat');
     assert(out.sidechains && out.sidechains.coef instanceof Float32Array);
     // [1, 0, 0] rotated +90 deg around Z -> [0, 1, 0]
     assert(Math.abs(out.sidechains.coef[0]) < 1e-5 && Math.abs(out.sidechains.coef[1] - 1) < 1e-5);
@@ -279,8 +286,8 @@ function makeMockRenderer() {
     console.log('PASS resetAll clip & layer cleanup');
 }
 
-// 7. onCameraChange sync suppression + opt-in cameraStorageKey persistence
-{
+// 7. onCameraChange sync suppression, M6 hardening & L6 structure ID checks
+(async () => {
     const r = makeMockRenderer();
     let calls = 0;
     const unsub = r.onCameraChange(() => { calls++; }, { debounceMs: 0 });
@@ -288,22 +295,49 @@ function makeMockRenderer() {
     assert.strictEqual(calls, 0, 'silent setCamera suppresses onCameraChange');
     r.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 2.5 }, { animate: false });
     assert.strictEqual(calls, 1, 'non-silent setCamera emits onCameraChange');
+    r.batch(() => {
+        r.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 3.0 }, { animate: false, silent: true });
+    });
+    assert.strictEqual(calls, 1, 'M6: silent setCamera inside batch preserves suppression');
     unsub();
+
+    // M6 bounds, partial patch & ortho fallback
+    assert.strictEqual(r.validCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 1e8 }), false);
+    assert.strictEqual(r.validCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 1, extent: 0 }), false);
+    assert.strictEqual(r.validCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 1, focalLength: 0 }), false);
+    assert.strictEqual(r.validCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 1, ortho: -0.2 }), false);
+
+    r.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 2.0, ortho: 0.3, clip: [8, -8, 0.25] }, { animate: false });
+    r.setCamera({ rotation: [[0, -1, 0], [1, 0, 0], [0, 0, 1]], zoom: 4.0 }, { animate: false });
+    const afterPartial = r.getCamera();
+    assert.strictEqual(afterPartial.ortho, 0.3, 'M6: partial setCamera preserves ortho');
+    assert.strictEqual(JSON.stringify(afterPartial.clip), '[8,-8,0.25]', 'M6: partial setCamera preserves clip');
+
+    r.orthoSlider = null;
+    r.viewerState.ortho = NaN;
+    assert.strictEqual(r.getCamera().ortho, 0.5, 'M6: getCamera ortho fallback is 0.5');
+
+    // Invalid setCamera must return false WITHOUT rolling back valid current state to older _lastGoodCamera
+    r.viewerState.ortho = 0.7;
+    assert.strictEqual(r.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: -5 }), false);
+    assert.strictEqual(r.viewerState.zoom, 4.0, 'M6: failed setCamera preserves live state without reverting');
+
+    // L6 structure ID rejection
+    await assert.rejects(() => sandbox.window.py2Dmol.fetch('../etc/passwd'), /invalid structure id/);
+    await assert.rejects(() => sandbox.window.py2Dmol.fetch('1UBQ?x=1'), /invalid structure id/);
+    await assert.rejects(() => sandbox.window.py2Dmol.fetchBinary('ab'), /invalid structure id/);
 
     // Opt-in storage persistence (does not touch storage until enabled)
     assert.strictEqual(storageMap.size, 0);
     const r2 = makeMockRenderer();
     const unsubP = r2.enableCameraPersistence('test-cam-key');
     r2.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 3.5 }, { animate: false });
-    // Flush debounced save
-    setTimeout(() => {
-        assert(storageMap.has('test-cam-key'));
-        const r3 = makeMockRenderer();
-        assert.strictEqual(r3.restoreStoredCamera('test-cam-key'), true);
-        assert.strictEqual(r3.getCamera().zoom, 3.5);
-        unsubP();
-        console.log('PASS onCameraChange silent suppression & opt-in persistence');
-        console.log('camera_state: ok');
-    }, 350);
-    return;
-}
+    await new Promise((res) => setTimeout(res, 350));
+    assert(storageMap.has('test-cam-key'));
+    const r3 = makeMockRenderer();
+    assert.strictEqual(r3.restoreStoredCamera('test-cam-key'), true);
+    assert.strictEqual(r3.getCamera().zoom, 3.5);
+    unsubP();
+    console.log('PASS onCameraChange silent suppression, M6/H5/L6 checks & opt-in persistence');
+    console.log('camera_state: ok');
+})();

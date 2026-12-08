@@ -22,6 +22,7 @@ const SURFACE_PRESETS = {
 
 const MAX_SURFACE_LRU = 16;
 let _nextMeshId = 1;
+let _nextExplicitId = 1;
 
 function _clamp01(v) {
     return Math.max(0, Math.min(1, v));
@@ -99,14 +100,21 @@ function _normSurfaceStyle(raw, prev) {
     if (o.caOnly !== undefined) out.caOnly = !!o.caOnly;
     if (o.excludeLigands !== undefined) out.excludeLigands = o.excludeLigands;
     if (o.includeShortPeptides !== undefined) out.includeShortPeptides = !!o.includeShortPeptides;
-    if (o.chains !== undefined) out.chains = Array.isArray(o.chains) && o.chains.length ? o.chains.map(String) : null;
+    const explicitChainLabels = o.atomChains || (
+        (o.atomSource === 'explicit' || (o.atoms && !o.atomSource)) && o.atoms && Array.isArray(o.chains)
+            ? o.chains : null
+    );
+    if (o.chains !== undefined && explicitChainLabels !== o.chains) {
+        out.chains = Array.isArray(o.chains) && o.chains.length ? o.chains.map(String) : null;
+    }
     if (typeof o.atomSource === 'string') out.atomSource = o.atomSource;
     if (o.atomSource === 'explicit' && o.atoms) {
-        out.explicitAtoms = _normalizeExplicitAtoms(o.atoms, o.owners, o.chains);
+        out.explicitAtoms = _normalizeExplicitAtoms(o.atoms, o.owners, explicitChainLabels);
     } else if (o.atoms && !o.atomSource) {
         out.atomSource = 'explicit';
-        out.explicitAtoms = _normalizeExplicitAtoms(o.atoms, o.owners, o.chains);
+        out.explicitAtoms = _normalizeExplicitAtoms(o.atoms, o.owners, explicitChainLabels);
     }
+    out.building = false;
     return out;
 }
 
@@ -114,11 +122,15 @@ function _normalizeExplicitAtoms(atoms, owners, chains) {
     if (!atoms) return null;
     let coords;
     if (atoms.coords && (atoms.coords instanceof Float32Array || ArrayBuffer.isView(atoms.coords))) {
+        const chDict = Array.isArray(atoms.chainNames) ? atoms.chainNames.slice() : ['A'];
         return {
+            _expId: _nextExplicitId++,
             coords: new Float32Array(atoms.coords),
             owners: atoms.owners ? new Int32Array(atoms.owners) : new Int32Array((atoms.coords.length / 3) | 0).fill(-1),
-            chains: atoms.chains ? new Uint16Array(atoms.chains) : new Uint16Array((atoms.coords.length / 3) | 0),
-            chainNames: Array.isArray(atoms.chainNames) ? atoms.chainNames.slice() : ['A'],
+            chains: atoms.chains
+                ? (chDict.length > 65535 ? new Uint32Array(atoms.chains) : new Uint16Array(atoms.chains))
+                : new Uint16Array((atoms.coords.length / 3) | 0),
+            chainNames: chDict,
             caOnly: !!atoms.caOnly,
             nResidues: atoms.nResidues | 0,
         };
@@ -149,52 +161,53 @@ function _normalizeExplicitAtoms(atoms, owners, chains) {
     else ownArr.fill(-1);
     const chDict = [];
     const chMap = new Map();
-    const chArr = new Uint16Array(n);
+    const rawCids = new Uint32Array(n);
     if (chains && chains.length >= n) {
         for (let i = 0; i < n; i++) {
             const k = String(chains[i] || 'A');
             let cid = chMap.get(k);
             if (cid === undefined) { cid = chDict.length; chDict.push(k); chMap.set(k, cid); }
-            chArr[i] = cid;
+            rawCids[i] = cid;
         }
     } else {
         chDict.push('A');
     }
-    return { coords, owners: ownArr, chains: chArr, chainNames: chDict, caOnly: false, nResidues: n };
+    const chArr = chDict.length > 65535 ? rawCids : new Uint16Array(rawCids);
+    return { _expId: _nextExplicitId++, coords, owners: ownArr, chains: chArr, chainNames: chDict, caOnly: false, nResidues: n };
 }
 
-function _coordsStamp(coords) {
+function _coordsStamp(coords, heavy) {
     if (!coords || !coords.length) return '0';
+    let h = 2166136261 >>> 0;
     const n = coords.length;
-    const p0 = coords[0], pm = coords[n >> 1], pe = coords[n - 1];
-    const f = (p) => {
-        if (!p) return 0;
+    h = Math.imul(h ^ n, 16777619) >>> 0;
+    for (let i = 0; i < n; i++) {
+        const p = coords[i];
+        if (!p) continue;
         const x = Array.isArray(p) ? p[0] : p.x;
         const y = Array.isArray(p) ? p[1] : p.y;
         const z = Array.isArray(p) ? p[2] : p.z;
-        return Number.isFinite(x) ? Math.round((x + y * 3 + z * 7) * 100) : 0;
-    };
-    return `${n}:${f(p0)}:${f(pm)}:${f(pe)}`;
+        if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+            h = Math.imul(h ^ Math.round(x * 100), 16777619) >>> 0;
+            h = Math.imul(h ^ Math.round(y * 100), 16777619) >>> 0;
+            h = Math.imul(h ^ Math.round(z * 100), 16777619) >>> 0;
+        }
+    }
+    const hLen = heavy && heavy.coords ? heavy.coords.length : 0;
+    return `${n}:${h}:${hLen}`;
 }
 
 function _getCanonicalSurfaceFrame(renderer) {
     if (!renderer) return null;
-    if (renderer.showAllObjects && renderer.coords && renderer.coords.length) {
-        if (!renderer._surfMergedFrame || renderer._surfMergedCoords !== renderer.coords) {
-            const objNames = Object.keys(renderer.objectsData || {});
-            const active = renderer._visibleMergedObjectNames ? renderer._visibleMergedObjectNames() : objNames;
-            const merged = renderer._mergeObjects ? renderer._mergeObjects(active) : null;
+    if (renderer.shownObjects instanceof Set && renderer.shownObjects.size > 0 && typeof renderer._mergeObjects === 'function') {
+        const active = Array.from(renderer.shownObjects);
+        const sig = active.join('|');
+        if (!renderer._surfMergedFrame || renderer._surfMergedCoords !== renderer.coords || renderer._surfMergedSig !== sig) {
             renderer._surfMergedCoords = renderer.coords;
-            renderer._surfMergedFrame = merged || {
-                coords: renderer.coords,
-                chains: renderer.chains,
-                position_types: renderer.position_types,
-                position_names: renderer.position_names,
-                sidechains: null,
-                heavyAtoms: null,
-            };
+            renderer._surfMergedSig = sig;
+            renderer._surfMergedFrame = renderer._mergeObjects(active) || null;
         }
-        return renderer._surfMergedFrame;
+        if (renderer._surfMergedFrame) return renderer._surfMergedFrame;
     }
     const obj = renderer.currentObjectName && renderer.objectsData ? renderer.objectsData[renderer.currentObjectName] : null;
     if (!obj || !obj.frames || !obj.frames.length) {
@@ -202,10 +215,10 @@ function _getCanonicalSurfaceFrame(renderer) {
             return {
                 coords: renderer.coords,
                 chains: renderer.chains,
-                position_types: renderer.position_types,
-                position_names: renderer.position_names,
+                position_types: null,
+                position_names: null,
                 sidechains: renderer.sidechains || null,
-                heavyAtoms: renderer.heavyAtoms || null,
+                heavyAtoms: null,
             };
         }
         return null;
@@ -242,6 +255,7 @@ function _filterHeavyAtoms(heavy, frame, st) {
     const chMap = new Map();
     const srcNames = heavy.chainNames || [];
     const srcCoords = heavy.coords;
+    const retainedOwners = new Set();
     const stdPep = new Set([
         'ALA', 'ARG', 'ASN', 'ASP', 'CYS', 'GLN', 'GLU', 'GLY', 'HIS', 'ILE',
         'LEU', 'LYS', 'MET', 'MSE', 'PHE', 'PRO', 'HYP', 'SER', 'THR', 'TRP',
@@ -260,16 +274,18 @@ function _filterHeavyAtoms(heavy, frame, st) {
         const k3 = k * 3;
         coords.push(srcCoords[k3], srcCoords[k3 + 1], srcCoords[k3 + 2]);
         owners.push(own);
+        if (own >= 0) retainedOwners.add(own);
         chains.push(cid);
     }
     if (!owners.length) return null;
+    const ChainArr = chDict.length > 65535 ? Uint32Array : Uint16Array;
     return {
         coords: new Float32Array(coords),
         owners: new Int32Array(owners),
-        chains: new Uint16Array(chains),
+        chains: new ChainArr(chains),
         chainNames: chDict,
         caOnly: false,
-        nResidues: frame && frame.coords ? frame.coords.length : 100,
+        nResidues: retainedOwners.size || (frame && frame.coords ? frame.coords.length : 100),
     };
 }
 
@@ -293,7 +309,9 @@ function _resolveAtomData(frame, st) {
 function _buildKeyFor(frame, st) {
     const srcTag = (st.atomSource === 'auto' && frame && frame.heavyAtoms) ? 'B' : st.atomSource;
     const chTag = st.chains ? st.chains.join(',') : '*';
-    const stamp = frame ? _coordsStamp(frame.coords) : 'exp';
+    const stamp = (st.atomSource === 'explicit' && st.explicitAtoms)
+        ? `exp:${st.explicitAtoms._expId || 0}`
+        : (frame ? _coordsStamp(frame.coords, frame.heavyAtoms) : 'exp');
     return `${st.sigma}|${st.iso}|${st.spacing}|${st.softProbe ? 1 : 0}|${st.caOnly ? 1 : 0}|${st.excludeLigands}|${st.includeShortPeptides ? 1 : 0}|${srcTag}|${chTag}|${stamp}`;
 }
 
@@ -347,19 +365,37 @@ function _putCachedMesh(renderer, frameKey, buildKey, mesh) {
                 this.clearSurface();
                 return null;
             }
+            if (this.useGPU === false || this.drawMode === true || (typeof window !== 'undefined' && !window.py2dmolLayers && window.py2dmolCartoonPaint)) {
+                if (!this._warnedNoLayerSurf && typeof console !== 'undefined' && console.warn) {
+                    this._warnedNoLayerSurf = true;
+                    console.warn('py2Dmol.setSurface: Gaussian surface requires WebGL2 (GPU mode)');
+                }
+                return null;
+            }
             const prev = this._surfaceLayer;
             const st = _normSurfaceStyle(opts, prev);
             st.enabled = true;
-            this._surfaceLayer = st;
 
             const frame = _getCanonicalSurfaceFrame(this);
             const frameKey = (st.atomSource === 'explicit' && st.explicitAtoms) ? st.explicitAtoms : frame;
             const key = _buildKeyFor(frame, st);
 
-            if (st.mesh && st.meshKey === key) {
-                this.render('surface-style');
-                return st.mesh;
+            // Preserve in-flight build for the same geometry when only style/opacity options change
+            if (prev && prev.enabled && prev.meshKey === key && (prev.mesh || (this._surfaceInFlightGen && this._surfaceInFlightGen === this._surfaceBuildGen))) {
+                prev.opacity = st.opacity;
+                prev.style = st.style;
+                prev.colorMode = st.colorMode;
+                prev.solidColor = st.solidColor;
+                prev.colormap = st.colormap;
+                prev.vmin = st.vmin;
+                prev.vmax = st.vmax;
+                prev.hideCartoon = st.hideCartoon;
+                prev.version = (prev.version || 0) + 1;
+                if (prev.mesh) this.render('surface-style');
+                return prev.mesh;
             }
+
+            this._surfaceLayer = st;
 
             const cached = _getCachedMesh(this, frameKey, key);
             if (cached) {
@@ -386,6 +422,8 @@ function _putCachedMesh(renderer, frameKey, buildKey, mesh) {
             }
 
             const gen = (this._surfaceBuildGen = (this._surfaceBuildGen || 0) + 1);
+            this._surfaceInFlightGen = gen;
+            st.meshKey = key;
             st.building = true;
             const buildOpts = {
                 sigma: st.sigma,
@@ -399,10 +437,17 @@ function _putCachedMesh(renderer, frameKey, buildKey, mesh) {
             const workers = (typeof window !== 'undefined') ? window.py2dmolWorkers : null;
             const mesher = (typeof window !== 'undefined') ? window.py2dmolSurfaceMesher : null;
             let mesh = null;
-            if (!buildOpts.noWorker && workers && typeof workers.buildSurfaceAsync === 'function' && workers.isSupported()) {
-                mesh = await workers.buildSurfaceAsync(atomData, buildOpts);
-            } else if (mesher && typeof mesher.buildGaussianSurface === 'function') {
-                mesh = mesher.buildGaussianSurface(atomData, buildOpts);
+            try {
+                if (!buildOpts.noWorker && workers && typeof workers.buildSurfaceAsync === 'function' && workers.isSupported()) {
+                    mesh = await workers.buildSurfaceAsync(atomData, buildOpts);
+                } else if (mesher && typeof mesher.buildGaussianSurface === 'function') {
+                    mesh = mesher.buildGaussianSurface(atomData, buildOpts);
+                }
+            } finally {
+                if (this._surfaceInFlightGen === gen) {
+                    this._surfaceInFlightGen = 0;
+                    if (this._surfaceLayer === st) st.building = false;
+                }
             }
 
             if (this._disposed || gen !== this._surfaceBuildGen || !this._surfaceLayer || !this._surfaceLayer.enabled) {
@@ -446,6 +491,7 @@ function _putCachedMesh(renderer, frameKey, buildKey, mesh) {
 
         clearSurface() {
             this._surfaceBuildGen = (this._surfaceBuildGen || 0) + 1;
+            this._surfaceInFlightGen = 0;
             this._surfaceLayer = null;
             const layers = (typeof window !== 'undefined') ? window.py2dmolLayers : null;
             if (layers && typeof layers.releaseOwner === 'function' && (!this._pointLayers || this._pointLayers.size === 0)) {
@@ -459,7 +505,7 @@ function _putCachedMesh(renderer, frameKey, buildKey, mesh) {
             if (!st || !st.enabled) return null;
             return {
                 enabled: true,
-                building: !!st.building,
+                building: !!(this._surfaceInFlightGen && this._surfaceInFlightGen === this._surfaceBuildGen),
                 opacity: st.opacity,
                 style: st.style,
                 colorMode: st.colorMode,
@@ -488,11 +534,24 @@ function _putCachedMesh(renderer, frameKey, buildKey, mesh) {
         _syncSurfaceForCurrentFrame() {
             const st = this._surfaceLayer;
             if (!st || !st.enabled || st.atomSource === 'explicit') return;
+            if (this._surfaceInFlightGen && this._surfaceInFlightGen === this._surfaceBuildGen) return;
+            const shownSig = (this.shownObjects instanceof Set) ? Array.from(this.shownObjects).join('|') : '';
+            const curFrameIdx = (typeof this._parkedFrameIndex === 'function' && this.currentObjectName)
+                ? this._parkedFrameIndex(this.currentObjectName)
+                : (this.currentFrame >= 0 ? this.currentFrame : 0);
+            if (st._syncObj === this.currentObjectName && st._syncFrameIdx === curFrameIdx
+                && st._syncShownSig === shownSig && st._syncCoordsRef === this.coords && st.mesh) {
+                return;
+            }
+            st._syncObj = this.currentObjectName;
+            st._syncFrameIdx = curFrameIdx;
+            st._syncShownSig = shownSig;
+            st._syncCoordsRef = this.coords;
             const frame = _getCanonicalSurfaceFrame(this);
             if (!frame) return;
             const key = _buildKeyFor(frame, st);
-            if (st.meshKey === key || st.building) return;
-            void this.setSurface(st);
+            if (st.meshKey === key) return;
+            void this.setSurface(st).catch(() => {});
         },
     },
 });
