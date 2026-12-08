@@ -379,14 +379,15 @@
   details.snippet pre.code-snip,
   .code-card pre.code-snip {
     margin: 0;
-    padding: 9px 11px;
+    padding: 10px 12px;
     border: 0;
     border-radius: 0;
     background: var(--syn-bg);
     color: var(--syn-fg);
     white-space: pre;
-    overflow-x: auto;
-    line-height: 1.5;
+    overflow: auto;
+    max-height: 360px;
+    line-height: 1.48;
     counter-reset: line;
   }
   pre.code-snip code.hl-code {
@@ -473,17 +474,15 @@
     overflow: hidden;
     display: flex;
     flex-direction: column;
-    transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
-    cursor: pointer;
+    transition: border-color 140ms ease, box-shadow 140ms ease;
   }
   .recipe-card:hover {
-    border-color: color-mix(in srgb, var(--accent) 65%, var(--border));
-    transform: translateY(-1px);
-    box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+    box-shadow: 0 5px 14px rgba(15, 23, 42, 0.06);
   }
   .recipe-card.active {
     border-color: var(--accent);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 32%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent);
   }
   .recipe-stage {
     position: relative;
@@ -492,7 +491,9 @@
     background: var(--viewer-bg);
     border-bottom: 1px solid var(--border);
     overflow: hidden;
+    cursor: grab;
   }
+  .recipe-stage:active { cursor: grabbing; }
   .recipe-canvas-host {
     width: 100%;
     height: 100%;
@@ -525,39 +526,50 @@
     border: 1px solid var(--border);
     backdrop-filter: blur(4px);
   }
-  .recipe-open-pill {
-    position: absolute;
-    bottom: 6px;
-    right: 6px;
-    z-index: 4;
-    padding: 2px 7px;
-    border-radius: 999px;
-    font-size: 9.5px;
-    font-weight: 650;
-    pointer-events: none;
-    background: color-mix(in srgb, var(--panel) 90%, transparent);
-    color: var(--accent);
-    border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
-  }
-  .recipe-card.active .recipe-open-pill {
-    background: var(--accent);
-    color: #ffffff;
-    border-color: var(--accent);
-  }
   .recipe-meta {
-    padding: 7px 9px 8px;
+    padding: 8px 9px 9px;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 5px;
+    flex: 1 1 auto;
+  }
+  .recipe-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
   }
   .recipe-title {
     font-size: 11.5px;
     font-weight: 700;
     color: var(--ink);
+    line-height: 1.25;
+  }
+  .recipe-open-btn {
+    flex: 0 0 auto;
+    font: inherit;
+    font-size: 10px;
+    font-weight: 650;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+    background: var(--panel-2);
+    color: var(--accent);
+    cursor: pointer;
+    transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+  }
+  .recipe-open-btn:hover {
+    background: var(--accent-bg);
+    border-color: var(--accent);
+  }
+  .recipe-card.active .recipe-open-btn {
+    background: var(--accent);
+    color: #ffffff;
+    border-color: var(--accent);
   }
   .recipe-desc {
     font-size: 10.5px;
-    line-height: 1.32;
+    line-height: 1.35;
     color: var(--muted);
   }
   .pocket-table {
@@ -885,10 +897,10 @@
           <span class="ctrl-label">Visualization</span>
           <div class="chip-wrap" id="pockRecipes">
             <button type="button" class="chip active" data-recipe="classic">PyMOL / ChimeraX Classic</button>
-            <button type="button" class="chip" data-recipe="fresnel-glow">Fresnel Glass + Pocket Glow</button>
-            <button type="button" class="chip" data-recipe="projected">Projected Score Surface</button>
+            <button type="button" class="chip" data-recipe="fresnel-glow">Glass Shell + Pocket Glow</button>
+            <button type="button" class="chip" data-recipe="projected">Porcelain Score Heat</button>
             <button type="button" class="chip" data-recipe="cutaway">Pocket 1 + HTA Cutaway</button>
-            <button type="button" class="chip" data-recipe="res-prob">Residue Prob Cartoon</button>
+            <button type="button" class="chip" data-recipe="res-prob">Residue Prob Ribbon</button>
             <button type="button" class="chip" data-recipe="silhouette">Silhouette Rim + Cavities</button>
           </div>
         </div>
@@ -900,7 +912,7 @@
           </div>
           <label class="chk"><input type="checkbox" id="pockShowHta" checked> HTA ligand</label>
           <label class="chk"><input type="checkbox" id="pockShowMetals" checked> ZN / CA ions</label>
-          <label class="chk"><input type="checkbox" id="pockShowSc" checked> Pocket sidechains</label>
+          <label class="chk"><input type="checkbox" id="pockShowSc"> Pocket sidechains</label>
           <label class="chk"><input type="checkbox" id="pockSlabP1"> Clip to Pocket 1</label>
         </div>
         <div style="overflow-x:auto;">
@@ -937,7 +949,7 @@
     <div class="recipe-tray" id="tray-pockets-wrap">
       <div class="recipe-tray-head">
         <span class="recipe-tray-title">Pre-Made 7-Pocket Recipes</span>
-        <span class="recipe-tray-sub">Live interactive 3D previews: click any card to load that styling preset into controls above, or drag to orbit.</span>
+        <span class="recipe-tray-sub">Interactive 3D previews: drag inside any window to orbit; click Open in Controls to load it above.</span>
       </div>
       <div class="recipe-grid cols-3" id="tray-pockets"></div>
     </div>
@@ -963,12 +975,12 @@
         <div class="ctrl-row">
           <span class="ctrl-label">SAS Cloud Recipe</span>
           <div class="chip-wrap" id="sasPresets">
-            <button type="button" class="chip active" data-preset="dual">Dual Shell (Bg Surfels + Pocket Spheres)</button>
-            <button type="button" class="chip" data-preset="lime-red">Score-Scaled Thermal Spheres</button>
-            <button type="button" class="chip" data-preset="glow">Volumetric Glow Cloud</button>
-            <button type="button" class="chip" data-preset="surfel">Oriented Surfel Skin (19.9k)</button>
+            <button type="button" class="chip active" data-preset="dual">Dual Shell (Surfels + Spheres)</button>
+            <button type="button" class="chip" data-preset="lime-red">Pearl-to-Crimson Spheres</button>
+            <button type="button" class="chip" data-preset="glow">Crimson Volumetric Halo</button>
+            <button type="button" class="chip" data-preset="surfel">Ceramic Surfel Skin (19.9k)</button>
             <button type="button" class="chip" data-preset="beacons">X-Ray Centroid Beacons</button>
-            <button type="button" class="chip" data-preset="high-core">High-Confidence Core (&gt;= 0.50)</button>
+            <button type="button" class="chip" data-preset="high-core">Catalytic Core (&gt;= 0.50)</button>
             <button type="button" class="chip" data-preset="pdb-gz">Load Raw points.pdb.gz</button>
           </div>
         </div>
@@ -995,11 +1007,11 @@
             <option value="solid">solid accent</option>
           </select>
           <select id="sasCmap" aria-label="SAS colormap">
-            <option value="viridis" selected>viridis</option>
-            <option value="turbo">turbo</option>
+            <option value="reds" selected>reds (porcelain-crimson)</option>
             <option value="coolwarm">coolwarm</option>
-            <option value="rwb">rwb</option>
-            <option value="reds">reds</option>
+            <option value="rwb">rwb (diverging)</option>
+            <option value="viridis">viridis</option>
+            <option value="turbo">turbo</option>
           </select>
           <select id="sasBackdrop" aria-label="Backdrop representation">
             <option value="cartoon" selected>Backdrop: Cartoon</option>
@@ -1037,7 +1049,7 @@
     <div class="recipe-tray" id="tray-sas-wrap">
       <div class="recipe-tray-head">
         <span class="recipe-tray-title">Pre-Made SAS Point Cloud Recipes</span>
-        <span class="recipe-tray-sub">Live instanced WebGL2 previews: click any card to open its glyph mode, colormap &amp; filter in controls above.</span>
+        <span class="recipe-tray-sub">Interactive 3D previews: drag inside any window to orbit; click Open in Controls to load it above.</span>
       </div>
       <div class="recipe-grid cols-3" id="tray-sas"></div>
     </div>
@@ -1055,7 +1067,7 @@
       <div>
         <div style="position:relative;">
           <div class="viewer-box tall" id="v-features"></div>
-          <div class="overlay-tag" id="tag-features">Feature: score (turbo)</div>
+          <div class="overlay-tag" id="tag-features">Feature: Ligandability Score (reds)</div>
         </div>
         <p class="viewer-cap">Hover anywhere on the cloud/surface to read values across all currently loaded feature packs.</p>
         <div class="legend-box" style="margin-top:8px;" id="featLegend">
@@ -1103,11 +1115,11 @@
           <span class="ctrl-label">Color &amp; Range</span>
           <select id="featCmap" aria-label="Feature colormap">
             <option value="auto" selected>Colormap: Feature Default</option>
-            <option value="viridis">viridis</option>
-            <option value="turbo">turbo</option>
+            <option value="reds">reds (porcelain-crimson)</option>
             <option value="coolwarm">coolwarm</option>
             <option value="rwb">rwb (diverging)</option>
-            <option value="reds">reds</option>
+            <option value="viridis">viridis</option>
+            <option value="turbo">turbo</option>
           </select>
           <select id="featRangeMode" aria-label="Feature range normalization">
             <option value="auto" selected>Range: Feature Default</option>
@@ -1143,7 +1155,7 @@
     <div class="recipe-tray" id="tray-features-wrap">
       <div class="recipe-tray-head">
         <span class="recipe-tray-title">Pre-Made Feature Pack Recipes</span>
-        <span class="recipe-tray-sub">Live physicochemical projections: click any card to auto-fetch its pack and map onto the main panel above.</span>
+        <span class="recipe-tray-sub">Interactive 3D previews: drag inside any window to orbit; click Open in Controls to fetch its pack &amp; apply above.</span>
       </div>
       <div class="recipe-grid cols-4" id="tray-features"></div>
     </div>
@@ -1232,7 +1244,7 @@
     <div class="recipe-tray" id="tray-surf-lab-wrap">
       <div class="recipe-tray-head">
         <span class="recipe-tray-title">Pre-Made Surface &amp; IDW Lab Recipes</span>
-        <span class="recipe-tray-sub">Live Mode A/B &amp; translucent mesh previews: click any card to load its grid, shader &amp; IDW settings above.</span>
+        <span class="recipe-tray-sub">Interactive 3D previews: drag inside any window to orbit; click Open in Controls to load its mesh &amp; IDW settings above.</span>
       </div>
       <div class="recipe-grid cols-4" id="tray-surf-lab"></div>
     </div>
@@ -1344,8 +1356,8 @@
         <div class="ctrl-row">
           <span class="ctrl-label">Inner Overlay</span>
           <div class="seg" id="microOverlaySeg">
-            <button type="button" data-val="none">Off</button>
-            <button type="button" data-val="spheres" class="active">Pocket Spheres</button>
+            <button type="button" data-val="none" class="active">Off</button>
+            <button type="button" data-val="spheres">Pocket Spheres</button>
             <button type="button" data-val="volsite">VolSite Pharmacophore Surfels</button>
             <button type="button" data-val="grid-electro">Grid Electro Spheres</button>
           </div>
@@ -1377,7 +1389,7 @@
     <div class="recipe-tray" id="tray-micro-wrap">
       <div class="recipe-tray-head">
         <span class="recipe-tray-title">Pre-Made Pocket Cavity Mold Recipes</span>
-        <span class="recipe-tray-sub">Live cavity &amp; wall-patch views: click any card to inspect that mode inside the micro-anatomy controls above.</span>
+        <span class="recipe-tray-sub">Interactive 3D previews: drag inside any window to orbit; click Open in Controls to inspect it in micro-anatomy above.</span>
       </div>
       <div class="recipe-grid cols-4" id="tray-micro"></div>
     </div>
@@ -1457,9 +1469,9 @@
             <option value="auto" selected>Colormap: Channel Default</option>
             <option value="rwb">rwb (diverging)</option>
             <option value="coolwarm">coolwarm</option>
-            <option value="turbo">turbo</option>
+            <option value="reds">reds (porcelain-crimson)</option>
             <option value="viridis">viridis</option>
-            <option value="reds">reds</option>
+            <option value="turbo">turbo</option>
           </select>
           <select id="gridRangeMode" aria-label="Grid range mode">
             <option value="auto" selected>Range: Channel Default</option>
@@ -1496,7 +1508,7 @@
     <div class="recipe-tray" id="tray-grid-wrap">
       <div class="recipe-tray-head">
         <span class="recipe-tray-title">Pre-Made Volumetric Grid Recipes</span>
-        <span class="recipe-tray-sub">Live 1.2 A cavity lattice previews: click any card to load its channel, threshold &amp; mold into controls above.</span>
+        <span class="recipe-tray-sub">Interactive 3D previews: drag inside any window to orbit; click Open in Controls to load its channel &amp; threshold above.</span>
       </div>
       <div class="recipe-grid cols-3" id="tray-grid"></div>
     </div>
@@ -1588,7 +1600,7 @@
     <div class="recipe-tray" id="tray-desc-wrap">
       <div class="recipe-tray-head">
         <span class="recipe-tray-title">Pre-Made Descriptor &amp; Anisotropy Recipes</span>
-        <span class="recipe-tray-sub">Live pocket shape &amp; electrostatic frames: click any card to activate that descriptor mode above.</span>
+        <span class="recipe-tray-sub">Interactive 3D previews: drag inside any window to orbit; click Open in Controls to activate that descriptor mode above.</span>
       </div>
       <div class="recipe-grid cols-5" id="tray-desc"></div>
     </div>
@@ -1665,46 +1677,46 @@
   ];
 
   const FEATURE_META = {
-    'score': { label: 'Ligandability Score', pack: 'core', cmap: 'viridis', range: 'p2p98', desc: 'P2Rank random-forest pocket ligandability score (0..0.94) across SAS points.' },
-    'chem.hydrophobic': { label: 'Hydrophobic Contacts', pack: 'hydrophobicity', cmap: 'viridis', range: 'p2p98', desc: 'Weighted hydrophobic atom neighborhood density at each SAS probe point.' },
-    'chem.hydrophilic': { label: 'Hydrophilic Contacts', pack: 'hydrophobicity', cmap: 'viridis', range: 'p2p98', desc: 'Weighted hydrophilic atom neighborhood density.' },
+    'score': { label: 'Ligandability Score', pack: 'core', cmap: 'reds', range: 'p2p98', desc: 'P2Rank random-forest pocket ligandability score (0..0.94) across SAS points.' },
+    'chem.hydrophobic': { label: 'Hydrophobic Contacts', pack: 'hydrophobicity', cmap: 'reds', range: 'p2p98', desc: 'Weighted hydrophobic atom neighborhood density at each SAS probe point.' },
+    'chem.hydrophilic': { label: 'Hydrophilic Contacts', pack: 'hydrophobicity', cmap: 'coolwarm', range: 'p2p98', desc: 'Weighted hydrophilic atom neighborhood density.' },
     'chem.hydrophatyIndex': { label: 'Hydropathy Index', pack: 'hydrophobicity', cmap: 'coolwarm', range: 'symmetric', desc: 'Kyte-Doolittle style local hydropathy score (diverging around 0).' },
-    'chem.aliphatic': { label: 'Aliphatic Character', pack: 'hydrophobicity', cmap: 'viridis', range: 'p2p98', desc: 'Local aliphatic sidechain neighborhood weight.' },
-    'chem.aromatic': { label: 'Aromatic Character', pack: 'hydrophobicity', cmap: 'turbo', range: 'p2p98', desc: 'Local aromatic ring neighborhood density.' },
+    'chem.aliphatic': { label: 'Aliphatic Character', pack: 'hydrophobicity', cmap: 'reds', range: 'p2p98', desc: 'Local aliphatic sidechain neighborhood weight.' },
+    'chem.aromatic': { label: 'Aromatic Character', pack: 'hydrophobicity', cmap: 'reds', range: 'p2p98', desc: 'Local aromatic ring neighborhood density.' },
     'chem.polar': { label: 'Polar Character', pack: 'hydrophobicity', cmap: 'coolwarm', range: 'p2p98', desc: 'Local polar functional group weight.' },
     'chem.sulfur': { label: 'Sulfur / Met / Cys', pack: 'hydrophobicity', cmap: 'reds', range: 'p2p98', desc: 'Proximity weight to sulfur-bearing sidechains.' },
-    'chem.hydroxyl': { label: 'Hydroxyl (-OH)', pack: 'hydrophobicity', cmap: 'viridis', range: 'p2p98', desc: 'Ser/Thr/Tyr hydroxyl group neighborhood density.' },
-    'chem.amide': { label: 'Amide Groups', pack: 'hydrophobicity', cmap: 'viridis', range: 'p2p98', desc: 'Asn/Gln sidechain & backbone amide proximity.' },
+    'chem.hydroxyl': { label: 'Hydroxyl (-OH)', pack: 'hydrophobicity', cmap: 'reds', range: 'p2p98', desc: 'Ser/Thr/Tyr hydroxyl group neighborhood density.' },
+    'chem.amide': { label: 'Amide Groups', pack: 'hydrophobicity', cmap: 'reds', range: 'p2p98', desc: 'Asn/Gln sidechain & backbone amide proximity.' },
     'chem.posCharge': { label: 'Positive Charge', pack: 'electrostatics', cmap: 'reds', range: 'p2p98', desc: 'Positively charged / basic atom neighborhood field.' },
     'chem.negCharge': { label: 'Negative Charge', pack: 'electrostatics', cmap: 'coolwarm', range: 'p2p98', desc: 'Negatively charged / acidic atom neighborhood field.' },
-    'chem.basic': { label: 'Basic Residues', pack: 'electrostatics', cmap: 'viridis', range: 'p2p98', desc: 'Local basic residue character.' },
-    'chem.acidic': { label: 'Acidic Residues', pack: 'electrostatics', cmap: 'viridis', range: 'p2p98', desc: 'Local acidic residue character.' },
-    'chem.ionizable': { label: 'Ionizable Atoms', pack: 'electrostatics', cmap: 'turbo', range: 'p2p98', desc: 'Combined ionizable sidechain field.' },
-    'chem.hBondDonor': { label: 'H-Bond Donor Field', pack: 'electrostatics', cmap: 'viridis', range: 'p2p98', desc: 'Chem feature hydrogen-bond donor strength.' },
-    'chem.hBondAcceptor': { label: 'H-Bond Acceptor Field', pack: 'electrostatics', cmap: 'turbo', range: 'p2p98', desc: 'Chem feature hydrogen-bond acceptor strength.' },
-    'chem.hBondDonorAcceptor': { label: 'H-Bond Donor/Acceptor', pack: 'electrostatics', cmap: 'viridis', range: 'p2p98', desc: 'Combined hydrogen-bonding amphiphilic capacity.' },
-    'chem.hDonorAtoms': { label: 'H-Donor Atom Count', pack: 'electrostatics', cmap: 'viridis', range: 'p2p98', desc: 'Distance-weighted donor atom count near the SAS point.' },
-    'chem.hAcceptorAtoms': { label: 'H-Acceptor Atom Count', pack: 'electrostatics', cmap: 'turbo', range: 'p2p98', desc: 'Distance-weighted acceptor atom count near the SAS point.' },
+    'chem.basic': { label: 'Basic Residues', pack: 'electrostatics', cmap: 'reds', range: 'p2p98', desc: 'Local basic residue character.' },
+    'chem.acidic': { label: 'Acidic Residues', pack: 'electrostatics', cmap: 'coolwarm', range: 'p2p98', desc: 'Local acidic residue character.' },
+    'chem.ionizable': { label: 'Ionizable Atoms', pack: 'electrostatics', cmap: 'reds', range: 'p2p98', desc: 'Combined ionizable sidechain field.' },
+    'chem.hBondDonor': { label: 'H-Bond Donor Field', pack: 'electrostatics', cmap: 'coolwarm', range: 'p2p98', desc: 'Chem feature hydrogen-bond donor strength.' },
+    'chem.hBondAcceptor': { label: 'H-Bond Acceptor Field', pack: 'electrostatics', cmap: 'reds', range: 'p2p98', desc: 'Chem feature hydrogen-bond acceptor strength.' },
+    'chem.hBondDonorAcceptor': { label: 'H-Bond Donor/Acceptor', pack: 'electrostatics', cmap: 'coolwarm', range: 'p2p98', desc: 'Combined hydrogen-bonding amphiphilic capacity.' },
+    'chem.hDonorAtoms': { label: 'H-Donor Atom Count', pack: 'electrostatics', cmap: 'coolwarm', range: 'p2p98', desc: 'Distance-weighted donor atom count near the SAS point.' },
+    'chem.hAcceptorAtoms': { label: 'H-Acceptor Atom Count', pack: 'electrostatics', cmap: 'reds', range: 'p2p98', desc: 'Distance-weighted acceptor atom count near the SAS point.' },
     'derived.netCharge': { label: 'Net Charge (Pos - Neg)', pack: 'electrostatics', cmap: 'rwb', range: 'symmetric', desc: 'Derived electrostatic balance: chem.posCharge - chem.negCharge (blue negative, red positive).' },
-    'volsite.vsHydrophobic': { label: 'VolSite Hydrophobic', pack: 'volsite', cmap: 'turbo', range: 'p2p98', desc: 'VolSite cavity pharmacophore hydrophobic interaction intensity.' },
-    'volsite.vsAromatic': { label: 'VolSite Aromatic', pack: 'volsite', cmap: 'turbo', range: 'p2p98', desc: 'VolSite aromatic ring-stacking propensity (3.5x enriched in 1FBL Pocket 1).' },
+    'volsite.vsHydrophobic': { label: 'VolSite Hydrophobic', pack: 'volsite', cmap: 'reds', range: 'p2p98', desc: 'VolSite cavity pharmacophore hydrophobic interaction intensity.' },
+    'volsite.vsAromatic': { label: 'VolSite Aromatic', pack: 'volsite', cmap: 'reds', range: 'p2p98', desc: 'VolSite aromatic ring-stacking propensity (3.5x enriched in 1FBL Pocket 1).' },
     'volsite.vsCation': { label: 'VolSite Cation', pack: 'volsite', cmap: 'reds', range: 'p2p98', desc: 'VolSite cationic pharmacophore density.' },
     'volsite.vsAnion': { label: 'VolSite Anion', pack: 'volsite', cmap: 'coolwarm', range: 'p2p98', desc: 'VolSite anionic pharmacophore density.' },
-    'volsite.vsAcceptor': { label: 'VolSite H-Acceptor', pack: 'volsite', cmap: 'viridis', range: 'p2p98', desc: 'VolSite hydrogen-bond acceptor interaction field.' },
-    'volsite.vsDonor': { label: 'VolSite H-Donor', pack: 'volsite', cmap: 'viridis', range: 'p2p98', desc: 'VolSite hydrogen-bond donor interaction field.' },
-    'derived.dominantPharmacophore': { label: 'VolSite Pharmacophore Class', pack: 'volsite', cmap: 'turbo', range: 'minmax', isCategorical: true, desc: 'Derived categorical argmax across the 6 normalized VolSite pharmacophore channels.' },
-    'protrusion.protrusion': { label: 'Cavity Buriedness (Protrusion)', pack: 'geometry', cmap: 'turbo', range: 'p2p98', desc: 'Heavy-atom neighbor count within sphere: HIGHER = deeper buried concavity/cleft (Pocket 1 mean 135.8 vs surface 70.1).' },
-    'bfactor.bfactor': { label: 'Crystallographic B-Factor', pack: 'geometry', cmap: 'viridis', range: 'p2p98', desc: 'Local atomic B-factor mobility projected onto SAS points.' },
-    'chem.atoms': { label: 'Local Atom Count', pack: 'geometry', cmap: 'turbo', range: 'p2p98', desc: 'Raw count of nearby heavy atoms within the neighborhood radius.' },
-    'chem.atomDensity': { label: 'Local Atom Density', pack: 'geometry', cmap: 'viridis', range: 'p2p98', desc: 'Distance-weighted heavy atom packing density.' },
-    'chem.atomC': { label: 'Carbon Density', pack: 'geometry', cmap: 'viridis', range: 'p2p98', desc: 'Local carbon atom density.' },
+    'volsite.vsAcceptor': { label: 'VolSite H-Acceptor', pack: 'volsite', cmap: 'coolwarm', range: 'p2p98', desc: 'VolSite hydrogen-bond acceptor interaction field.' },
+    'volsite.vsDonor': { label: 'VolSite H-Donor', pack: 'volsite', cmap: 'coolwarm', range: 'p2p98', desc: 'VolSite hydrogen-bond donor interaction field.' },
+    'derived.dominantPharmacophore': { label: 'VolSite Pharmacophore Class', pack: 'volsite', cmap: 'reds', range: 'minmax', isCategorical: true, desc: 'Derived categorical argmax across the 6 normalized VolSite pharmacophore channels.' },
+    'protrusion.protrusion': { label: 'Cavity Buriedness (Protrusion)', pack: 'geometry', cmap: 'coolwarm', range: 'p2p98', desc: 'Heavy-atom neighbor count within sphere: HIGHER = deeper buried concavity/cleft (Pocket 1 mean 135.8 vs surface 70.1).' },
+    'bfactor.bfactor': { label: 'Crystallographic B-Factor', pack: 'geometry', cmap: 'coolwarm', range: 'p2p98', desc: 'Local atomic B-factor mobility projected onto SAS points.' },
+    'chem.atoms': { label: 'Local Atom Count', pack: 'geometry', cmap: 'reds', range: 'p2p98', desc: 'Raw count of nearby heavy atoms within the neighborhood radius.' },
+    'chem.atomDensity': { label: 'Local Atom Density', pack: 'geometry', cmap: 'reds', range: 'p2p98', desc: 'Distance-weighted heavy atom packing density.' },
+    'chem.atomC': { label: 'Carbon Density', pack: 'geometry', cmap: 'reds', range: 'p2p98', desc: 'Local carbon atom density.' },
     'chem.atomO': { label: 'Oxygen Density', pack: 'geometry', cmap: 'reds', range: 'p2p98', desc: 'Local oxygen atom density.' },
     'chem.atomN': { label: 'Nitrogen Density', pack: 'geometry', cmap: 'coolwarm', range: 'p2p98', desc: 'Local nitrogen atom density.' },
-    'atom_table.apRawValids': { label: 'Ligand-Binding Propensity (apRawValids)', pack: 'propensity', cmap: 'turbo', range: 'p2p98', desc: 'P2Rank empirical atom-type ligand-binding propensity sum over valid atoms.' },
-    'atom_table.apRawInvalids': { label: 'Raw Invalid Propensity', pack: 'propensity', cmap: 'viridis', range: 'p2p98', desc: 'P2Rank atom-table non-binding / invalid atom propensity term.' },
+    'atom_table.apRawValids': { label: 'Ligand-Binding Propensity (apRawValids)', pack: 'propensity', cmap: 'reds', range: 'p2p98', desc: 'P2Rank empirical atom-type ligand-binding propensity sum over valid atoms.' },
+    'atom_table.apRawInvalids': { label: 'Raw Invalid Propensity', pack: 'propensity', cmap: 'coolwarm', range: 'p2p98', desc: 'P2Rank atom-table non-binding / invalid atom propensity term.' },
     'atom_table.atomicHydrophobicity': { label: 'Atomic Hydrophobicity Table', pack: 'propensity', cmap: 'coolwarm', range: 'p2p98', desc: 'Residue-atom table hydrophobicity weighted around each SAS point.' },
-    'derived.apValidRatio': { label: 'Binding Propensity Ratio', pack: 'propensity', cmap: 'turbo', range: 'minmax', desc: 'Derived ratio: apRawValids / (apRawValids + apRawInvalids).' },
-    'custom.druggability': { label: 'Custom Composite Druggability', pack: 'custom', cmap: 'turbo', range: 'p2p98', desc: 'On-the-fly composite: norm(score) * norm(protrusion) * norm(hydrophobic).' },
+    'derived.apValidRatio': { label: 'Binding Propensity Ratio', pack: 'propensity', cmap: 'reds', range: 'minmax', desc: 'Derived ratio: apRawValids / (apRawValids + apRawInvalids).' },
+    'custom.druggability': { label: 'Custom Composite Druggability', pack: 'custom', cmap: 'reds', range: 'p2p98', desc: 'On-the-fly composite: norm(score) * norm(protrusion) * norm(hydrophobic).' },
   };
 
   const QUICK_CHIPS = [
@@ -1723,24 +1735,24 @@
 
   const GRID_CHANNEL_META = {
     'electrostatics.potential': { label: 'Electrostatic Potential', cmap: 'rwb', range: 'symmetric', desc: 'Cavity interior electrostatic potential (blue negative, white neutral, red positive).' },
-    'electrostatics.field_magnitude': { label: 'Electric Field Magnitude', cmap: 'turbo', range: 'p2p98', desc: '3D electrostatic gradient strength |E| highlighting catalytic dipole regions.' },
+    'electrostatics.field_magnitude': { label: 'Electric Field Magnitude', cmap: 'reds', range: 'p2p98', desc: '3D electrostatic gradient strength |E| highlighting catalytic dipole regions.' },
     'electrostatics.positive': { label: 'Positive Electrostatic Contribution', cmap: 'reds', range: 'p2p98', desc: 'Cumulative positive-charge electrostatic field inside pocket cavities.' },
     'electrostatics.negative': { label: 'Negative Electrostatic Contribution', cmap: 'coolwarm', range: 'p2p98', desc: 'Cumulative negative-charge electrostatic field inside pocket cavities.' },
     'electrostatics.polarity': { label: 'Electrostatic Polarity Index', cmap: 'rwb', range: 'symmetric', desc: 'Normalized balance (pos - neg) / (pos + neg) from -1 (acidic) to +1 (basic).' },
-    'volsite_smooth.vsHydrophobic': { label: 'VolSite Smooth Hydrophobic', cmap: 'turbo', range: 'p2p98', desc: 'Gaussian-smoothed hydrophobic interaction density at cavity grid voxels.' },
-    'volsite_smooth.vsAromatic': { label: 'VolSite Smooth Aromatic', cmap: 'turbo', range: 'p2p98', desc: 'Gaussian-smoothed aromatic ring stacking density inside pockets.' },
-    'volsite_smooth.vsAcceptor': { label: 'VolSite Smooth H-Acceptor', cmap: 'viridis', range: 'p2p98', desc: 'Gaussian-smoothed H-bond acceptor interaction field.' },
-    'volsite_smooth.vsDonor': { label: 'VolSite Smooth H-Donor', cmap: 'viridis', range: 'p2p98', desc: 'Gaussian-smoothed H-bond donor interaction field.' },
+    'volsite_smooth.vsHydrophobic': { label: 'VolSite Smooth Hydrophobic', cmap: 'reds', range: 'p2p98', desc: 'Gaussian-smoothed hydrophobic interaction density at cavity grid voxels.' },
+    'volsite_smooth.vsAromatic': { label: 'VolSite Smooth Aromatic', cmap: 'reds', range: 'p2p98', desc: 'Gaussian-smoothed aromatic ring stacking density inside pockets.' },
+    'volsite_smooth.vsAcceptor': { label: 'VolSite Smooth H-Acceptor', cmap: 'coolwarm', range: 'p2p98', desc: 'Gaussian-smoothed H-bond acceptor interaction field.' },
+    'volsite_smooth.vsDonor': { label: 'VolSite Smooth H-Donor', cmap: 'coolwarm', range: 'p2p98', desc: 'Gaussian-smoothed H-bond donor interaction field.' },
     'volsite_smooth.vsCation': { label: 'VolSite Smooth Cation', cmap: 'reds', range: 'p2p98', desc: 'Gaussian-smoothed cationic pharmacophore intensity.' },
     'volsite_smooth.vsAnion': { label: 'VolSite Smooth Anion', cmap: 'coolwarm', range: 'p2p98', desc: 'Gaussian-smoothed anionic pharmacophore intensity (zinc-coordinating cleft).' },
-    'volsite.vsHydrophobic': { label: 'VolSite Binary Hydrophobic', cmap: 'turbo', range: 'minmax', desc: 'Binary (0/1) hydrophobic voxel flag inside pocket cavities.' },
-    'volsite.vsAromatic': { label: 'VolSite Binary Aromatic', cmap: 'turbo', range: 'minmax', desc: 'Binary (0/1) aromatic ring pharmacophore voxel flag.' },
-    'volsite.vsAcceptor': { label: 'VolSite Binary H-Acceptor', cmap: 'viridis', range: 'minmax', desc: 'Binary (0/1) hydrogen-bond acceptor voxel flag.' },
-    'volsite.vsDonor': { label: 'VolSite Binary H-Donor', cmap: 'viridis', range: 'minmax', desc: 'Binary (0/1) hydrogen-bond donor voxel flag.' },
+    'volsite.vsHydrophobic': { label: 'VolSite Binary Hydrophobic', cmap: 'reds', range: 'minmax', desc: 'Binary (0/1) hydrophobic voxel flag inside pocket cavities.' },
+    'volsite.vsAromatic': { label: 'VolSite Binary Aromatic', cmap: 'reds', range: 'minmax', desc: 'Binary (0/1) aromatic ring pharmacophore voxel flag.' },
+    'volsite.vsAcceptor': { label: 'VolSite Binary H-Acceptor', cmap: 'coolwarm', range: 'minmax', desc: 'Binary (0/1) hydrogen-bond acceptor voxel flag.' },
+    'volsite.vsDonor': { label: 'VolSite Binary H-Donor', cmap: 'coolwarm', range: 'minmax', desc: 'Binary (0/1) hydrogen-bond donor voxel flag.' },
     'volsite.vsCation': { label: 'VolSite Binary Cation', cmap: 'reds', range: 'minmax', desc: 'Binary (0/1) cationic pharmacophore voxel flag.' },
     'volsite.vsAnion': { label: 'VolSite Binary Anion', cmap: 'coolwarm', range: 'minmax', desc: 'Binary (0/1) anionic pharmacophore voxel flag.' },
-    'derived.gridPharmacophore': { label: 'Dominant VolSite Pharmacophore Class', cmap: 'turbo', range: 'minmax', isCategorical: true, desc: 'Categorical argmax across the 6 normalized smooth VolSite grid channels.' },
-    'derived.gridBinaryCount': { label: 'Multi-Pharmacophore Binary Count (0..6)', cmap: 'turbo', range: 'minmax', desc: 'Number of simultaneous active binary VolSite flags at each voxel.' },
+    'derived.gridPharmacophore': { label: 'Dominant VolSite Pharmacophore Class', cmap: 'reds', range: 'minmax', isCategorical: true, desc: 'Categorical argmax across the 6 normalized smooth VolSite grid channels.' },
+    'derived.gridBinaryCount': { label: 'Multi-Pharmacophore Binary Count (0..6)', cmap: 'reds', range: 'minmax', desc: 'Number of simultaneous active binary VolSite flags at each voxel.' },
   };
 
   // Global parsed prediction state
@@ -2541,6 +2553,526 @@
     }
   });
 
+  function buildSelfContainedCode(cfg) {
+    const loads = cfg.loads || {};
+    const bg = isDarkTheme ? 'black' : 'white';
+    const steelHex = isDarkTheme ? '#a8b2cc' : '#bcc5d6';
+    const pal = pocketPalette();
+    const lines = [];
+
+    lines.push(`// Self-sufficient py2Dmol script: ${cfg.title || 'P2Rank 1FBL Visualization'}`);
+    lines.push(`const BASE = 'data/p2rank-1fbl/';`);
+    lines.push(`const loadText = async (u) => {`);
+    lines.push(`  const r = await fetch(u);`);
+    lines.push(`  if (!u.endsWith('.gz')) return await r.text();`);
+    lines.push(`  return await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).text();`);
+    lines.push(`};`);
+
+    const needCsv = !!(loads.pred || loads.res || loads.points || loads.packUrl || loads.grid || loads.desc);
+    if (needCsv) {
+      lines.push(`const parseCsv = (t) => {`);
+      lines.push(`  const rows = t.trim().split(/\\r?\\n/), h = rows[0].split(',').map((s) => s.trim());`);
+      lines.push(`  return rows.slice(1).filter(Boolean).map((ln) => {`);
+      lines.push(`    const c = ln.split(','); return Object.fromEntries(h.map((k, i) => [k, (c[i] || '').trim()]));`);
+      lines.push(`  });`);
+      lines.push(`};`);
+    }
+
+    const fetchNames = ['cifText'];
+    const fetchUrls = [`BASE + '1fbl.cif.gz'`];
+    if (loads.pred) { fetchNames.push('predCsv'); fetchUrls.push(`BASE + '1fbl.cif_predictions.csv'`); }
+    if (loads.res) { fetchNames.push('resCsv'); fetchUrls.push(`BASE + '1fbl.cif_residues.csv'`); }
+    if (loads.points) { fetchNames.push('coreCsv'); fetchUrls.push(`BASE + 'layers/core.csv.gz'`); }
+    if (loads.packUrl) { fetchNames.push('packCsv'); fetchUrls.push(`BASE + '${loads.packUrl}'`); }
+    if (loads.pointsPdb) { fetchNames.push('ptsPdbTxt'); fetchUrls.push(`BASE + '1fbl.cif_points.pdb.gz'`); }
+    if (loads.grid) { fetchNames.push('gridCsv'); fetchUrls.push(`BASE + '1fbl.cif_pocket_grid.csv.gz'`); }
+    if (loads.desc) { fetchNames.push('descCsv'); fetchUrls.push(`BASE + '1fbl.cif_pocket_descriptors.csv.gz'`); }
+
+    lines.push('');
+    lines.push(`const [${fetchNames.join(', ')}] = await Promise.all([`);
+    for (const u of fetchUrls) lines.push(`  loadText(${u}),`);
+    lines.push(`]);`);
+
+    lines.push('');
+    lines.push(`// Mount viewer with biounit: false so 1FBL coordinates match P2Rank 1:1`);
+    lines.push(`const viewer = py2Dmol.show(document.getElementById('viewer'), cifText, {`);
+    lines.push(`  width: 520,`);
+    lines.push(`  height: 460,`);
+    lines.push(`  background: '${bg}',`);
+    lines.push(`  display: { background: '${bg}' },`);
+    lines.push(`  biounit: false,`);
+    lines.push(`  keepHeavyAtoms: ${cfg.keepHeavyAtoms !== false},`);
+    lines.push(`});`);
+
+    const needResLookup = cfg.colorMode === 'pocket-res' || cfg.colorMode === 'res-prob'
+      || (cfg.sidechains && cfg.sidechains !== 'none') || (cfg.clipPocket && cfg.clipPocket > 0);
+    if (loads.pred) {
+      lines.push('');
+      lines.push(`const pockets = parseCsv(predCsv).map((r, idx) => ({`);
+      lines.push(`  id: Number(r.rank) || idx + 1,`);
+      lines.push(`  score: Number(r.score) || 0,`);
+      lines.push(`  prob: Number(r.probability) || 0,`);
+      lines.push(`  center: [Number(r.center_x), Number(r.center_y), Number(r.center_z)],`);
+      lines.push(`  residueIds: String(r.residue_ids || '').split(/\\s+/).filter(Boolean),`);
+      lines.push(`  surfAtomIds: String(r.surf_atom_ids || '').split(/\\s+/).filter(Boolean).map(Number),`);
+      lines.push(`}));`);
+      lines.push(`const POCKET_COLORS = ${JSON.stringify(pal)};`);
+    }
+
+    const frame = `const obj = viewer.objectsData[viewer.currentObjectName];`;
+    const colorActive = !cfg.hideStructure && cfg.colorMode !== 'none';
+    if (colorActive || needResLookup || cfg.showHta || cfg.showMetals) {
+      lines.push('');
+      lines.push(`// Configure steel-grey protein (${steelHex}), HTA inhibitor, ZN/CA ions & pocket residues`);
+      lines.push(frame);
+      lines.push(`const frame = obj.frames[0];`);
+      if (needResLookup) {
+        lines.push(`const resKeyToIdx = new Map();`);
+        lines.push(`frame.chains.forEach((ch, i) => resKeyToIdx.set(ch + '_' + frame.residue_numbers[i], i));`);
+      }
+      lines.push(`const posColors = {};`);
+      if (colorActive) {
+        lines.push(`frame.position_types.forEach((t, i) => { if (t === 'P') posColors[i] = '${steelHex}'; });`);
+      }
+      if (cfg.colorMode === 'pocket-res' && loads.pred) {
+        if (cfg.pocketResId) {
+          lines.push(`const targetP = pockets.find((p) => p.id === ${cfg.pocketResId});`);
+          lines.push(`if (targetP) targetP.residueIds.forEach((k) => {`);
+          lines.push(`  const pi = resKeyToIdx.get(k); if (pi !== undefined) posColors[pi] = POCKET_COLORS[targetP.id];`);
+          lines.push(`});`);
+        } else {
+          lines.push(`pockets.forEach((p) => p.residueIds.forEach((k) => {`);
+          lines.push(`  const pi = resKeyToIdx.get(k); if (pi !== undefined) posColors[pi] = POCKET_COLORS[p.id];`);
+          lines.push(`}));`);
+        }
+      } else if (cfg.colorMode === 'res-prob' && loads.res) {
+        lines.push(`parseCsv(resCsv).forEach((r) => {`);
+        lines.push(`  const pi = resKeyToIdx.get(r.chain.trim() + '_' + Number(r.residue_label));`);
+        lines.push(`  const pr = Math.pow(Math.max(0, Math.min(1, Number(r.probability) || 0)), 0.7);`);
+        lines.push(`  if (pi === undefined || pr <= 0.01) return;`);
+        lines.push(`  const stops = pr < 0.5 ? [[188,197,214], [224,142,92]] : [[224,142,92], [186,52,62]];`);
+        lines.push(`  const f = pr < 0.5 ? pr * 2 : (pr - 0.5) * 2;`);
+        lines.push(`  posColors[pi] = '#' + [0, 1, 2].map((c) => Math.round(stops[0][c] + (stops[1][c] - stops[0][c]) * f).toString(16).padStart(2, '0')).join('');`);
+        lines.push(`});`);
+      }
+      if (cfg.showHta) {
+        lines.push(`const htaPos = [];`);
+        lines.push(`frame.residue_names.forEach((n, i) => { if (n === 'HTA') { htaPos.push(i); posColors[i] = '#b8326a'; } });`);
+      }
+      if (cfg.showMetals) {
+        lines.push(`const metalPos = [];`);
+        lines.push(`frame.residue_names.forEach((n, i) => { if (n === 'ZN' || n === 'CA') { metalPos.push(i); posColors[i] = '#2b7a78'; } });`);
+      }
+      if (colorActive || cfg.showHta || cfg.showMetals) {
+        lines.push(`obj.color = { type: 'advanced', value: { position: posColors } };`);
+        lines.push(`viewer.colorMode = 'chain';`);
+        lines.push(`viewer.colorsNeedUpdate = true;`);
+        lines.push(`viewer.render();`);
+      }
+    }
+
+    if (cfg.hideStructure) {
+      lines.push(`viewer.setOpacity({ range: [0, viewer.coords.length] }, 0);`);
+    }
+
+    if (cfg.sidechains && cfg.sidechains !== 'none') {
+      if (cfg.sidechains === 'pocket1' || typeof cfg.sidechains === 'number') {
+        const pid = typeof cfg.sidechains === 'number' ? cfg.sidechains : 1;
+        lines.push(`const pSc = pockets.find((p) => p.id === ${pid})?.residueIds.map((k) => resKeyToIdx.get(k)).filter((v) => v !== undefined) || [];`);
+        lines.push(`viewer.showSidechains({ positions: pSc });`);
+      } else {
+        lines.push(`const allPocketRes = pockets.flatMap((p) => p.residueIds.map((k) => resKeyToIdx.get(k)).filter((v) => v !== undefined));`);
+        lines.push(`viewer.showSidechains({ positions: allPocketRes });`);
+      }
+    }
+
+    if (cfg.clipPocket && cfg.clipPocket > 0) {
+      lines.push(`const clipPos = (pockets.find((p) => p.id === ${cfg.clipPocket})?.residueIds.map((k) => resKeyToIdx.get(k)).filter((v) => v !== undefined) || [])${cfg.showHta ? '.concat(htaPos)' : ''};`);
+      lines.push(`viewer.clip({ positions: clipPos });`);
+    }
+
+    if (loads.points) {
+      lines.push('');
+      lines.push(`// Parse 19,959 SAS points & channels from core.csv.gz${loads.packUrl ? ' + ' + loads.packUrl : ''}`);
+      lines.push(`const sasRows = parseCsv(coreCsv);`);
+      if (loads.packUrl) {
+        lines.push(`const packRows = parseCsv(packCsv);`);
+        lines.push(`sasRows.forEach((r, i) => Object.assign(r, packRows[i]));`);
+      }
+      lines.push(`const sasPos = new Float32Array(sasRows.flatMap((r) => [Number(r.x), Number(r.y), Number(r.z)]));`);
+      lines.push(`const sasScore = new Float32Array(sasRows.map((r) => Number(r.score)));`);
+      lines.push(`const sasPockets = new Int32Array(sasRows.map((r) => Number(r.pocket)));`);
+      const needNormals = cfg.clouds && cfg.clouds.some((c) => c.needsNormals);
+      if (needNormals) {
+        lines.push(`// Compute outward normals relative to nearest polymer atom for tangent surfels`);
+        lines.push(`const sasNormals = new Float32Array(sasRows.length * 3);`);
+        lines.push(`for (let i = 0; i < sasRows.length; i++) {`);
+        lines.push(`  const x = sasPos[i * 3], y = sasPos[i * 3 + 1], z = sasPos[i * 3 + 2];`);
+        lines.push(`  let bestD = 1e9, nx = 0, ny = 0, nz = 1;`);
+        lines.push(`  for (let a = 0; a < frame.coords.length; a++) {`);
+        lines.push(`    const dx = x - frame.coords[a][0], dy = y - frame.coords[a][1], dz = z - frame.coords[a][2];`);
+        lines.push(`    const d = dx * dx + dy * dy + dz * dz;`);
+        lines.push(`    if (d < bestD) { bestD = d; nx = dx; ny = dy; nz = dz; }`);
+        lines.push(`  }`);
+        lines.push(`  const len = Math.hypot(nx, ny, nz) || 1;`);
+        lines.push(`  sasNormals[i * 3] = nx / len; sasNormals[i * 3 + 1] = ny / len; sasNormals[i * 3 + 2] = nz / len;`);
+        lines.push(`}`);
+      }
+      if (loads.packUrl && loads.packUrl.includes('electrostatics')) {
+        lines.push(`const netCharge = new Float32Array(sasRows.map((r) => Number(r['chem.posCharge']) - Number(r['chem.negCharge'])));`);
+      }
+      if (loads.packUrl && loads.packUrl.includes('volsite')) {
+        lines.push(`const PHARM_CH = ['volsite.vsHydrophobic', 'volsite.vsAromatic', 'volsite.vsDonor', 'volsite.vsAcceptor', 'volsite.vsCation', 'volsite.vsAnion'];`);
+        lines.push(`const pharmIds = new Int32Array(sasRows.map((r) => {`);
+        lines.push(`  let best = 0, bestV = 0.08;`);
+        lines.push(`  PHARM_CH.forEach((k, idx) => { const v = Number(r[k]) || 0; if (v > bestV) { bestV = v; best = idx + 1; } });`);
+        lines.push(`  return best;`);
+        lines.push(`}));`);
+        lines.push(`const PHARM_COLORS = ${JSON.stringify(PHARM_COLORS)};`);
+      }
+    }
+
+    if (loads.pointsPdb) {
+      lines.push('');
+      lines.push(`// Parse native P2Rank PDB point cloud (HETATM ... STP <pocket> ... <bFactor=score>)`);
+      lines.push(`const pdbPts = [], pdbScores = [], pdbPockets = [];`);
+      lines.push(`ptsPdbTxt.split(/\\r?\\n/).forEach((ln) => {`);
+      lines.push(`  if (!ln.startsWith('HETATM') && !ln.startsWith('ATOM')) return;`);
+      lines.push(`  pdbPockets.push(parseInt(ln.slice(22, 26), 10) || 0);`);
+      lines.push(`  pdbPts.push(parseFloat(ln.slice(30, 38)), parseFloat(ln.slice(38, 46)), parseFloat(ln.slice(46, 54)));`);
+      lines.push(`  pdbScores.push(parseFloat(ln.slice(60, 66)) || 0);`);
+      lines.push(`});`);
+    }
+
+    if (loads.grid) {
+      lines.push('');
+      lines.push(`// Parse 1,271 interior 1.2 A cavity lattice voxels from pocket_grid.csv.gz`);
+      lines.push(`const gridRows = parseCsv(gridCsv)${cfg.gridPocketFilter ? `.filter((r) => Number(r.pocket) === ${cfg.gridPocketFilter})` : ''};`);
+      lines.push(`const gridPos = new Float32Array(gridRows.flatMap((r) => [Number(r.x), Number(r.y), Number(r.z)]));`);
+      lines.push(`const gridPockets = new Int32Array(gridRows.map((r) => Number(r.pocket)));`);
+    }
+
+    if (loads.desc) {
+      lines.push('');
+      lines.push(`const descRows = parseCsv(descCsv);`);
+    }
+
+    if (cfg.surface) {
+      lines.push('');
+      const sf = cfg.surface;
+      if (sf.clear) {
+        lines.push(`viewer.clearSurface();`);
+      } else if (sf.explicit) {
+        if (sf.explicit === 'pocket-sas') {
+          const pid = sf.explicitPocket || 1;
+          lines.push(`// Build explicit negative-mold atom set from Pocket ${pid} SAS points`);
+          lines.push(`const moldPts = sasRows.filter((r) => Number(r.pocket) === ${pid}).flatMap((r) => [Number(r.x), Number(r.y), Number(r.z)]);`);
+          lines.push(`const explicitAtoms = { coords: new Float32Array(moldPts), owners: new Int32Array(moldPts.length / 3) };`);
+        } else if (sf.explicit === 'all-sas') {
+          lines.push(`const moldPts = sasRows.filter((r) => Number(r.pocket) > 0).flatMap((r) => [Number(r.x), Number(r.y), Number(r.z)]);`);
+          lines.push(`const explicitAtoms = { coords: new Float32Array(moldPts), owners: new Int32Array(moldPts.length / 3) };`);
+        } else if (sf.explicit === 'pocket-grid' || sf.explicit === 'all-grid') {
+          lines.push(`// Meshing cavity skin directly from 1.2 A grid lattice points`);
+          lines.push(`const explicitAtoms = { coords: gridPos, owners: new Int32Array(gridRows.length) };`);
+        } else if (sf.explicit === 'wall-patch') {
+          const pid = sf.explicitPocket || 1;
+          lines.push(`// Extract pocket-lining protein heavy atoms by P2Rank surf_atom_ids`);
+          lines.push(`const atomPosById = new Map();`);
+          lines.push(`cifText.split(/\\r?\\n/).forEach((ln) => {`);
+          lines.push(`  if (!ln.startsWith('ATOM')) return;`);
+          lines.push(`  const f = ln.trim().split(/\\s+/);`);
+          lines.push(`  atomPosById.set(Number(f[1]), [Number(f[10]), Number(f[11]), Number(f[12]), f[6] + '_' + (f[16] || f[8])]);`);
+          lines.push(`});`);
+          lines.push(`const wallIds = new Set(pockets.find((p) => p.id === ${pid})?.surfAtomIds || []);`);
+          lines.push(`const wallCoords = [], wallOwners = [];`);
+          lines.push(`wallIds.forEach((id) => { const a = atomPosById.get(id); if (a) { wallCoords.push(a[0], a[1], a[2]); wallOwners.push(resKeyToIdx.get(a[3]) ?? 0); } });`);
+          lines.push(`const explicitAtoms = { coords: new Float32Array(wallCoords), owners: new Int32Array(wallOwners) };`);
+        }
+        const eo = sf.explicitOpt || {};
+        lines.push(`await viewer.setSurface({`);
+        lines.push(`  atomSource: 'explicit',`);
+        lines.push(`  atoms: explicitAtoms,`);
+        lines.push(`  style: '${sf.style}',`);
+        lines.push(`  opacity: ${Number(sf.opacity).toFixed(2)},`);
+        if (eo.sigma !== undefined) lines.push(`  sigma: ${eo.sigma},`);
+        if (eo.iso !== undefined) lines.push(`  iso: ${eo.iso},`);
+        if (eo.spacing !== undefined) lines.push(`  spacing: ${eo.spacing},`);
+        if (sf.preset) lines.push(`  preset: '${sf.preset}',`);
+        lines.push(`  colorMode: '${sf.colorMode}',`);
+        if (sf.colorMode === 'solid' && sf.solidColor) lines.push(`  solidColor: '${sf.solidColor}',`);
+        if (sf.hideCartoon) lines.push(`  hideCartoon: true,`);
+        lines.push(`});`);
+      } else {
+        lines.push(`// Render Gaussian Molecular Surface`);
+        lines.push(`await viewer.setSurface({`);
+        lines.push(`  style: '${sf.style}',`);
+        lines.push(`  opacity: ${Number(sf.opacity).toFixed(2)},`);
+        lines.push(`  preset: '${sf.preset || 'standard'}',`);
+        if (sf.softProbe) lines.push(`  softProbe: true,`);
+        lines.push(`  colorMode: '${sf.colorMode || 'residue'}',`);
+        if (sf.colorMode === 'solid' && sf.solidColor) lines.push(`  solidColor: '${sf.solidColor}',`);
+        lines.push(`  hideCartoon: ${!!sf.hideCartoon},`);
+        lines.push(`  excludeLigands: ${sf.excludeLigands !== false},`);
+        lines.push(`});`);
+      }
+    }
+
+    for (const c of (cfg.clouds || [])) {
+      lines.push('');
+      if (c.kind === 'sas-bg') {
+        lines.push(`// Subtle background solvent surfels`);
+        lines.push(`const bgIdx = sasRows.map((r, i) => Number(r.pocket) === 0 ? i : -1).filter((i) => i >= 0);`);
+        lines.push(`viewer.setPointCloud('sas-bg', {`);
+        lines.push(`  positions: new Float32Array(bgIdx.flatMap((i) => [sasPos[i*3], sasPos[i*3+1], sasPos[i*3+2]])),`);
+        lines.push(`  normals: new Float32Array(bgIdx.flatMap((i) => [sasNormals[i*3], sasNormals[i*3+1], sasNormals[i*3+2]])),`);
+        lines.push(`  categories: { pocket: { ids: new Int32Array(bgIdx.length), colors: { 0: '${pal[0]}' } } },`);
+        lines.push(`  shape: 'surfel',`);
+        lines.push(`  radius: ${Number(c.radius || 0.24).toFixed(2)},`);
+        lines.push(`  opacity: ${Number(c.opacity || 0.22).toFixed(2)},`);
+        lines.push(`  colorMode: 'category',`);
+        lines.push(`});`);
+      } else if (c.kind === 'sas-pockets') {
+        lines.push(`// Catalytic pocket glyphs colored by pocket rank`);
+        lines.push(`const pkIdx = sasRows.map((r, i) => Number(r.pocket) > 0 ? i : -1).filter((i) => i >= 0);`);
+        lines.push(`viewer.setPointCloud('${c.id || 'pockets'}', {`);
+        lines.push(`  positions: new Float32Array(pkIdx.flatMap((i) => [sasPos[i*3], sasPos[i*3+1], sasPos[i*3+2]])),`);
+        lines.push(`  channels: { score: new Float32Array(pkIdx.map((i) => sasScore[i])) },`);
+        lines.push(`  categories: { pocket: { ids: new Int32Array(pkIdx.map((i) => sasPockets[i])), colors: POCKET_COLORS } },`);
+        lines.push(`  activeChannel: 'score',`);
+        lines.push(`  activeCategory: 'pocket',`);
+        lines.push(`  colorMode: '${c.colorMode || 'category'}',`);
+        if (c.colormap) lines.push(`  colormap: '${c.colormap}',`);
+        lines.push(`  shape: '${c.shape || 'sphere'}',`);
+        lines.push(`  radius: ${Number(c.radius || 0.45).toFixed(2)},`);
+        lines.push(`  opacity: ${Number(c.opacity || 0.96).toFixed(2)},`);
+        lines.push(`});`);
+      } else if (c.kind === 'sas-pearl-crimson') {
+        lines.push(`// Per-point radii and warm pearl->amber->crimson RGBA ramp from ligandability score`);
+        lines.push(`const pkRadii = new Float32Array(sasRows.length);`);
+        lines.push(`const pkRgba = new Uint8Array(sasRows.length * 4);`);
+        lines.push(`const stops = [[214, 222, 234], [230, 146, 68], [196, 36, 56]];`);
+        lines.push(`sasScore.forEach((s, i) => {`);
+        lines.push(`  const t = Math.max(0, Math.min(1, s / 0.7));`);
+        lines.push(`  pkRadii[i] = 0.18 + t * 0.40;`);
+        lines.push(`  const seg = t < 0.5 ? 0 : 1, f = t < 0.5 ? t * 2 : (t - 0.5) * 2;`);
+        lines.push(`  for (let k = 0; k < 3; k++) pkRgba[i*4+k] = Math.round(stops[seg][k] + (stops[seg+1][k] - stops[seg][k]) * f);`);
+        lines.push(`  pkRgba[i*4+3] = sasPockets[i] > 0 ? 245 : 140;`);
+        lines.push(`});`);
+        lines.push(`viewer.setPointCloud('sas', {`);
+        lines.push(`  positions: sasPos,`);
+        lines.push(`  radii: pkRadii,`);
+        lines.push(`  colors: pkRgba,`);
+        lines.push(`  categories: { pocket: { ids: sasPockets, colors: POCKET_COLORS, visible: { 0: ${!!c.showBg} } } },`);
+        lines.push(`  colorMode: 'colors',`);
+        lines.push(`  shape: 'sphere',`);
+        lines.push(`  opacity: ${Number(c.opacity || 0.96).toFixed(2)},`);
+        lines.push(`});`);
+      } else if (c.kind === 'sas-centroids') {
+        lines.push(`// Front-depth centroid spheres sized by pocket probability`);
+        lines.push(`viewer.setPointCloud('sas', {`);
+        lines.push(`  positions: new Float32Array(pockets.flatMap((p) => p.center)),`);
+        lines.push(`  radii: new Float32Array(pockets.map((p) => 1.2 + p.prob * 1.5)),`);
+        lines.push(`  categories: { pocket: { ids: new Int32Array(pockets.map((p) => p.id)), colors: POCKET_COLORS } },`);
+        lines.push(`  activeCategory: 'pocket',`);
+        lines.push(`  colorMode: 'category',`);
+        lines.push(`  shape: 'sphere',`);
+        lines.push(`  depthMode: 'front',`);
+        lines.push(`  opacity: ${Number(c.opacity || 0.85).toFixed(2)},`);
+        lines.push(`});`);
+      } else if (c.kind === 'sas-pdb') {
+        lines.push(`viewer.setPointCloud('sas', {`);
+        lines.push(`  positions: new Float32Array(pdbPts),`);
+        lines.push(`  channels: { score: new Float32Array(pdbScores) },`);
+        lines.push(`  categories: { pocket: { ids: new Int32Array(pdbPockets), visible: { 0: ${!!c.showBg} } } },`);
+        lines.push(`  activeChannel: 'score',`);
+        lines.push(`  colorMode: 'scalar',`);
+        lines.push(`  colormap: '${c.colormap || 'reds'}',`);
+        lines.push(`  vmin: 0.02,`);
+        lines.push(`  vmax: 0.36,`);
+        lines.push(`  shape: '${c.shape || 'sphere'}',`);
+        lines.push(`  radius: ${Number(c.radius || 0.45).toFixed(2)},`);
+        lines.push(`});`);
+      } else if (c.kind === 'sas-all' || c.kind === 'sas-hidden-proj') {
+        const ch = c.activeChannel || 'score';
+        const isNet = ch === 'derived.netCharge';
+        const isPharm = ch === 'derived.dominantPharmacophore';
+        if (!isNet && !isPharm && ch !== 'score') {
+          lines.push(`const chVals = new Float32Array(sasRows.map((r) => Number(r['${ch}'])));`);
+        }
+        const chanExpr = ch === 'score' ? 'sasScore' : (isNet ? 'netCharge' : (isPharm ? 'sasScore' : 'chVals'));
+        const chKeyName = ch === 'score' ? 'score' : ch;
+        lines.push(`viewer.setPointCloud('${c.id || 'sas'}', {`);
+        lines.push(`  positions: sasPos,`);
+        if (c.needsNormals) lines.push(`  normals: sasNormals,`);
+        lines.push(`  channels: { '${chKeyName}': ${chanExpr} },`);
+        if (isPharm) {
+          lines.push(`  categories: { pharmacophore: { ids: pharmIds, colors: PHARM_COLORS } },`);
+          lines.push(`  activeCategory: 'pharmacophore',`);
+        } else {
+          lines.push(`  categories: { pocket: { ids: sasPockets, colors: POCKET_COLORS, visible: { 0: ${c.showBg !== false} } } },`);
+          lines.push(`  activeCategory: 'pocket',`);
+        }
+        lines.push(`  activeChannel: '${chKeyName}',`);
+        lines.push(`  colorMode: '${c.colorMode || 'scalar'}',`);
+        if (c.colormap) lines.push(`  colormap: '${c.colormap}',`);
+        if (c.vmin !== undefined) lines.push(`  vmin: ${Number(c.vmin).toFixed(2)},`);
+        if (c.vmax !== undefined) lines.push(`  vmax: ${Number(c.vmax).toFixed(2)},`);
+        if (c.filterChannel) {
+          lines.push(`  filterChannel: '${c.filterChannel}',`);
+          lines.push(`  filterRange: [${Number(c.filterRange[0]).toFixed(2)}, ${Number(c.filterRange[1]).toFixed(2)}],`);
+        }
+        lines.push(`  shape: '${c.shape || 'sphere'}',`);
+        if (c.depthMode && c.depthMode !== 'scene') lines.push(`  depthMode: '${c.depthMode}',`);
+        if (c.radius !== undefined) lines.push(`  radius: ${Number(c.radius).toFixed(2)},`);
+        if (c.opacity !== undefined) lines.push(`  opacity: ${Number(c.opacity).toFixed(2)},`);
+        if (c.visible === false) lines.push(`  visible: false,`);
+        lines.push(`});`);
+      } else if (c.kind === 'grid-bg-lattice') {
+        lines.push(`viewer.setPointCloud('grid-bg-lattice', {`);
+        lines.push(`  positions: gridPos,`);
+        lines.push(`  solidColor: '${isDarkTheme ? '#7c8ba1' : '#b2bdd0'}',`);
+        lines.push(`  colorMode: 'solid',`);
+        lines.push(`  shape: 'sphere',`);
+        lines.push(`  radius: 0.22,`);
+        lines.push(`  opacity: 0.28,`);
+        lines.push(`});`);
+      } else if (c.kind === 'grid-pharm') {
+        lines.push(`const G_CH = ['volsite_smooth.vsHydrophobic', 'volsite_smooth.vsAromatic', 'volsite_smooth.vsDonor', 'volsite_smooth.vsAcceptor', 'volsite_smooth.vsCation', 'volsite_smooth.vsAnion'];`);
+        lines.push(`const gridPharmIds = new Int32Array(gridRows.map((r) => {`);
+        lines.push(`  let best = 0, bestV = 0.08;`);
+        lines.push(`  G_CH.forEach((k, idx) => { const v = Number(r[k]) || 0; if (v > bestV) { bestV = v; best = idx + 1; } });`);
+        lines.push(`  return best;`);
+        lines.push(`}));`);
+        lines.push(`viewer.setPointCloud('grid-cloud', {`);
+        lines.push(`  positions: gridPos,`);
+        lines.push(`  categories: { pharmacophore: { ids: gridPharmIds, colors: ${JSON.stringify(PHARM_COLORS)} } },`);
+        lines.push(`  activeCategory: 'pharmacophore',`);
+        lines.push(`  colorMode: 'category',`);
+        lines.push(`  shape: '${c.shape || 'sphere'}',`);
+        lines.push(`  radius: ${Number(c.radius || 0.50).toFixed(2)},`);
+        lines.push(`  opacity: ${Number(c.opacity || 0.94).toFixed(2)},`);
+        lines.push(`});`);
+      } else if (c.kind === 'grid-scalar') {
+        const ch = c.channel;
+        if (ch === 'derived.gridBinaryCount') {
+          lines.push(`const gridVals = new Float32Array(gridRows.map((r) => ['volsite.vsHydrophobic', 'volsite.vsAromatic', 'volsite.vsAcceptor', 'volsite.vsDonor', 'volsite.vsCation', 'volsite.vsAnion'].reduce((a, k) => a + (Number(r[k]) || 0), 0)));`);
+        } else {
+          lines.push(`const gridVals = new Float32Array(gridRows.map((r) => Number(r['${ch}']) || 0));`);
+        }
+        if (c.scaleRadii) {
+          lines.push(`const gridRadii = new Float32Array(gridVals.map((v) => Math.max(0.24, ${Number(c.radius || 0.85).toFixed(2)} * (0.42 + 1.18 * Math.max(0, Math.min(1, (v - (${Number(c.vmin).toFixed(2)})) / Math.max(1e-6, ${Number(c.vmax - c.vmin).toFixed(2)})))))));`);
+        }
+        lines.push(`viewer.setPointCloud('${c.id || 'grid-cloud'}', {`);
+        lines.push(`  positions: gridPos,`);
+        lines.push(`  channels: { '${ch}': gridVals },`);
+        lines.push(`  categories: { pocket: { ids: gridPockets } },`);
+        lines.push(`  activeChannel: '${ch}',`);
+        lines.push(`  colorMode: 'scalar',`);
+        lines.push(`  colormap: '${c.colormap}',`);
+        lines.push(`  vmin: ${Number(c.vmin).toFixed(2)},`);
+        lines.push(`  vmax: ${Number(c.vmax).toFixed(2)},`);
+        if (c.filterRange) {
+          lines.push(`  filterChannel: '${ch}',`);
+          lines.push(`  filterRange: [${Number(c.filterRange[0]).toFixed(2)}, Infinity],`);
+        }
+        if (c.scaleRadii) lines.push(`  radii: gridRadii,`);
+        lines.push(`  shape: '${c.shape || 'sphere'}',`);
+        lines.push(`  radius: ${Number(c.radius || 0.50).toFixed(2)},`);
+        lines.push(`  opacity: ${Number(c.opacity || 0.92).toFixed(2)},`);
+        if (c.visible === false) lines.push(`  visible: false,`);
+        lines.push(`});`);
+      } else if (c.kind === 'desc-axes') {
+        lines.push(`// Compute 3x3 covariance eigenvectors inline and scale rods by 1.8 * sqrt(lambda_k)`);
+        lines.push(`const axPos = [], axCol = [], axRad = [];`);
+        lines.push(`const AXIS_RGB = [[212, 118, 36, 255], [36, 134, 168, 255], [132, 84, 178, 255]];`);
+        lines.push(`descRows.forEach((d) => {`);
+        lines.push(`  const pid = Number(d.pocket_id), cx = Number(d.center_x), cy = Number(d.center_y), cz = Number(d.center_z);`);
+        lines.push(`  const pts = gridRows.filter((r) => Number(r.pocket) === pid);`);
+        lines.push(`  let xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;`);
+        lines.push(`  pts.forEach((r) => { const dx = r.x - cx, dy = r.y - cy, dz = r.z - cz; xx += dx*dx; xy += dx*dy; xz += dx*dz; yy += dy*dy; yz += dy*dz; zz += dz*dz; });`);
+        lines.push(`  const mul = (M, v) => [M[0]*v[0]+M[1]*v[1]+M[2]*v[2], M[1]*v[0]+M[3]*v[1]+M[4]*v[2], M[2]*v[0]+M[4]*v[1]+M[5]*v[2]];`);
+        lines.push(`  const norm = (v) => { const L = Math.hypot(...v) || 1; return v.map((x) => x / L); };`);
+        lines.push(`  const M1 = [xx, xy, xz, yy, yz, zz]; let e1 = norm([1, 0.3, 0.2]); for (let k = 0; k < 16; k++) e1 = norm(mul(M1, e1));`);
+        lines.push(`  const l1 = e1.reduce((a, x, i) => a + x * mul(M1, e1)[i], 0);`);
+        lines.push(`  const M2 = [M1[0]-l1*e1[0]*e1[0], M1[1]-l1*e1[0]*e1[1], M1[2]-l1*e1[0]*e1[2], M1[3]-l1*e1[1]*e1[1], M1[4]-l1*e1[1]*e1[2], M1[5]-l1*e1[2]*e1[2]];`);
+        lines.push(`  let e2 = norm([-e1[1], e1[0], 0.2]); for (let k = 0; k < 16; k++) e2 = norm(mul(M2, e2));`);
+        lines.push(`  const e3 = norm([e1[1]*e2[2]-e1[2]*e2[1], e1[2]*e2[0]-e1[0]*e2[2], e1[0]*e2[1]-e1[1]*e2[0]]);`);
+        lines.push(`  axPos.push(cx, cy, cz); axCol.push(${isDarkTheme ? '241, 245, 249, 255' : '38, 50, 68, 255'}); axRad.push(0.72);`);
+        lines.push(`  [[Number(d.lambda1), e1], [Number(d.lambda2), e2], [Number(d.lambda3), e3]].forEach(([lam, dir], ax) => {`);
+        lines.push(`    const halfLen = Math.max(0.8, 1.8 * Math.sqrt(Math.max(0.1, lam)));`);
+        lines.push(`    for (let s = -6; s <= 6; s++) if (s !== 0) {`);
+        lines.push(`      const u = (s / 6) * halfLen;`);
+        lines.push(`      axPos.push(cx + dir[0]*u, cy + dir[1]*u, cz + dir[2]*u);`);
+        lines.push(`      axCol.push(...AXIS_RGB[ax]); axRad.push(ax === 0 ? 0.36 : 0.28);`);
+        lines.push(`    }`);
+        lines.push(`  });`);
+        lines.push(`});`);
+        lines.push(`viewer.setPointCloud('desc-axes', { positions: new Float32Array(axPos), colors: new Uint8Array(axCol), radii: new Float32Array(axRad), colorMode: 'colors', shape: 'sphere', depthMode: 'front' });`);
+      } else if (c.kind === 'desc-charge' || c.kind === 'desc-sphericity') {
+        const col = c.kind === 'desc-charge' ? 'pocket_net_charge' : 'sphericity';
+        const chName = c.kind === 'desc-charge' ? 'netCharge' : 'sphericity';
+        lines.push(`const byId = new Map(descRows.map((d) => [Number(d.pocket_id), Number(d.${col})]));`);
+        lines.push(`const voxelVals = new Float32Array(gridRows.map((r) => byId.get(Number(r.pocket)) || 0));`);
+        lines.push(`viewer.setPointCloud('desc-cloud', {`);
+        lines.push(`  positions: gridPos,`);
+        lines.push(`  channels: { ${chName}: voxelVals },`);
+        lines.push(`  activeChannel: '${chName}',`);
+        lines.push(`  colorMode: 'scalar',`);
+        lines.push(`  colormap: '${c.colormap}',`);
+        lines.push(`  vmin: ${Number(c.vmin).toFixed(3)},`);
+        lines.push(`  vmax: ${Number(c.vmax).toFixed(3)},`);
+        lines.push(`  shape: 'sphere',`);
+        lines.push(`  radius: 0.50,`);
+        lines.push(`});`);
+      } else if (c.kind === 'desc-dipole') {
+        lines.push(`viewer.setPointCloud('desc-beacons', {`);
+        lines.push(`  positions: new Float32Array(descRows.flatMap((d) => [Number(d.center_x), Number(d.center_y), Number(d.center_z)])),`);
+        lines.push(`  channels: { dipole: new Float32Array(descRows.map((d) => Number(d.pocket_dipole_magnitude))) },`);
+        lines.push(`  radii: new Float32Array(descRows.map((d) => 1.0 + Number(d.pocket_dipole_magnitude) * 0.22)),`);
+        lines.push(`  activeChannel: 'dipole',`);
+        lines.push(`  colorMode: 'scalar',`);
+        lines.push(`  colormap: 'reds',`);
+        lines.push(`  vmin: 0,`);
+        lines.push(`  vmax: ${Number(c.maxDip).toFixed(1)},`);
+        lines.push(`  shape: 'glow',`);
+        lines.push(`  depthMode: 'front',`);
+        lines.push(`  opacity: 0.92,`);
+        lines.push(`});`);
+      } else if (c.kind === 'desc-bubbles') {
+        lines.push(`viewer.setPointCloud('desc-cloud', {`);
+        lines.push(`  positions: new Float32Array(descRows.flatMap((d) => [Number(d.center_x), Number(d.center_y), Number(d.center_z)])),`);
+        lines.push(`  radii: new Float32Array(descRows.map((d) => Math.cbrt((3 * Number(d.volume)) / (4 * Math.PI)))),`);
+        lines.push(`  categories: { pocket: { ids: new Int32Array(descRows.map((d) => Number(d.pocket_id))), colors: POCKET_COLORS } },`);
+        lines.push(`  activeCategory: 'pocket',`);
+        lines.push(`  colorMode: 'category',`);
+        lines.push(`  shape: 'sphere',`);
+        lines.push(`  opacity: 0.68,`);
+        lines.push(`});`);
+      }
+    }
+
+    if (cfg.project) {
+      const pr = cfg.project;
+      lines.push('');
+      lines.push(`await viewer.projectPointCloudToSurface('${pr.cloud}', '${pr.channel}', {`);
+      if (pr.sync) lines.push(`  sync: true,`);
+      lines.push(`  colormap: '${pr.colormap}',`);
+      lines.push(`  vmin: ${Number(pr.vmin).toFixed(2)},`);
+      lines.push(`  vmax: ${Number(pr.vmax).toFixed(2)},`);
+      if (pr.cutoff !== undefined) lines.push(`  cutoff: ${pr.cutoff},`);
+      if (pr.power !== undefined) lines.push(`  power: ${pr.power},`);
+      if (pr.maxNeighbors !== undefined) lines.push(`  maxNeighbors: ${pr.maxNeighbors},`);
+      lines.push(`});`);
+    }
+
+    if (cfg.orient) {
+      lines.push('');
+      lines.push(`viewer.orientToPocket('${cfg.orient.cloud}', ${cfg.orient.pocket}, { animate: true, padding: ${cfg.orient.padding || 1.35}, category: 'pocket' });`);
+    }
+
+    return lines.join('\n');
+  }
+
   function scrollParentViewerIntoView(viewerBoxId) {
     const el = viewerBoxId ? document.getElementById(viewerBoxId) : null;
     if (!el) return;
@@ -2586,8 +3118,6 @@
       const card = document.createElement('div');
       card.className = 'recipe-card' + (r.id === activeId ? ' active' : '');
       card.dataset.recipeId = r.id;
-      card.setAttribute('role', 'button');
-      card.setAttribute('tabindex', '0');
 
       const stage = document.createElement('div');
       stage.className = 'recipe-stage';
@@ -2596,53 +3126,38 @@
       const badge = document.createElement('span');
       badge.className = 'recipe-badge';
       badge.textContent = r.badge;
-      const openPill = document.createElement('span');
-      openPill.className = 'recipe-open-pill';
-      openPill.textContent = r.id === activeId ? 'Active in Controls' : 'Open in Controls';
       stage.appendChild(host);
       stage.appendChild(badge);
-      stage.appendChild(openPill);
 
       const meta = document.createElement('div');
       meta.className = 'recipe-meta';
-      const titleRow = document.createElement('div');
-      titleRow.className = 'recipe-title';
-      titleRow.textContent = r.title;
+      const headRow = document.createElement('div');
+      headRow.className = 'recipe-head-row';
+      const titleEl = document.createElement('span');
+      titleEl.className = 'recipe-title';
+      titleEl.textContent = r.title;
+      const openBtn = document.createElement('button');
+      openBtn.type = 'button';
+      openBtn.className = 'recipe-open-btn';
+      openBtn.textContent = r.id === activeId ? 'Active in Controls' : 'Open in Controls';
+      headRow.appendChild(titleEl);
+      headRow.appendChild(openBtn);
       const desc = document.createElement('div');
       desc.className = 'recipe-desc';
       desc.textContent = r.desc;
-      meta.appendChild(titleRow);
+      meta.appendChild(headRow);
       meta.appendChild(desc);
 
       card.appendChild(stage);
       card.appendChild(meta);
       trayEl.appendChild(card);
-      cardsById.set(r.id, { card, host, openPill, recipe: r });
+      cardsById.set(r.id, { card, host, openBtn, recipe: r });
 
-      const activate = () => {
+      openBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
         setActive(r.id);
         onSelect(r.id);
         scrollParentViewerIntoView(viewerBoxId);
-      };
-
-      let downPt = null;
-      stage.addEventListener('pointerdown', (ev) => {
-        downPt = { x: ev.clientX, y: ev.clientY };
-      });
-      stage.addEventListener('pointerup', (ev) => {
-        if (!downPt) return;
-        const dx = ev.clientX - downPt.x;
-        const dy = ev.clientY - downPt.y;
-        downPt = null;
-        if (dx * dx + dy * dy < 36) activate();
-      });
-      stage.addEventListener('pointercancel', () => { downPt = null; });
-      meta.addEventListener('click', activate);
-      card.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter' || ev.key === ' ') {
-          ev.preventDefault();
-          activate();
-        }
       });
     }
 
@@ -2651,7 +3166,7 @@
       for (const [rid, entry] of cardsById.entries()) {
         const isAct = rid === activeId;
         entry.card.classList.toggle('active', isAct);
-        entry.openPill.textContent = isAct ? 'Active in Controls' : 'Open in Controls';
+        entry.openBtn.textContent = isAct ? 'Active in Controls' : 'Open in Controls';
       }
     }
 
@@ -2835,7 +3350,7 @@
       sizeScale: 1.0,
       shape: 'sphere',
       colorMode: 'category',
-      colormap: 'viridis',
+      colormap: 'reds',
       opacity: 0.95,
     }, o);
   }
@@ -2887,6 +3402,92 @@
     return extras;
   }
 
+  function updatePockCodeSnippet() {
+    const showHta = document.getElementById('pockShowHta').checked;
+    const showMetals = document.getElementById('pockShowMetals').checked;
+    const showSc = document.getElementById('pockShowSc').checked;
+    const slabP1 = document.getElementById('pockSlabP1').checked;
+    const solidGlassHex = isDarkTheme ? '#7c8ba1' : '#b2bdd0';
+    const rimHex = isDarkTheme ? '#94a3b8' : '#7b8aa1';
+
+    let cfg = null;
+    if (currentPockRecipe === 'classic') {
+      cfg = {
+        title: 'PyMOL / ChimeraX Pocket Surface + Bound HTA',
+        loads: { pred: true },
+        colorMode: 'pocket-res',
+        showHta,
+        showMetals,
+        sidechains: showSc ? 'all-pockets' : 'none',
+        clipPocket: slabP1 ? 1 : 0,
+        surface: { style: 'shaded', opacity: 1.0, preset: 'standard', colorMode: 'residue', hideCartoon: false, excludeLigands: true },
+      };
+    } else if (currentPockRecipe === 'fresnel-glow') {
+      cfg = {
+        title: 'Glass Shell + Soft Additive Pocket Glow',
+        loads: { pred: true, points: true },
+        colorMode: 'steel',
+        showHta,
+        showMetals,
+        sidechains: showSc ? 'all-pockets' : 'none',
+        clipPocket: slabP1 ? 1 : 0,
+        surface: { style: 'fresnel', opacity: 0.34, preset: 'standard', colorMode: 'solid', solidColor: solidGlassHex, hideCartoon: false, excludeLigands: true },
+        clouds: [{ kind: 'sas-pockets', id: 'pockets', shape: 'glow', radius: 0.85, opacity: 0.56, colorMode: 'category' }],
+      };
+    } else if (currentPockRecipe === 'projected') {
+      cfg = {
+        title: 'Porcelain Ligandability Surface (IDW reds)',
+        loads: { points: true },
+        colorMode: 'none',
+        showHta: false,
+        showMetals: false,
+        sidechains: 'none',
+        clipPocket: slabP1 ? 1 : 0,
+        surface: { style: 'shaded', opacity: 1.0, preset: 'standard', hideCartoon: true, excludeLigands: true },
+        clouds: [{ kind: 'sas-hidden-proj', id: 'pockets', activeChannel: 'score', visible: false }],
+        project: { cloud: 'pockets', channel: 'score', colormap: 'reds', vmin: 0.02, vmax: 0.26 },
+      };
+    } else if (currentPockRecipe === 'cutaway') {
+      cfg = {
+        title: 'Pocket 1 + HTA Active-Site Cutaway',
+        loads: { pred: true, points: true },
+        colorMode: 'pocket-res',
+        pocketResId: 1,
+        showHta,
+        showMetals,
+        sidechains: showSc ? 1 : 'none',
+        clipPocket: slabP1 ? 1 : 0,
+        surface: { style: 'fresnel', opacity: 0.36, preset: 'standard', colorMode: 'solid', solidColor: solidGlassHex, hideCartoon: false, excludeLigands: true },
+        orient: { cloud: 'pockets', pocket: 1, padding: 1.32 },
+        clouds: [{ kind: 'sas-hidden-proj', id: 'pockets', activeChannel: 'score', visible: false }],
+      };
+    } else if (currentPockRecipe === 'res-prob') {
+      cfg = {
+        title: 'Residue Probability Cartoon (residues.csv LUT)',
+        loads: { pred: true, res: true },
+        colorMode: 'res-prob',
+        showHta,
+        showMetals,
+        sidechains: showSc ? 'all-pockets' : 'none',
+        clipPocket: slabP1 ? 1 : 0,
+        surface: { clear: true },
+      };
+    } else {
+      cfg = {
+        title: 'Architectural Silhouette Rim + Cavity Spheres',
+        loads: { pred: true, points: true },
+        colorMode: 'none',
+        showHta: false,
+        showMetals: false,
+        sidechains: showSc ? 'all-pockets' : 'none',
+        clipPocket: slabP1 ? 1 : 0,
+        surface: { style: 'silhouette', opacity: 0.68, preset: 'standard', colorMode: 'solid', solidColor: rimHex, hideCartoon: true, excludeLigands: true },
+        clouds: [{ kind: 'sas-pockets', id: 'pockets', shape: 'sphere', radius: 0.46, opacity: 0.96, colorMode: 'category' }],
+      };
+    }
+    renderHighlightedCode(document.getElementById('code-pockets'), buildSelfContainedCode(cfg));
+  }
+
   function applyPockVisibilityAndContext() {
     if (!vPockets) return;
     const showHta = document.getElementById('pockShowHta').checked;
@@ -2902,7 +3503,9 @@
 
     vPockets.hideSidechains();
     const scSet = [];
+    const onlyP1 = currentPockRecipe === 'cutaway';
     for (const p of state.predictions) {
+      if (onlyP1 && p.id !== 1) continue;
       if (pockVisible.get(p.id) !== false) {
         const resPos = state.pocketResiduePositions.get(p.id) || [];
         if (showSc) for (const pi of resPos) scSet.push(pi);
@@ -2910,9 +3513,10 @@
     }
     if (showSc && scSet.length) vPockets.showSidechains({ positions: scSet });
 
-    // Sync point cloud pocket category visibility
+    // Only keep SAS spheres/glows visible on recipes designed to show cavity glyphs
+    const wantVisibleCloud = currentPockRecipe === 'fresnel-glow' || currentPockRecipe === 'silhouette';
     const vis = { 0: false };
-    for (const p of state.predictions) vis[p.id] = pockVisible.get(p.id) !== false;
+    for (const p of state.predictions) vis[p.id] = wantVisibleCloud && (pockVisible.get(p.id) !== false);
     vPockets.setPointCloudCategoryState('pockets', { visible: vis });
 
     if (slabP1) {
@@ -2921,6 +3525,7 @@
     } else {
       vPockets.clip();
     }
+    updatePockCodeSnippet();
   }
 
   async function applyPockRecipe(recipe) {
@@ -2931,17 +3536,16 @@
     const pal = pocketPalette();
     const showHta = document.getElementById('pockShowHta').checked;
     const showMetals = document.getElementById('pockShowMetals').checked;
-    if (recipe !== 'cutaway') {
-      document.getElementById('pockSlabP1').checked = false;
-    }
+    document.getElementById('pockSlabP1').checked = recipe === 'cutaway';
+    document.getElementById('pockShowSc').checked = recipe === 'cutaway';
 
     const tagMap = {
-      'classic': 'PyMOL / ChimeraX Classic (Patch Surface + SAS Spheres + HTA)',
-      'fresnel-glow': 'Fresnel Glass + Richardson Cartoon + Additive Pocket Glow',
-      'projected': 'Standalone IDW-Projected Score Surface (hideCartoon: true)',
-      'cutaway': 'Pocket 1 + HTA Cutaway Slab + Catalytic ZN',
-      'res-prob': 'Residue Probability Cartoon + Front X-Ray Pocket Beacons',
-      'silhouette': 'Silhouette Rim Surface + Cavity SAS Spheres',
+      'classic': 'PyMOL / ChimeraX Classic (Opaque Steel + Pocket Surface + HTA)',
+      'fresnel-glow': 'Glass Shell + Pocket Glow (Monochrome Fresnel + Additive Cavity Glow)',
+      'projected': 'Porcelain Ligandability Heat (Standalone AO + reds IDW)',
+      'cutaway': 'Pocket 1 + HTA Cutaway (Slab Clip + Sidechains + Catalytic ZN)',
+      'res-prob': 'Residue Probability Ribbon (Clean Richardson Backbone LUT)',
+      'silhouette': 'Architectural Rim + Cavities (Silhouette Outline + Pocket Spheres)',
     };
     document.getElementById('tag-pockets').textContent = `Recipe: ${tagMap[recipe] || recipe}`;
 
@@ -2949,109 +3553,12 @@
     vPockets.setStyle('richardson');
     applyViewerTheme(vPockets, isDarkTheme);
 
-    const vis = { 0: false };
-    for (const p of state.predictions) vis[p.id] = pockVisible.get(p.id) !== false;
-
     const pockCat = {
       ids: sub.pocketIds,
       colors: Object.assign({}, ...state.predictions.map((p) => ({ [p.id]: pal[p.id] }))),
       labels: Object.assign({}, ...state.predictions.map((p) => ({ [p.id]: p.name }))),
-      visible: vis,
+      visible: { 0: false },
     };
-
-    const codeSnips = {
-      classic: [
-        '// PyMOL / ChimeraX style: steel cartoon + pocket-tinted opaque surface + HTA/ZN',
-        `v.setStyle('richardson');`,
-        `applyPositionColors(v, 'steel', pocketResidueColors, contextOverrides);`,
-        `await v.setSurface({`,
-        `  style: 'shaded',`,
-        `  opacity: 1.0,`,
-        `  preset: 'standard',`,
-        `  colorMode: 'residue',`,
-        `  hideCartoon: false,`,
-        `});`,
-        `v.setPointCloud('pockets', {`,
-        `  positions: pocketSasPos,`,
-        `  categories: { pocket: pocketCat },`,
-        `  shape: 'sphere',`,
-        `  radius: 0.45,`,
-        `});`,
-      ].join('\n'),
-      'fresnel-glow': [
-        '// Depth-peel Fresnel glass + Richardson cartoon + additive volumetric glow',
-        `v.showSidechains({ positions: pocketResidues });`,
-        `await v.setSurface({`,
-        `  style: 'fresnel',`,
-        `  opacity: 0.56,`,
-        `  preset: 'standard',`,
-        `  colorMode: 'residue',`,
-        `  hideCartoon: false,`,
-        `});`,
-        `v.setPointCloud('pockets', {`,
-        `  positions: pocketSasPos,`,
-        `  categories: { pocket: pocketCat },`,
-        `  shape: 'glow',`,
-        `  radius: 0.95,`,
-        `  opacity: 0.58,`,
-        `});`,
-      ].join('\n'),
-      projected: [
-        '// Standalone surface colored by IDW-projected P2Rank ligandability score',
-        `await v.setSurface({`,
-        `  style: 'shaded',`,
-        `  opacity: 1.0,`,
-        `  preset: 'standard',`,
-        `  hideCartoon: true,`,
-        `});`,
-        `await v.projectPointCloudToSurface('pockets', 'score', {`,
-        `  colormap: 'viridis',`,
-        `  vmin: 0.0,`,
-        `  vmax: 0.60,`,
-        `});`,
-      ].join('\n'),
-      cutaway: [
-        '// Orient to Pocket 1 cleft + clip slab around HTA inhibitor & Pocket 1 residues',
-        `v.clip({ positions: pocket1AndHta });`,
-        `await v.setSurface({`,
-        `  style: 'fresnel',`,
-        `  opacity: 0.45,`,
-        `  preset: 'standard',`,
-        `  colorMode: 'residue',`,
-        `  hideCartoon: false,`,
-        `});`,
-        `v.orientToPocket('pockets', 1, { animate: true, padding: 1.32 });`,
-      ].join('\n'),
-      'res-prob': [
-        '// Color cartoon by residues.csv probability + front-depth pocket centroid beacons',
-        `applyPositionColors(v, 'steel', residueProbColors, contextOverrides);`,
-        `v.clearSurface();`,
-        `v.setPointCloud('pockets', {`,
-        `  positions: centroids,`,
-        `  radii: probRadii,`,
-        `  depthMode: 'front',`,
-        `  shape: 'sphere',`,
-        `  opacity: 0.78,`,
-        `});`,
-      ].join('\n'),
-      silhouette: [
-        '// Silhouette rim shell revealing all 7 SAS pocket sphere clusters inside',
-        `await v.setSurface({`,
-        `  style: 'silhouette',`,
-        `  opacity: 0.72,`,
-        `  preset: 'standard',`,
-        `  colorMode: 'solid',`,
-        `  hideCartoon: true,`,
-        `});`,
-        `v.setPointCloud('pockets', {`,
-        `  positions: pocketSasPos,`,
-        `  shape: 'sphere',`,
-        `  radius: 0.48,`,
-        `  opacity: 0.98,`,
-        `});`,
-      ].join('\n'),
-    };
-    renderHighlightedCode(document.getElementById('code-pockets'), codeSnips[recipe] || '');
     const pockGallery = recipeGalleries.get('pockets');
     if (pockGallery) pockGallery.setActive(recipe);
 
@@ -3082,8 +3589,7 @@
       applyPockVisibilityAndContext();
       if (prevRecipe === 'cutaway') vPockets.orient({ animate: false });
     } else if (recipe === 'fresnel-glow') {
-      const resMap = buildResidueProbColorMap(true);
-      applyPositionColorsFast(vPockets, 'steel', resMap, getContextColorOverrides(showHta, showMetals));
+      applyPositionColorsFast(vPockets, 'steel', null, getContextColorOverrides(showHta, showMetals));
       vPockets.setPointCloud('pockets', {
         positions: sub.positions,
         normals: sub.normals,
@@ -3093,10 +3599,10 @@
         activeCategory: 'pocket',
         colorMode: 'category',
         shape: 'glow',
-        radius: 0.95,
-        opacity: 0.58,
+        radius: 0.85,
+        opacity: 0.56,
       });
-      await vPockets.setSurface({ style: 'fresnel', opacity: 0.56, preset: 'standard', colorMode: 'residue', hideCartoon: false, excludeLigands: true });
+      await vPockets.setSurface({ style: 'fresnel', opacity: 0.34, preset: 'standard', colorMode: 'solid', solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0', hideCartoon: false, excludeLigands: true });
       applyPockVisibilityAndContext();
     } else if (recipe === 'projected') {
       applyPositionColorsFast(vPockets, 'steel', null, getContextColorOverrides(showHta, showMetals));
@@ -3107,18 +3613,18 @@
         categories: { pocket: buildPocketCategorySpec(state.pocketIds) },
         activeChannel: 'score',
         activeCategory: 'pocket',
-        colorMode: 'category',
+        colorMode: 'scalar',
         shape: 'sphere',
         radius: 0.35,
         visible: false,
       });
       await vPockets.setSurface({ style: 'shaded', opacity: 1.0, preset: 'standard', hideCartoon: true, excludeLigands: true });
-      await vPockets.projectPointCloudToSurface('pockets', 'score', { colormap: 'viridis', vmin: 0, vmax: 0.60 });
+      await vPockets.projectPointCloudToSurface('pockets', 'score', { colormap: 'reds', vmin: 0.02, vmax: 0.26 });
       applyPockVisibilityAndContext();
     } else if (recipe === 'cutaway') {
-      const resMap = buildResidueProbColorMap(true);
-      applyPositionColorsFast(vPockets, 'steel', resMap, getContextColorOverrides(showHta, showMetals));
-      document.getElementById('pockSlabP1').checked = true;
+      const p1Map = {};
+      for (const pi of (state.pocketResiduePositions.get(1) || [])) p1Map[pi] = pal[1];
+      applyPositionColorsFast(vPockets, 'steel', p1Map, getContextColorOverrides(showHta, showMetals));
       vPockets.setPointCloud('pockets', {
         positions: sub.positions,
         normals: sub.normals,
@@ -3126,41 +3632,23 @@
         categories: { pocket: pockCat },
         activeChannel: 'score',
         activeCategory: 'pocket',
-        colorMode: 'category',
-        shape: 'sphere',
-        radius: 0.42,
-        opacity: 0.92,
+        visible: false,
       });
-      await vPockets.setSurface({ style: 'fresnel', opacity: 0.45, preset: 'standard', colorMode: 'residue', hideCartoon: false, excludeLigands: true });
+      await vPockets.setSurface({ style: 'fresnel', opacity: 0.36, preset: 'standard', colorMode: 'solid', solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0', hideCartoon: false, excludeLigands: true });
       applyPockVisibilityAndContext();
       vPockets.orientToPocket('pockets', 1, { animate: true, padding: 1.32 });
     } else if (recipe === 'res-prob') {
       vPockets.clearSurface();
       const resMap = buildResidueProbColorMap(false);
       applyPositionColorsFast(vPockets, 'steel', resMap, getContextColorOverrides(showHta, showMetals));
-      const cPos = [];
-      const cRad = [];
-      const cIds = [];
-      const cCols = {};
-      const cLbls = {};
-      for (const p of state.predictions) {
-        cPos.push(p.center[0], p.center[1], p.center[2]);
-        cRad.push(1.1 + p.probability * 1.4);
-        cIds.push(p.id);
-        cCols[p.id] = pal[p.id];
-        cLbls[p.id] = p.name;
-      }
       vPockets.setPointCloud('pockets', {
-        positions: cPos,
-        radii: cRad,
-        categories: { pocket: { ids: cIds, colors: cCols, labels: cLbls, visible: vis } },
+        positions: sub.positions,
+        normals: sub.normals,
+        channels: { score: sub.score },
+        categories: { pocket: pockCat },
         activeCategory: 'pocket',
-        colorMode: 'category',
-        shape: 'sphere',
-        depthMode: 'front',
-        opacity: 0.78,
+        visible: false,
       });
-      if (document.getElementById('pockSlabP1').checked) document.getElementById('pockSlabP1').checked = false;
       applyPockVisibilityAndContext();
     } else if (recipe === 'silhouette') {
       applyPositionColorsFast(vPockets, 'steel', null, getContextColorOverrides(showHta, showMetals));
@@ -3173,10 +3661,10 @@
         activeCategory: 'pocket',
         colorMode: 'category',
         shape: 'sphere',
-        radius: 0.48,
-        opacity: 0.98,
+        radius: 0.46,
+        opacity: 0.96,
       });
-      await vPockets.setSurface({ style: 'silhouette', opacity: 0.72, preset: 'standard', colorMode: 'solid', solidColor: isDarkTheme ? '#94a3b8' : '#7b8aa1', hideCartoon: true, excludeLigands: true });
+      await vPockets.setSurface({ style: 'silhouette', opacity: 0.68, preset: 'standard', colorMode: 'solid', solidColor: isDarkTheme ? '#94a3b8' : '#7b8aa1', hideCartoon: true, excludeLigands: true });
       applyPockVisibilityAndContext();
     }
 
@@ -3228,22 +3716,86 @@
     setSegActive('sasDepthSeg', depth);
   }
 
+  function updateSasCodeSnippet() {
+    const shape = getSegVal('sasShapeSeg') || 'sphere';
+    const depth = getSegVal('sasDepthSeg') || 'scene';
+    const colorMode = document.getElementById('sasColorMode').value;
+    const colormap = document.getElementById('sasCmap').value;
+    const backdrop = document.getElementById('sasBackdrop').value;
+    const minScore = parseFloat(document.getElementById('sasMinScore').value) || 0;
+    const radius = parseFloat(document.getElementById('sasRadius').value) || 0.45;
+    const opacity = parseFloat(document.getElementById('sasOpacity').value) || 0.95;
+    const showBg = document.getElementById('sasShowBg').checked;
+    const solidGlassHex = isDarkTheme ? '#7c8ba1' : '#b2bdd0';
+
+    let surface = null;
+    if (backdrop === 'fresnel') {
+      surface = { style: 'fresnel', opacity: 0.30, preset: 'standard', colorMode: 'solid', solidColor: solidGlassHex, hideCartoon: false, excludeLigands: true };
+    } else if (backdrop === 'opaque') {
+      surface = { style: 'shaded', opacity: 0.92, preset: 'standard', colorMode: 'solid', solidColor: solidGlassHex, hideCartoon: true, excludeLigands: true };
+    }
+
+    let clouds = [];
+    if (currentSasPreset === 'dual') {
+      clouds = [];
+      if (showBg) clouds.push({ kind: 'sas-bg', needsNormals: true, radius: 0.24, opacity: 0.22 });
+      clouds.push({ kind: 'sas-pockets', id: 'sas-pockets', shape, radius, opacity, colorMode: colorMode === 'colors' ? 'category' : colorMode, colormap });
+    } else if (currentSasPreset === 'lime-red') {
+      clouds = [{ kind: 'sas-pearl-crimson', radius, opacity, showBg, minScore }];
+    } else if (currentSasPreset === 'beacons') {
+      clouds = [{ kind: 'sas-centroids', radius, opacity, depthMode: depth }];
+      if (backdrop === 'fresnel') surface.hideCartoon = true;
+    } else if (currentSasPreset === 'pdb-gz') {
+      clouds = [{ kind: 'sas-pdb', shape, radius, opacity, colormap, showBg }];
+    } else {
+      clouds = [{
+        kind: 'sas-all',
+        id: 'sas',
+        needsNormals: shape === 'surfel',
+        shape,
+        depthMode: depth,
+        radius,
+        opacity,
+        colorMode,
+        activeChannel: 'score',
+        colormap,
+        vmin: currentSasPreset === 'high-core' ? 0.45 : (currentSasPreset === 'glow' ? 0.12 : 0.02),
+        vmax: currentSasPreset === 'high-core' ? 0.92 : (currentSasPreset === 'glow' ? 0.55 : 0.36),
+        filterChannel: minScore > 0 ? 'score' : null,
+        filterRange: minScore > 0 ? [minScore, 1.0] : null,
+        showBg,
+      }];
+    }
+
+    renderHighlightedCode(document.getElementById('code-sas'), buildSelfContainedCode({
+      title: `SAS Cloud: ${currentSasPreset}`,
+      loads: currentSasPreset === 'pdb-gz' ? { pred: true, pointsPdb: true } : { pred: true, points: true },
+      colorMode: backdrop === 'none' || (surface && surface.hideCartoon) ? 'none' : 'steel',
+      showHta: backdrop !== 'none',
+      showMetals: backdrop !== 'none',
+      hideStructure: backdrop === 'none',
+      surface,
+      clouds,
+      orient: currentSasPreset === 'high-core' ? { cloud: 'sas', pocket: 1, padding: 1.35 } : null,
+    }));
+  }
+
   async function applySasPreset(preset) {
     currentSasPreset = preset;
     document.querySelectorAll('#sasPresets button').forEach((b) => b.classList.toggle('active', b.dataset.preset === preset));
     const pal = pocketPalette();
-    const showBg = document.getElementById('sasShowBg').checked;
 
     vSas.removePointCloud('sas');
     vSas.removePointCloud('sas-bg');
     vSas.removePointCloud('sas-pockets');
 
-    const codeEl = document.getElementById('code-sas');
     const tagEl = document.getElementById('tag-sas');
 
     if (preset === 'dual') {
-      tagEl.textContent = 'Preset: Dual Shell (18,877 Bg Surfels + 1,082 Pocket Spheres)';
-      setSasPresetUiValues(0.45, 0.95, 0.00, 'category', 'sphere', 'scene');
+      tagEl.textContent = 'Preset: Dual Shell (Delicate Bg Surfels + Crisp Pocket Spheres)';
+      document.getElementById('sasShowBg').checked = true;
+      document.getElementById('sasCmap').value = 'reds';
+      setSasPresetUiValues(0.44, 0.96, 0.00, 'category', 'sphere', 'scene');
       const bgPos = [], bgNorm = [], bgScore = [], bgCat = [];
       const pkPos = [], pkNorm = [], pkScore = [], pkCat = [];
       for (let i = 0; i < state.nSas; i++) {
@@ -3263,10 +3815,10 @@
         channels: { score: new Float32Array(bgScore) },
         categories: { pocket: { ids: bgCat, colors: { 0: pal[0] }, labels: { 0: 'Background SAS' } } },
         shape: 'surfel',
-        radius: 0.28,
-        opacity: 0.35,
+        radius: 0.24,
+        opacity: 0.22,
         colorMode: 'category',
-        visible: showBg,
+        visible: true,
       });
       vSas.setPointCloud('sas-pockets', {
         positions: new Float32Array(pkPos),
@@ -3274,46 +3826,32 @@
         channels: { score: new Float32Array(pkScore) },
         categories: { pocket: { ids: pkCat, colors: pal, labels: state.categories.pocket.labels } },
         shape: 'sphere',
-        radius: 0.45,
-        opacity: 0.95,
+        radius: 0.44,
+        opacity: 0.96,
         colorMode: 'category',
       });
       document.getElementById('sasBackdrop').value = 'cartoon';
       await applySasBackdrop('cartoon');
-      renderHighlightedCode(codeEl, [
-        '// Dual shell: soft background SAS surfels + crisp catalytic pocket spheres',
-        `v.setPointCloud('sas-bg', {`,
-        `  positions: bgPos,`,
-        `  normals: bgNorm,`,
-        `  shape: 'surfel',`,
-        `  radius: 0.28,`,
-        `  opacity: 0.35,`,
-        `});`,
-        `v.setPointCloud('sas-pockets', {`,
-        `  positions: pkPos,`,
-        `  shape: 'sphere',`,
-        `  radius: 0.45,`,
-        `  categories: { pocket },`,
-        `});`,
-      ].join('\n'));
+      vSas.orient({ animate: false });
     } else if (preset === 'lime-red') {
-      tagEl.textContent = 'Preset: P2Rank Thermal Score Gradient (per-point radii + RGBA)';
-      setSasPresetUiValues(0.45, 0.95, 0.00, 'colors', 'sphere', 'scene');
+      tagEl.textContent = 'Preset: Pearl-to-Crimson Score Spheres (per-point radii + RGBA)';
+      document.getElementById('sasShowBg').checked = false;
+      setSasPresetUiValues(0.45, 0.96, 0.00, 'colors', 'sphere', 'scene');
       const radii = new Float32Array(state.nSas);
       const colors = new Uint8Array(state.nSas * 4);
-      const lrStops = [[96, 128, 178], [212, 167, 60], [201, 59, 68]];
+      const stops = [[214, 222, 234], [230, 146, 68], [196, 36, 56]];
       for (let i = 0; i < state.nSas; i++) {
         const s = state.channels.score[i];
         const t = Math.max(0, Math.min(1, s / 0.7));
-        radii[i] = 0.20 + t * 0.45;
+        radii[i] = 0.18 + t * 0.40;
         const idxF = t * 2;
         const i0 = Math.min(1, Math.floor(idxF));
         const f = idxF - i0;
-        const c0 = lrStops[i0], c1 = lrStops[i0 + 1];
+        const c0 = stops[i0], c1 = stops[i0 + 1];
         colors[i * 4] = Math.round(c0[0] + (c1[0] - c0[0]) * f);
         colors[i * 4 + 1] = Math.round(c0[1] + (c1[1] - c0[1]) * f);
         colors[i * 4 + 2] = Math.round(c0[2] + (c1[2] - c0[2]) * f);
-        colors[i * 4 + 3] = Math.round((state.pocketIds[i] > 0 ? 245 : 155));
+        colors[i * 4 + 3] = Math.round((state.pocketIds[i] > 0 ? 245 : 140));
       }
       const spec = makeCloudSpec({
         radii,
@@ -3321,86 +3859,56 @@
         colorMode: 'colors',
         shape: 'sphere',
         radius: 0.45,
-        opacity: 0.95,
+        opacity: 0.96,
       });
-      spec.categories.pocket.visible = { 0: showBg };
+      spec.categories.pocket.visible = { 0: false };
       vSas.setPointCloud('sas', spec);
       document.getElementById('sasBackdrop').value = 'cartoon';
       await applySasBackdrop('cartoon');
-      renderHighlightedCode(codeEl, [
-        '// Score-scaled steel->amber->crimson per-point radii + RGBA buffer',
-        `v.setPointCloud('sas', {`,
-        `  positions,`,
-        `  radii: scoreScaledRadii,`,
-        `  colors: thermalRGBA,`,
-        `  colorMode: 'colors',`,
-        `  shape: 'sphere',`,
-        `});`,
-      ].join('\n'));
     } else if (preset === 'glow') {
-      tagEl.textContent = 'Preset: Volumetric Additive Glow (score >= 0.20)';
-      setSasPresetUiValues(0.95, 0.58, 0.20, 'scalar', 'glow', 'scene');
+      tagEl.textContent = 'Preset: Crimson Volumetric Halo (score >= 0.22)';
+      document.getElementById('sasShowBg').checked = true;
+      document.getElementById('sasCmap').value = 'reds';
+      setSasPresetUiValues(0.92, 0.72, 0.22, 'scalar', 'glow', 'scene');
       const spec = makeCloudSpec({
         shape: 'glow',
-        radius: 0.95,
-        opacity: 0.58,
+        radius: 0.92,
+        opacity: 0.72,
         colorMode: 'scalar',
         activeChannel: 'score',
-        colormap: document.getElementById('sasCmap').value,
-        vmin: 0.15,
-        vmax: 0.85,
+        colormap: 'reds',
+        vmin: 0.12,
+        vmax: 0.55,
         filterChannel: 'score',
-        filterRange: [0.20, 1.0],
+        filterRange: [0.22, 1.0],
       });
-      spec.categories.pocket.visible = { 0: showBg };
+      spec.categories.pocket.visible = { 0: true };
       vSas.setPointCloud('sas', spec);
       document.getElementById('sasBackdrop').value = 'fresnel';
       await applySasBackdrop('fresnel');
-      renderHighlightedCode(codeEl, [
-        '// Additive glowing hotspots filtered on GPU via score >= 0.20',
-        `v.setPointCloud('sas', {`,
-        `  positions,`,
-        `  channels: { score },`,
-        `  shape: 'glow',`,
-        `  radius: 0.95,`,
-        `  opacity: 0.58,`,
-        `  colorMode: 'scalar',`,
-        `  colormap: '${document.getElementById('sasCmap').value}',`,
-        `  filterChannel: 'score',`,
-        `  filterRange: [0.20, 1.0],`,
-        `});`,
-      ].join('\n'));
     } else if (preset === 'surfel') {
-      tagEl.textContent = 'Preset: Oriented Outward-Normal Surfel Skin (19,959)';
-      setSasPresetUiValues(0.42, 0.90, 0.00, 'scalar', 'surfel', 'scene');
+      tagEl.textContent = 'Preset: Ceramic Outward-Normal Surfel Skin (19,959)';
+      document.getElementById('sasShowBg').checked = true;
+      document.getElementById('sasCmap').value = 'reds';
+      setSasPresetUiValues(0.44, 0.94, 0.00, 'scalar', 'surfel', 'scene');
       const spec = makeCloudSpec({
         shape: 'surfel',
-        radius: 0.42,
-        opacity: 0.90,
+        radius: 0.44,
+        opacity: 0.94,
         colorMode: 'scalar',
         activeChannel: 'score',
-        colormap: document.getElementById('sasCmap').value,
-        vmin: 0,
-        vmax: 0.70,
+        colormap: 'reds',
+        vmin: 0.02,
+        vmax: 0.36,
       });
-      spec.categories.pocket.visible = { 0: showBg };
+      spec.categories.pocket.visible = { 0: true };
       vSas.setPointCloud('sas', spec);
-      document.getElementById('sasBackdrop').value = 'cartoon';
-      await applySasBackdrop('cartoon');
-      renderHighlightedCode(codeEl, [
-        '// Normals computed as normalize(sasPoint - nearestProteinAtom)',
-        `v.setPointCloud('sas', {`,
-        `  positions,`,
-        `  normals: outwardNormals,`,
-        `  shape: 'surfel',`,
-        `  radius: 0.42,`,
-        `  opacity: 0.90,`,
-        `  colorMode: 'scalar',`,
-        `});`,
-      ].join('\n'));
+      document.getElementById('sasBackdrop').value = 'none';
+      await applySasBackdrop('none');
     } else if (preset === 'beacons') {
       tagEl.textContent = 'Preset: X-Ray Pocket Centroid Beacons (depthMode: front)';
-      setSasPresetUiValues(1.00, 0.85, 0.00, 'category', 'sphere', 'front');
+      document.getElementById('sasShowBg').checked = false;
+      setSasPresetUiValues(1.00, 0.86, 0.00, 'category', 'sphere', 'front');
       const cPos = [], cRad = [], cIds = [], cScores = [];
       for (const p of state.predictions) {
         cPos.push(p.center[0], p.center[1], p.center[2]);
@@ -3416,58 +3924,36 @@
         shape: 'sphere',
         depthMode: 'front',
         colorMode: 'category',
-        opacity: 0.85,
+        opacity: 0.86,
       });
       document.getElementById('sasBackdrop').value = 'fresnel';
-      await applySasBackdrop('fresnel');
-      renderHighlightedCode(codeEl, [
-        '// Front depth mode renders pocket centroids even through front helices',
-        `v.setPointCloud('sas', {`,
-        `  positions: centroids,`,
-        `  radii: probRadii,`,
-        `  depthMode: 'front',`,
-        `  shape: 'sphere',`,
-        `  opacity: 0.85,`,
-        `});`,
-      ].join('\n'));
+      await vSas.setSurface({ style: 'fresnel', opacity: 0.34, preset: 'standard', colorMode: 'solid', solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0', hideCartoon: true, excludeLigands: true });
     } else if (preset === 'high-core') {
-      tagEl.textContent = 'Preset: High-Confidence Pocket 1 Core (score >= 0.50)';
+      tagEl.textContent = 'Preset: Catalytic Pocket 1 Core (score >= 0.50)';
       document.getElementById('sasShowBg').checked = false;
-      document.getElementById('sasCmap').value = 'turbo';
-      setSasPresetUiValues(0.55, 0.98, 0.50, 'scalar', 'sphere', 'scene');
+      document.getElementById('sasCmap').value = 'reds';
+      setSasPresetUiValues(0.54, 0.98, 0.50, 'scalar', 'sphere', 'scene');
       const spec = makeCloudSpec({
         shape: 'sphere',
-        radius: 0.55,
+        radius: 0.54,
         opacity: 0.98,
         colorMode: 'scalar',
         activeChannel: 'score',
-        colormap: 'turbo',
+        colormap: 'reds',
         vmin: 0.45,
-        vmax: 0.95,
+        vmax: 0.92,
         filterChannel: 'score',
         filterRange: [0.50, 1.0],
       });
       spec.categories.pocket.visible = { 0: false };
       vSas.setPointCloud('sas', spec);
-      document.getElementById('sasBackdrop').value = 'fresnel';
-      await applySasBackdrop('fresnel');
+      document.getElementById('sasBackdrop').value = 'cartoon';
+      await applySasBackdrop('cartoon');
       vSas.orientToPocket('sas', 1, { animate: true, padding: 1.35, category: 'pocket' });
-      renderHighlightedCode(codeEl, [
-        '// Isolate catalytic hotspot core with GPU scalar threshold score >= 0.50',
-        `v.setPointCloud('sas', {`,
-        `  positions,`,
-        `  channels: { score },`,
-        `  shape: 'sphere',`,
-        `  radius: 0.55,`,
-        `  colorMode: 'scalar',`,
-        `  colormap: 'turbo',`,
-        `  filterChannel: 'score',`,
-        `  filterRange: [0.50, 1.0],`,
-        `});`,
-        `v.orientToPocket('sas', 1, { animate: true, padding: 1.35 });`,
-      ].join('\n'));
     } else if (preset === 'pdb-gz') {
       tagEl.textContent = 'Preset: Parsed Live from 1fbl.cif_points.pdb.gz';
+      document.getElementById('sasShowBg').checked = true;
+      document.getElementById('sasCmap').value = 'reds';
       setSasPresetUiValues(0.45, 0.95, 0.00, 'scalar', 'sphere', 'scene');
       const t0 = performance.now();
       const { text, bytes } = await fetchGzipText(DATA_BASE + '1fbl.cif_points.pdb.gz');
@@ -3477,31 +3963,22 @@
         positions: pdb.positions,
         normals: state.normals,
         channels: { score: pdb.score },
-        categories: { pocket: { ids: pdb.pocket, colors: pal, labels: state.categories.pocket.labels, visible: { 0: showBg } } },
+        categories: { pocket: { ids: pdb.pocket, colors: pal, labels: state.categories.pocket.labels, visible: { 0: true } } },
         activeChannel: 'score',
         activeCategory: 'pocket',
         shape: 'sphere',
         radius: 0.45,
         opacity: 0.95,
         colorMode: 'scalar',
-        colormap: document.getElementById('sasCmap').value,
-        vmin: 0,
-        vmax: 0.7,
+        colormap: 'reds',
+        vmin: 0.02,
+        vmax: 0.36,
       };
       vSas.setPointCloud('sas', spec);
+      document.getElementById('sasBackdrop').value = 'cartoon';
+      await applySasBackdrop('cartoon');
       document.getElementById('s-sas').textContent =
         `Fetched & parsed raw ${DATA_BASE}1fbl.cif_points.pdb.gz (${(bytes / 1024).toFixed(1)} KB) -> ${pdb.count} HETATM STP points in ${ms} ms.`;
-      renderHighlightedCode(codeEl, [
-        '// Native P2Rank PDB output: HETATM ... STP <pocket> ... <bFactor=score>',
-        `const txt = await fetchGzipText('data/p2rank-1fbl/1fbl.cif_points.pdb.gz');`,
-        `const pdb = parsePointsPdb(txt);`,
-        `v.setPointCloud('sas', {`,
-        `  positions: pdb.positions,`,
-        `  channels: { score: pdb.score },`,
-        `  shape: 'sphere',`,
-        `  colorMode: 'scalar',`,
-        `});`,
-      ].join('\n'));
     }
 
     const sasGallery = recipeGalleries.get('sas');
@@ -3530,8 +4007,8 @@
         colormap,
         radius,
         opacity,
-        vmin: colorMode === 'scalar' ? 0 : undefined,
-        vmax: colorMode === 'scalar' ? 0.70 : undefined,
+        vmin: colorMode === 'scalar' ? (minScore >= 0.4 ? 0.45 : (shape === 'glow' ? 0.12 : 0.02)) : undefined,
+        vmax: colorMode === 'scalar' ? (minScore >= 0.4 ? 0.92 : (shape === 'glow' ? 0.55 : 0.36)) : undefined,
         filterChannel: minScore > 0 ? 'score' : null,
         filterRange: minScore > 0 ? [minScore, 1.0] : null,
       });
@@ -3544,6 +4021,8 @@
         colormap,
         radius,
         opacity,
+        vmin: colorMode === 'scalar' ? 0.02 : undefined,
+        vmax: colorMode === 'scalar' ? 0.36 : undefined,
         filterChannel: minScore > 0 ? 'score' : null,
         filterRange: minScore > 0 ? [minScore, 1.0] : null,
       });
@@ -3553,23 +4032,28 @@
         filterRange: minScore > 0 ? [minScore, 1.0] : null,
       });
     }
+    updateSasCodeSnippet();
   }
 
   async function applySasBackdrop(mode) {
     if (!vSas) return;
+    const solidSteel = isDarkTheme ? '#7c8ba1' : '#b2bdd0';
     if (mode === 'cartoon') {
       vSas.clearSurface();
       applyPositionColorsFast(vSas, 'steel', null, getContextColorOverrides(true, true));
     } else if (mode === 'fresnel') {
-      await vSas.setSurface({ style: 'fresnel', opacity: 0.45, preset: 'standard', colorMode: 'residue', hideCartoon: false });
+      applyPositionColorsFast(vSas, 'steel', null, getContextColorOverrides(true, true));
+      await vSas.setSurface({ style: 'fresnel', opacity: currentSasPreset === 'glow' ? 0.16 : 0.30, preset: 'standard', colorMode: 'solid', solidColor: solidSteel, hideCartoon: currentSasPreset === 'beacons', excludeLigands: true });
     } else if (mode === 'opaque') {
-      await vSas.setSurface({ style: 'shaded', opacity: 0.92, preset: 'standard', colorMode: 'solid', solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0', hideCartoon: true });
+      await vSas.setSurface({ style: 'shaded', opacity: 0.92, preset: 'standard', colorMode: 'solid', solidColor: solidSteel, hideCartoon: true, excludeLigands: true });
     } else if (mode === 'none') {
       vSas.clearSurface();
       setStructureGhostOpacity(vSas, 0);
+      updateSasCodeSnippet();
       return;
     }
     setStructureGhostOpacity(vSas, 1);
+    updateSasCodeSnippet();
   }
 
   // =========================================================================
@@ -3686,7 +4170,7 @@
   }
 
   async function switchFeatureLayer(key) {
-    const meta = FEATURE_META[key] || { label: key, pack: 'custom', cmap: 'viridis', range: 'p2p98', desc: '' };
+    const meta = FEATURE_META[key] || { label: key, pack: 'custom', cmap: 'reds', range: 'p2p98', desc: '' };
     if (meta.pack && meta.pack !== 'custom' && !(state.packState.get(meta.pack)?.loaded)) {
       document.getElementById('tag-features').textContent = `Fetching ${meta.pack} pack...`;
       await ensurePackLoaded(meta.pack);
@@ -3735,10 +4219,10 @@
   async function updateFeatureDisplay() {
     if (!vFeatures) return;
     const key = activeFeatureKey;
-    const meta = FEATURE_META[key] || { label: key, cmap: 'viridis', range: 'p2p98', desc: '' };
+    const meta = FEATURE_META[key] || { label: key, cmap: 'reds', range: 'p2p98', desc: '' };
     const target = getSegVal('featTargetSeg');
     const cmapSel = document.getElementById('featCmap').value;
-    const cmap = cmapSel === 'auto' ? (meta.cmap || 'viridis') : cmapSel;
+    const cmap = cmapSel === 'auto' ? (meta.cmap || 'reds') : cmapSel;
     const rangeSel = document.getElementById('featRangeMode').value;
     const { vmin, vmax } = computeRangeForFeature(key, rangeSel);
     const stats = state.channelStats.get(key);
@@ -3838,21 +4322,52 @@
     }
 
     const loadedList = FEATURE_PACKS.filter((p) => state.packState.get(p.id)?.loaded).map((p) => p.id);
-    renderHighlightedCode(document.getElementById('code-features'), [
-      `// Loaded layer packs: [${loadedList.join(', ')}]`,
-      `// Switching active scalar channels skips Gaussian mesh rebuilds cleanly`,
-      `v.updatePointCloudStyle('feat', {`,
-      `  activeChannel: '${key}',`,
-      `  colormap: '${cmap}',`,
-      `  vmin: ${vmin.toFixed(2)},`,
-      `  vmax: ${vmax.toFixed(2)},`,
-      `});`,
-      `await v.projectPointCloudToSurface('feat', '${key}', {`,
-      `  colormap: '${cmap}',`,
-      `  vmin: ${vmin.toFixed(2)},`,
-      `  vmax: ${vmax.toFixed(2)},`,
-      `});`,
-    ].join('\n'));
+    const featPackFile = meta.pack && meta.pack !== 'core' && meta.pack !== 'custom'
+      ? `layers/${meta.pack}.csv.gz`
+      : null;
+    let featClouds = [];
+    if (target === 'surfels') {
+      featClouds = [{
+        kind: 'sas-all',
+        id: 'feat',
+        needsNormals: true,
+        shape: 'surfel',
+        radius: 0.44,
+        opacity: 0.95,
+        colorMode: isCat ? 'category' : 'scalar',
+        activeChannel: key,
+        colormap: cmap,
+        vmin,
+        vmax,
+        filterChannel: filterRange ? fCh : null,
+        filterRange,
+        showBg: true,
+      }];
+    } else {
+      featClouds = [{ kind: 'sas-hidden-proj', id: 'feat', activeChannel: key, visible: false }];
+      if (target === 'surf-pockets') {
+        featClouds.push({ kind: 'sas-pockets', id: 'feat-pockets-overlay', shape: 'sphere', radius: 0.34, opacity: 0.90, colorMode: 'category' });
+      }
+    }
+    renderHighlightedCode(document.getElementById('code-features'), buildSelfContainedCode({
+      title: `Feature Layer: ${meta.label} (${cmap})`,
+      loads: { pred: target === 'surf-pockets', points: true, packUrl: featPackFile },
+      colorMode: target === 'fresnel' ? 'steel' : 'none',
+      showHta: target !== 'surfels' && target !== 'surf-only',
+      showMetals: target !== 'surfels' && target !== 'surf-only',
+      hideStructure: target === 'surfels',
+      surface: target === 'surfels'
+        ? { clear: true }
+        : {
+          style: target === 'fresnel' ? 'fresnel' : 'shaded',
+          opacity: target === 'fresnel' ? 0.70 : 1.0,
+          preset: 'standard',
+          hideCartoon: target !== 'fresnel',
+          excludeLigands: true,
+        },
+      clouds: featClouds,
+      project: target === 'surfels' ? null : { cloud: 'feat', channel: key, colormap: cmap, vmin, vmax },
+    }));
 
     const featGallery = recipeGalleries.get('features');
     if (featGallery) {
@@ -3871,10 +4386,10 @@
 
   async function applyFeatureRecipe(recipeId) {
     const map = {
-      score: { key: 'score', target: 'surf-only', cmap: 'auto', range: 'auto' },
-      hydropathy: { key: 'chem.hydrophatyIndex', target: 'fresnel', cmap: 'coolwarm', range: 'p2p98' },
+      score: { key: 'score', target: 'surf-only', cmap: 'reds', range: 'p2p98' },
+      hydropathy: { key: 'chem.hydrophatyIndex', target: 'surf-only', cmap: 'coolwarm', range: 'symmetric' },
       'net-charge': { key: 'derived.netCharge', target: 'surf-only', cmap: 'rwb', range: 'symmetric' },
-      protrusion: { key: 'protrusion.protrusion', target: 'surf-pockets', cmap: 'viridis', range: 'p2p98' },
+      protrusion: { key: 'protrusion.protrusion', target: 'surf-only', cmap: 'coolwarm', range: 'p2p98' },
     };
     const cfg = map[recipeId];
     if (!cfg) return;
@@ -3958,16 +4473,18 @@
 
     let projMs = 0;
     let validPct = 100;
+    let projRange = { vmin: 0.02, vmax: 0.26 };
+    const idwCmap = slabColorSrc === 'idw-prot' ? 'coolwarm' : 'reds';
+    const idwChannel = slabColorSrc === 'idw-prot' ? 'protrusion.protrusion' : 'score';
     if (slabColorSrc === 'idw-score' || slabColorSrc === 'idw-prot') {
       applyPositionColorsFast(vSurfLab, 'steel', null, getContextColorOverrides(!excludeLigands, !excludeLigands));
-      const chKey = slabColorSrc === 'idw-prot' ? 'protrusion.protrusion' : 'score';
-      const { vmin, vmax } = computeRangeForFeature(chKey, 'p2p98');
+      projRange = computeRangeForFeature(idwChannel, 'p2p98');
       const tP = performance.now();
-      const res = await vSurfLab.projectPointCloudToSurface('slab-cloud', chKey, {
+      const res = await vSurfLab.projectPointCloudToSurface('slab-cloud', idwChannel, {
         sync: true,
-        colormap: slabColorSrc === 'idw-prot' ? 'viridis' : 'viridis',
-        vmin,
-        vmax,
+        colormap: idwCmap,
+        vmin: projRange.vmin,
+        vmax: projRange.vmax,
         cutoff,
         power,
         maxNeighbors,
@@ -3994,36 +4511,43 @@
       `Timing: build/update=${buildMs.toFixed(1)} ms | IDW proj=${projMs.toFixed(1)} ms | coverage=${validPct.toFixed(1)}% (cut=${cutoff}A, pow=${power}, maxK=${maxNeighbors}) | occAllocs=${occ.occAllocs ?? 0}`,
     ].join('\n');
 
-    renderHighlightedCode(document.getElementById('code-surf-lab'), [
-      `// Gaussian surface (${slabAtomMode === 'B' ? 'Mode B exact heavy atoms' : 'Mode A analytical CA'})`,
-      `await v.setSurface({`,
-      `  style: '${style}',`,
-      `  opacity: ${opacity.toFixed(2)},`,
-      `  preset: '${preset}',`,
-      `  softProbe: ${preset === 'sas'},`,
-      `  hideCartoon: ${hideCartoon},`,
-      `  excludeLigands: ${excludeLigands},`,
-      `  colorMode: '${slabColorSrc.startsWith('idw') ? 'scalar' : (slabColorSrc === 'solid-ao' ? 'solid' : 'residue')}',`,
-      `});`,
-      ...(slabColorSrc.startsWith('idw') ? [
-        '',
-        '// Immediate softened-IDW projection parameter tuning ({ sync: true })',
-        `await v.projectPointCloudToSurface('slab-cloud', '${slabColorSrc === 'idw-prot' ? 'protrusion.protrusion' : 'score'}', {`,
-        `  sync: true,`,
-        `  cutoff: ${cutoff.toFixed(1)},`,
-        `  power: ${power.toFixed(1)},`,
-        `  maxNeighbors: ${maxNeighbors},`,
-        `});`,
-      ] : []),
-    ].join('\n'));
+    renderHighlightedCode(document.getElementById('code-surf-lab'), buildSelfContainedCode({
+      title: `Gaussian Surface & IDW Tuning (Mode ${slabAtomMode})`,
+      keepHeavyAtoms: slabAtomMode === 'B',
+      loads: {
+        pred: slabColorSrc === 'res-pocket',
+        res: slabColorSrc === 'res-prob',
+        points: slabColorSrc.startsWith('idw'),
+        packUrl: slabColorSrc === 'idw-prot' ? 'layers/geometry.csv.gz' : null,
+      },
+      colorMode: slabColorSrc === 'res-pocket' ? 'pocket-res' : (slabColorSrc === 'res-prob' ? 'res-prob' : 'steel'),
+      showHta: !excludeLigands,
+      showMetals: !excludeLigands,
+      surface: {
+        style,
+        opacity,
+        preset,
+        softProbe: preset === 'sas',
+        colorMode: slabColorSrc.startsWith('idw') ? 'scalar' : (slabColorSrc === 'solid-ao' ? 'solid' : 'residue'),
+        solidColor: solidSteelHex,
+        hideCartoon,
+        excludeLigands,
+      },
+      clouds: slabColorSrc.startsWith('idw')
+        ? [{ kind: 'sas-hidden-proj', id: 'slab-cloud', activeChannel: idwChannel, visible: false }]
+        : [],
+      project: slabColorSrc.startsWith('idw')
+        ? { cloud: 'slab-cloud', channel: idwChannel, colormap: idwCmap, vmin: projRange.vmin, vmax: projRange.vmax, sync: true, cutoff, power, maxNeighbors }
+        : null,
+    }));
   }
 
   async function applySurfLabRecipe(recipeId) {
     const map = {
       'modeb-idw': { style: 'shaded', opacity: 1.0, hideCartoon: true, preset: 'standard', mode: 'B', excludeLig: true, colorSrc: 'idw-score', cutoff: 5.5, power: 2.5, maxK: 12 },
-      'fresnel-hta': { style: 'fresnel', opacity: 0.48, hideCartoon: false, preset: 'standard', mode: 'B', excludeLig: false, colorSrc: 'res-pocket', cutoff: 6.5, power: 2.0, maxK: 12 },
+      'fresnel-hta': { style: 'fresnel', opacity: 0.44, hideCartoon: false, preset: 'standard', mode: 'B', excludeLig: false, colorSrc: 'res-pocket', cutoff: 6.5, power: 2.0, maxK: 12, orientP1: true },
       'sas-buried': { style: 'shaded', opacity: 1.0, hideCartoon: true, preset: 'sas', mode: 'B', excludeLig: true, colorSrc: 'idw-prot', cutoff: 6.5, power: 2.0, maxK: 14 },
-      'silhouette-prob': { style: 'silhouette', opacity: 0.78, hideCartoon: false, preset: 'standard', mode: 'B', excludeLig: true, colorSrc: 'res-prob', cutoff: 6.5, power: 2.0, maxK: 12 },
+      'silhouette-prob': { style: 'silhouette', opacity: 0.72, hideCartoon: false, preset: 'standard', mode: 'B', excludeLig: true, colorSrc: 'res-prob', cutoff: 6.5, power: 2.0, maxK: 12 },
     };
     const cfg = map[recipeId];
     if (!cfg) return;
@@ -4049,6 +4573,9 @@
     if (g) g.setActive(recipeId);
     if (modeChanged) await mountSurfLabViewer(true);
     else await updateSurfLab(true);
+    if (cfg.orientP1 && vSurfLab) {
+      vSurfLab.orientToPocket('slab-cloud', 1, { animate: true, padding: 1.4, category: 'pocket' });
+    }
   }
 
   // =========================================================================
@@ -4087,7 +4614,7 @@
 
   async function renderCmpPane(viewer, featureKey) {
     if (!viewer) return;
-    const meta = FEATURE_META[featureKey] || { pack: 'core', cmap: 'viridis', range: 'p2p98' };
+    const meta = FEATURE_META[featureKey] || { pack: 'core', cmap: 'reds', range: 'p2p98' };
     const packId = meta.pack || 'core';
     const isLoaded = !!(state.packState.get(packId)?.loaded);
     const activeKey = isLoaded ? featureKey : 'score';
@@ -4110,7 +4637,7 @@
       viewer.setPointCloud('cmp-cloud', makeCloudSpec({ visible: false }));
       await viewer.setSurface({ style: 'shaded', opacity: 1.0, preset: 'standard', hideCartoon: true });
       await viewer.projectPointCloudToSurface('cmp-cloud', activeKey, {
-        colormap: activeMeta.cmap || 'viridis',
+        colormap: activeMeta.cmap || 'reds',
         vmin,
         vmax,
       });
@@ -4177,9 +4704,9 @@
     // Start B (projected score) and C (SAS pocket/score surfels) immediately from core pack without triggering unloaded packs
     vCmpB.setPointCloud('cmp-cloud', makeCloudSpec({ visible: false }));
     await vCmpB.setSurface({ style: 'shaded', opacity: 1.0, preset: 'standard', hideCartoon: true });
-    await vCmpB.projectPointCloudToSurface('cmp-cloud', 'score', { colormap: 'viridis', vmin: 0, vmax: 0.6 });
+    await vCmpB.projectPointCloudToSurface('cmp-cloud', 'score', { colormap: 'reds', vmin: 0.02, vmax: 0.26 });
 
-    vCmpC.setPointCloud('cmp-cloud', makeCloudSpec({ shape: 'surfel', radius: 0.42, colorMode: 'scalar', activeChannel: 'score', colormap: 'viridis', vmin: 0, vmax: 0.6 }));
+    vCmpC.setPointCloud('cmp-cloud', makeCloudSpec({ shape: 'surfel', radius: 0.42, colorMode: 'scalar', activeChannel: 'score', colormap: 'reds', vmin: 0.02, vmax: 0.36 }));
     setStructureGhostOpacity(vCmpC, 0);
 
     const cam0 = vCmpA.getCamera();
@@ -4351,7 +4878,9 @@
 
     const resPositions = state.pocketResiduePositions.get(pocketObj.id) || [];
     const contextResMap = {};
-    for (const pi of resPositions) contextResMap[pi] = pal[pocketObj.id];
+    if (colorSel === 'solid' && overlayMode !== 'volsite') {
+      for (const pi of resPositions) contextResMap[pi] = pal[pocketObj.id];
+    }
     applyPositionColorsFast(vMicro, 'chain', contextResMap, getContextColorOverrides(true, true));
     vMicro.hideSidechains();
     if (resPositions.length) vMicro.showSidechains({ positions: resPositions });
@@ -4479,13 +5008,15 @@
         chains.push(info.chain);
       }
       const explicitAtoms = getExplicitSpecForPocket(`patch-p${pocketObj.id}`, coords, owners, chains);
+      const wallNeutral = overlayMode === 'volsite';
       await vMicro.setSurface({
         atomSource: 'explicit',
         atoms: explicitAtoms,
         style: surfStyle,
-        opacity: 0.80,
+        opacity: wallNeutral ? 0.45 : 0.80,
         preset: 'standard',
-        colorMode: colorSel === 'solid' ? 'residue' : 'scalar',
+        colorMode: colorSel === 'solid' ? (wallNeutral ? 'solid' : 'residue') : 'scalar',
+        solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0',
       });
     } else if (currentMicroMode === 'slab') {
       await vMicro.setSurface({
@@ -4526,53 +5057,88 @@
     document.getElementById('s-micro').textContent =
       `Pocket ${pocketObj.id}: explicit/patch mesh=${s ? `${s.vertexCount} verts, ${s.triCount} tris` : 'off'} in ${meshMs.toFixed(1)} ms | ${pocketObj.surfAtoms} surface atoms, ${pocketObj.sasPoints} SAS points.`;
 
-    const microCodeLines = currentMicroMode === 'grid-mold'
-      ? [
-        `// Sculpt explicit cavity mesh from ${pocketObj.name} 1.2 A pocket_grid voxels`,
-        `await v.setSurface({`,
-        `  atomSource: 'explicit',`,
-        `  atoms: { coords: pocketGridCoords, owners: zeroOwners },`,
-        `  style: '${surfStyle}',`,
-        `  opacity: 0.72,`,
-        `  sigma: 1.15,`,
-        `  iso: 0.85,`,
-        `  spacing: 0.55,`,
-        `  colorMode: '${colorSel === 'solid' ? 'solid' : 'scalar'}',`,
-        `});`,
-      ]
-      : (currentMicroMode === 'slab'
-        ? [
-          `// Clip protein surface & cartoon around ${pocketObj.name} lining residues`,
-          `await v.setSurface({`,
-          `  style: '${surfStyle}',`,
-          `  opacity: 0.62,`,
-          `  preset: 'standard',`,
-          `  colorMode: '${colorSel === 'solid' ? 'residue' : 'scalar'}',`,
-          `  excludeLigands: false,`,
-          `});`,
-          `v.clip({ positions: liningResiduesAndLigand });`,
-        ]
-        : [
-          `// Pass custom 3D points via atomSource: 'explicit' (${currentMicroMode})`,
-          `await v.setSurface({`,
-          `  atomSource: 'explicit',`,
-          `  atoms: explicitAtomsSpec,`,
-          `  style: '${surfStyle}',`,
-          `  opacity: ${currentMicroMode === 'wall-patch' ? '0.80' : '0.72'},`,
-          `  colorMode: '${colorSel === 'solid' ? (currentMicroMode === 'wall-patch' ? 'residue' : 'solid') : 'scalar'}',`,
-          `});`,
-        ]);
-    if (overlayMode !== 'none') {
-      microCodeLines.push(`// Inner micro-anatomy overlay: ${overlayMode}`);
-      microCodeLines.push(`v.setPointCloud('micro-sas', { positions, shape: '${overlayMode === 'volsite' ? 'surfel' : 'sphere'}' });`);
+    const microPack = colorSel === 'chem.hydrophatyIndex'
+      ? 'layers/hydrophobicity.csv.gz'
+      : ((colorSel === 'volsite.vsHydrophobic' || overlayMode === 'volsite') ? 'layers/volsite.csv.gz' : null);
+    const microClouds = [];
+    if (overlayMode === 'spheres') {
+      microClouds.push({ kind: 'sas-pockets', id: 'micro-sas', shape: 'sphere', radius: 0.38, opacity: 0.90, colorMode: 'category' });
+    } else if (overlayMode === 'volsite') {
+      microClouds.push({ kind: 'sas-all', id: 'micro-volsite', needsNormals: true, shape: 'surfel', radius: 0.36, opacity: 0.92, colorMode: 'category', activeChannel: 'derived.dominantPharmacophore', showBg: false });
+    } else if (overlayMode === 'grid-electro' && gSubMicro && gSubMicro.count > 0) {
+      const gRg = computeGridRange('electrostatics.potential', 'symmetric');
+      microClouds.push({ kind: 'grid-scalar', id: 'micro-grid-electro', channel: 'electrostatics.potential', shape: 'sphere', radius: 0.44, opacity: 0.90, colormap: 'rwb', vmin: gRg.vmin, vmax: gRg.vmax });
+    } else if (colorSel !== 'solid') {
+      microClouds.push({ kind: 'sas-hidden-proj', id: 'micro-sas', activeChannel: colorSel === 'grid:electrostatics.potential' ? 'score' : colorSel, visible: false });
     }
-    renderHighlightedCode(document.getElementById('code-micro'), microCodeLines.join('\n'));
+
+    let microProject = null;
+    if (colorSel === 'grid:electrostatics.potential' && gSubMicro && gSubMicro.count > 0) {
+      const gRg = computeGridRange('electrostatics.potential', 'symmetric');
+      microProject = { cloud: 'micro-grid-electro', channel: 'electrostatics.potential', colormap: 'rwb', vmin: gRg.vmin, vmax: gRg.vmax, cutoff: 4.5 };
+      if (!microClouds.some((c) => c.id === 'micro-grid-electro')) {
+        microClouds.push({ kind: 'grid-scalar', id: 'micro-grid-electro', channel: 'electrostatics.potential', colormap: 'rwb', vmin: gRg.vmin, vmax: gRg.vmax, visible: false });
+      }
+    } else if (colorSel !== 'solid') {
+      const fk = colorSel === 'grid:electrostatics.potential' ? 'score' : colorSel;
+      const fm = FEATURE_META[fk] || FEATURE_META.score;
+      const { vmin, vmax } = computeRangeForFeature(fk, fm.range || 'p2p98');
+      microProject = { cloud: 'micro-sas', channel: fk, colormap: fm.cmap, vmin, vmax };
+    }
+
+    const solidSteelMicro = isDarkTheme ? '#7c8ba1' : '#b2bdd0';
+    let microSurface = null;
+    if (currentMicroMode === 'slab') {
+      microSurface = {
+        style: surfStyle,
+        opacity: 0.62,
+        preset: 'standard',
+        colorMode: colorSel === 'solid' ? 'residue' : 'scalar',
+        excludeLigands: false,
+      };
+    } else {
+      const expType = currentMicroMode === 'mold'
+        ? 'pocket-sas'
+        : (currentMicroMode === 'grid-mold' ? 'pocket-grid' : (currentMicroMode === 'all-molds' ? 'all-sas' : 'wall-patch'));
+      const wallNeutral = currentMicroMode === 'wall-patch' && overlayMode === 'volsite';
+      microSurface = {
+        explicit: expType,
+        explicitPocket: pocketObj.id,
+        style: surfStyle,
+        opacity: currentMicroMode === 'wall-patch' ? (wallNeutral ? 0.45 : 0.80) : (currentMicroMode === 'grid-mold' ? 0.72 : 0.62),
+        explicitOpt: currentMicroMode === 'wall-patch' ? {} : (currentMicroMode === 'grid-mold' ? { sigma: 1.15, iso: 0.85, spacing: 0.55 } : { sigma: 1.35, iso: 0.90, spacing: currentMicroMode === 'all-molds' ? 0.72 : 0.65 }),
+        preset: currentMicroMode === 'wall-patch' ? 'standard' : undefined,
+        colorMode: colorSel === 'solid' ? (currentMicroMode === 'wall-patch' && !wallNeutral ? 'residue' : 'solid') : 'scalar',
+        solidColor: wallNeutral ? solidSteelMicro : pal[pocketObj.id],
+      };
+    }
+
+    renderHighlightedCode(document.getElementById('code-micro'), buildSelfContainedCode({
+      title: `${pocketObj.name} · ${currentMicroMode}`,
+      loads: {
+        pred: true,
+        points: true,
+        packUrl: microPack,
+        grid: currentMicroMode === 'grid-mold' || overlayMode === 'grid-electro' || colorSel === 'grid:electrostatics.potential',
+      },
+      gridPocketFilter: (currentMicroMode === 'grid-mold' || overlayMode === 'grid-electro') ? pocketObj.id : 0,
+      colorMode: colorSel === 'solid' && overlayMode !== 'volsite' ? 'pocket-res' : 'steel',
+      pocketResId: pocketObj.id,
+      showHta: true,
+      showMetals: true,
+      sidechains: pocketObj.id,
+      clipPocket: currentMicroMode === 'slab' ? pocketObj.id : 0,
+      surface: microSurface,
+      clouds: microClouds,
+      project: microProject,
+      orient: currentMicroMode === 'all-molds' ? null : { cloud: 'micro-sas', pocket: pocketObj.id, padding: 1.45 },
+    }));
   }
 
   async function applyMicroRecipe(recipeId) {
     const map = {
-      'p1-mold': { pocket: 1, mode: 'mold', color: 'solid', style: 'fresnel', overlay: 'spheres' },
-      'p1-grid-electro': { pocket: 1, mode: 'grid-mold', color: 'grid:electrostatics.potential', style: 'shaded', overlay: 'grid-electro' },
+      'p1-mold': { pocket: 1, mode: 'mold', color: 'solid', style: 'fresnel', overlay: 'none' },
+      'p1-grid-electro': { pocket: 1, mode: 'grid-mold', color: 'grid:electrostatics.potential', style: 'shaded', overlay: 'none' },
       'all-molds': { pocket: 1, mode: 'all-molds', color: 'score', style: 'fresnel', overlay: 'none' },
       'p1-wall-pharm': { pocket: 1, mode: 'wall-patch', color: 'solid', style: 'fresnel', overlay: 'volsite' },
     };
@@ -4810,21 +5376,35 @@
     }
 
     if (recipe === 'electro-pot') {
-      syncGridUiControls({ channel: 'electrostatics.potential', shape: 'sphere', cmap: 'auto', rangeMode: 'auto', radius: 0.52, opacity: 0.92, filterNorm: 0 });
+      currentGridPocket = 'all';
+      setSegActive('gridPocketSeg', 'all');
+      syncGridUiControls({ channel: 'electrostatics.potential', shape: 'sphere', cmap: 'rwb', rangeMode: 'symmetric', radius: 0.52, opacity: 0.92, filterNorm: 0 });
     } else if (recipe === 'field-glow') {
-      syncGridUiControls({ channel: 'electrostatics.field_magnitude', shape: 'glow', cmap: 'viridis', rangeMode: 'p2p98', radius: 0.85, opacity: 0.72, filterNorm: 0 });
+      currentGridPocket = '1';
+      setSegActive('gridPocketSeg', '1');
+      syncGridUiControls({ channel: 'electrostatics.field_magnitude', shape: 'glow', cmap: 'reds', rangeMode: 'p2p98', radius: 0.86, opacity: 0.78, filterNorm: 0 });
     } else if (recipe === 'volsite-pharm') {
-      syncGridUiControls({ channel: 'derived.gridPharmacophore', shape: 'sphere', cmap: 'viridis', rangeMode: 'minmax', radius: 0.50, opacity: 0.94, filterNorm: 0 });
+      currentGridPocket = 'all';
+      setSegActive('gridPocketSeg', 'all');
+      syncGridUiControls({ channel: 'derived.gridPharmacophore', shape: 'sphere', cmap: 'reds', rangeMode: 'minmax', radius: 0.50, opacity: 0.94, filterNorm: 0 });
     } else if (recipe === 'volsite-hotspots') {
-      syncGridUiControls({ channel: 'derived.gridBinaryCount', shape: 'glow', cmap: 'viridis', rangeMode: 'minmax', radius: 0.72, opacity: 0.82, filterNorm: 0.34 });
+      currentGridPocket = '1';
+      setSegActive('gridPocketSeg', '1');
+      syncGridUiControls({ channel: 'derived.gridBinaryCount', shape: 'glow', cmap: 'reds', rangeMode: 'minmax', radius: 0.72, opacity: 0.86, filterNorm: 0.34 });
     } else if (recipe === 'grid-mold') {
-      const curCh = document.getElementById('gridChannelSel').value;
-      const useCh = (curCh && curCh !== 'derived.gridPharmacophore') ? curCh : 'electrostatics.potential';
-      syncGridUiControls({ channel: useCh, shape: 'sphere', cmap: 'auto', rangeMode: 'auto', radius: 0.40, opacity: 0.35, filterNorm: 0 });
+      currentGridPocket = 'all';
+      setSegActive('gridPocketSeg', 'all');
+      syncGridUiControls({ channel: 'electrostatics.potential', shape: 'sphere', cmap: 'rwb', rangeMode: 'symmetric', radius: 0.40, opacity: 0.82, filterNorm: 0 });
     } else if (recipe === 'grid-vs-sas') {
-      syncGridUiControls({ channel: 'electrostatics.potential', shape: 'sphere', cmap: 'rwb', rangeMode: 'symmetric', radius: 0.48, opacity: 0.92, filterNorm: 0 });
+      currentGridPocket = '1';
+      setSegActive('gridPocketSeg', '1');
+      syncGridUiControls({ channel: 'electrostatics.potential', shape: 'sphere', cmap: 'rwb', rangeMode: 'symmetric', radius: 0.48, opacity: 0.94, filterNorm: 0 });
     }
     await updateGridDisplay();
+    if (vGrid) {
+      if (currentGridPocket === 'all') vGrid.orient({ animate: false });
+      else vGrid.orientToPocket('grid-cloud', Number(currentGridPocket), { animate: true, padding: 1.45, category: 'pocket' });
+    }
   }
 
   async function updateGridDisplay() {
@@ -4834,10 +5414,10 @@
 
     const pal = pocketPalette();
     const chKey = document.getElementById('gridChannelSel').value || 'electrostatics.potential';
-    const meta = GRID_CHANNEL_META[chKey] || { label: chKey, cmap: 'turbo', range: 'p2p98' };
+    const meta = GRID_CHANNEL_META[chKey] || { label: chKey, cmap: 'reds', range: 'p2p98' };
     const shape = getSegVal('gridShapeSeg') || 'sphere';
     const cmapSel = document.getElementById('gridCmap').value;
-    const cmap = cmapSel === 'auto' ? (meta.cmap || 'turbo') : cmapSel;
+    const cmap = cmapSel === 'auto' ? (meta.cmap || 'reds') : cmapSel;
     const rangeSel = document.getElementById('gridRangeMode').value;
     const { vmin, vmax } = computeGridRange(chKey, rangeSel);
     const radius = parseFloat(document.getElementById('gridRadius').value) || 0.52;
@@ -4880,9 +5460,12 @@
     applyPositionColorsFast(vGrid, 'steel', null, getContextColorOverrides(true, true));
     setStructureGhostOpacity(vGrid, 1);
 
+    let gridSurface = null;
+    let gridClouds = [];
+    let gridProject = null;
+
     if (currentGridRecipe === 'volsite-pharm' || chKey === 'derived.gridPharmacophore') {
       vGrid.clearSurface();
-      await vGrid.setSurface({ style: 'fresnel', opacity: 0.24, preset: 'standard', colorMode: 'solid', solidColor: solidSteel, hideCartoon: false });
       vGrid.setPointCloud('grid-cloud', {
         positions: gSub.positions,
         channels: baseChannels,
@@ -4895,15 +5478,15 @@
         opacity,
       });
       document.getElementById('tag-grid').textContent = `VolSite Pharmacophores (${gSub.count} voxels)`;
+      gridClouds = [{ kind: 'grid-pharm', shape, radius, opacity }];
     } else if (currentGridRecipe === 'field-glow') {
       vGrid.clearSurface();
-      await vGrid.setSurface({ style: 'fresnel', opacity: 0.22, preset: 'standard', colorMode: 'solid', solidColor: solidSteel, hideCartoon: false });
       const chData = gSub.channels[chKey] || new Float32Array(gSub.count);
       const span = Math.max(1e-6, vmax - vmin);
       const radii = new Float32Array(gSub.count);
       for (let i = 0; i < gSub.count; i++) {
         const t = Math.max(0, Math.min(1, (chData[i] - vmin) / span));
-        radii[i] = Math.max(0.22, radius * (0.45 + 1.25 * t));
+        radii[i] = Math.max(0.24, radius * (0.42 + 1.18 * t));
       }
       vGrid.setPointCloud('grid-cloud', {
         positions: gSub.positions,
@@ -4922,17 +5505,18 @@
         opacity,
       });
       document.getElementById('tag-grid').textContent = `E-Field Gradient Glow (${gSub.count} voxels)`;
+      gridClouds = [{ kind: 'grid-scalar', channel: chKey, shape, radius, opacity, colormap: cmap, vmin, vmax, filterRange, scaleRadii: true }];
     } else if (currentGridRecipe === 'volsite-hotspots') {
       vGrid.clearSurface();
-      await vGrid.setSurface({ style: 'fresnel', opacity: 0.22, preset: 'standard', colorMode: 'solid', solidColor: solidSteel, hideCartoon: false });
       vGrid.setPointCloud('grid-bg-lattice', {
         positions: gSub.positions,
         solidColor: solidSteel,
         colorMode: 'solid',
         shape: 'sphere',
         radius: 0.22,
-        opacity: 0.35,
+        opacity: 0.28,
       });
+      const activeRange = filterRange || [vmin + (vmax - vmin) * 0.34, Infinity];
       vGrid.setPointCloud('grid-cloud', {
         positions: gSub.positions,
         channels: baseChannels,
@@ -4943,12 +5527,16 @@
         vmin,
         vmax,
         filterChannel: chKey,
-        filterRange: filterRange || [vmin + (vmax - vmin) * 0.34, Infinity],
+        filterRange: activeRange,
         shape,
         radius,
         opacity,
       });
       document.getElementById('tag-grid').textContent = `VolSite Hotspots + Lattice (${gSub.count} voxels)`;
+      gridClouds = [
+        { kind: 'grid-bg-lattice' },
+        { kind: 'grid-scalar', channel: chKey, shape, radius, opacity, colormap: cmap, vmin, vmax, filterRange: activeRange },
+      ];
     } else if (currentGridRecipe === 'grid-mold') {
       vGrid.clearSurface();
       const moldSpec = getExplicitSpecForPocket(`sec7-grid-${currentGridPocket}`, gSub.positions);
@@ -4956,7 +5544,7 @@
         atomSource: 'explicit',
         atoms: moldSpec,
         style: 'shaded',
-        opacity: 0.80,
+        opacity: 0.82,
         sigma: 1.15,
         iso: 0.85,
         spacing: 0.58,
@@ -4983,6 +5571,9 @@
       });
       await vGrid.projectPointCloudToSurface('grid-cloud', projCh, { sync: true, colormap: cmap, vmin: projRg.vmin, vmax: projRg.vmax, cutoff: 4.5 });
       document.getElementById('tag-grid').textContent = `Volumetric Grid Mold: ${projCh}`;
+      gridSurface = { explicit: 'all-grid', style: 'shaded', opacity: 0.82, explicitOpt: { sigma: 1.15, iso: 0.85, spacing: 0.58 }, colorMode: 'scalar' };
+      gridClouds = [{ kind: 'grid-scalar', channel: projCh, colormap: cmap, vmin: projRg.vmin, vmax: projRg.vmax, visible: false }];
+      gridProject = { cloud: 'grid-cloud', channel: projCh, colormap: cmap, vmin: projRg.vmin, vmax: projRg.vmax, sync: true, cutoff: 4.5 };
     } else if (currentGridRecipe === 'grid-vs-sas') {
       vGrid.clearSurface();
       const subSas = getPocketSubsetData();
@@ -5010,7 +5601,7 @@
           colorMode: 'category',
           shape: 'surfel',
           radius: 0.34,
-          opacity: 0.38,
+          opacity: 0.40,
         });
       }
       vGrid.setPointCloud('grid-cloud', {
@@ -5029,10 +5620,14 @@
         opacity,
       });
       document.getElementById('tag-grid').textContent = `Grid Interior vs SAS Shell (${gSub.count} grid / ${sasIds.length} SAS)`;
+      gridClouds = [
+        { kind: 'sas-bg', needsNormals: true, radius: 0.34, opacity: 0.40 },
+        { kind: 'grid-scalar', channel: chKey, shape, radius, opacity, colormap: cmap, vmin, vmax, filterRange },
+      ];
     } else {
       // electro-pot default
       vGrid.clearSurface();
-      await vGrid.setSurface({ style: 'fresnel', opacity: 0.25, preset: 'standard', colorMode: 'solid', solidColor: solidSteel, hideCartoon: false });
+      await vGrid.setSurface({ style: 'fresnel', opacity: 0.12, preset: 'standard', colorMode: 'solid', solidColor: solidSteel, hideCartoon: false });
       vGrid.setPointCloud('grid-cloud', {
         positions: gSub.positions,
         channels: baseChannels,
@@ -5049,27 +5644,30 @@
         opacity,
       });
       document.getElementById('tag-grid').textContent = `Volumetric Grid: ${meta.label} (${cmap})`;
+      gridSurface = { style: 'fresnel', opacity: 0.12, preset: 'standard', colorMode: 'solid', solidColor: solidSteel, hideCartoon: false, excludeLigands: true };
+      gridClouds = [{ kind: 'grid-scalar', channel: chKey, shape, radius, opacity, colormap: cmap, vmin, vmax, filterRange }];
     }
 
     refreshGridLegend(chKey, cmap, vmin, vmax);
     const s = vGrid.getSurface();
     document.getElementById('s-grid').textContent =
       `Showing ${gSub.count} pocket_grid voxels (pocket=${currentGridPocket}) | channel=${chKey} | range=[${vmin.toFixed(2)}, ${vmax.toFixed(2)}] | surface=${s ? `${s.vertexCount} verts` : 'off'}`;
-    renderHighlightedCode(document.getElementById('code-grid'), [
-      `// Interior 1.2 A cavity lattice from 1fbl.cif_pocket_grid.csv.gz (${gSub.count} voxels)`,
-      `v.setPointCloud('grid-cloud', {`,
-      `  positions: gridPos,`,
-      `  channels: { '${chKey}': gridChannel },`,
-      `  categories: { pocket: { ids: pocketIds } },`,
-      `  colorMode: '${currentGridRecipe === 'volsite-pharm' ? 'category' : 'scalar'}',`,
-      `  colormap: '${cmap}',`,
-      `  vmin: ${vmin.toFixed(2)},`,
-      `  vmax: ${vmax.toFixed(2)},`,
-      `  shape: '${shape}',`,
-      `  radius: ${radius.toFixed(2)},`,
-      `  opacity: ${opacity.toFixed(2)},`,
-      `});`,
-    ].join('\n'));
+    renderHighlightedCode(document.getElementById('code-grid'), buildSelfContainedCode({
+      title: `Volumetric Pocket Grid: ${currentGridRecipe}`,
+      loads: {
+        pred: currentGridRecipe === 'grid-vs-sas',
+        points: currentGridRecipe === 'grid-vs-sas',
+        grid: true,
+      },
+      gridPocketFilter: currentGridPocket !== 'all' ? Number(currentGridPocket) : 0,
+      colorMode: 'steel',
+      showHta: true,
+      showMetals: true,
+      surface: gridSurface,
+      clouds: gridClouds,
+      project: gridProject,
+      orient: currentGridPocket !== 'all' ? { cloud: 'grid-cloud', pocket: Number(currentGridPocket), padding: 1.45 } : null,
+    }));
     const gridGallery = recipeGalleries.get('grid');
     if (gridGallery) gridGallery.setActive(currentGridRecipe);
   }
@@ -5241,22 +5839,13 @@
           atomSource: 'explicit',
           atoms: subGridSpec,
           style: 'fresnel',
-          opacity: 0.34,
+          opacity: 0.30,
           sigma: 1.15,
           iso: 0.85,
           spacing: 0.65,
           colorMode: 'solid',
           solidColor: isDarkTheme ? '#60a5fa' : '#7a9ec7',
           hideCartoon: false,
-        });
-        vDesc.setPointCloud('desc-cloud', {
-          positions: g.positions,
-          categories: { pocket: { ids: g.pocketIds, colors: pockCatColors, labels: pockCatLabels } },
-          activeCategory: 'pocket',
-          colorMode: 'category',
-          shape: 'sphere',
-          radius: 0.25,
-          opacity: 0.18,
         });
       }
       // Build 3D beaded eigenvector axes from pocket covariance + lambda1/2/3 lengths
@@ -5270,7 +5859,6 @@
       for (const d of state.pocketDescriptors) {
         const evecs = state.gridAxesById.get(d.id) || [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
         const lambdas = [d.lambda1, d.lambda2, d.lambda3];
-        // Centroid anchor sphere (contrasts cleanly on light or dark canvas)
         axPos.push(d.center[0], d.center[1], d.center[2]);
         axCol.push(anchorRgba[0], anchorRgba[1], anchorRgba[2], anchorRgba[3]);
         axRad.push(0.72);
@@ -5299,19 +5887,16 @@
       });
       legendTitle.textContent = 'Principal Moment Axes: Amber = lambda1 (major), Teal = lambda2, Violet = lambda3';
       document.getElementById('tag-desc').textContent = 'Principal Moment Ellipsoid Axes (lambda1/2/3)';
-      renderHighlightedCode(document.getElementById('code-desc'), [
-        '// Compute 3x3 covariance eigenvectors per pocket, scaled by 1.8 * sqrt(lambda_k)',
-        `v.setPointCloud('desc-axes', {`,
-        `  positions: axisBeads,`,
-        `  colors: rgbaBeads,`,
-        `  radii: beadRadii,`,
-        `  colorMode: 'colors',`,
-        `  shape: 'sphere',`,
-        `  depthMode: 'front',`,
-        `});`,
-      ].join('\n'));
+      renderHighlightedCode(document.getElementById('code-desc'), buildSelfContainedCode({
+        title: 'Pocket Principal Moment Axes (lambda1/2/3)',
+        loads: { grid: true, desc: true },
+        colorMode: 'steel',
+        showHta: true,
+        showMetals: true,
+        surface: { explicit: 'all-grid', style: 'fresnel', opacity: 0.30, explicitOpt: { sigma: 1.15, iso: 0.85, spacing: 0.65 }, colorMode: 'solid', solidColor: isDarkTheme ? '#60a5fa' : '#7a9ec7' },
+        clouds: [{ kind: 'desc-axes' }],
+      }));
     } else if (mode === 'charge') {
-      await vDesc.setSurface({ style: 'fresnel', opacity: 0.25, preset: 'standard', colorMode: 'solid', solidColor: solidSteel, hideCartoon: false });
       const chgVals = state.pocketDescriptors.map((d) => d.netCharge);
       const maxAbs = Math.max(1.0, ...chgVals.map((v) => Math.abs(v)));
       if (g && g.count) {
@@ -5342,30 +5927,16 @@
       document.getElementById('descTickMid').textContent = '0.00';
       document.getElementById('descTickMax').textContent = `+${maxAbs.toFixed(2)}`;
       document.getElementById('tag-desc').textContent = `Per-Pocket Net Charge (rwb, +/-${maxAbs.toFixed(1)})`;
-      renderHighlightedCode(document.getElementById('code-desc'), [
-        '// Broadcast pocket_descriptors.pocket_net_charge onto grid voxels on diverging rwb',
-        `v.setPointCloud('desc-cloud', {`,
-        `  positions: gridPos,`,
-        `  channels: { netCharge },`,
-        `  colorMode: 'scalar',`,
-        `  colormap: 'rwb',`,
-        `  vmin: ${(-maxAbs).toFixed(2)},`,
-        `  vmax: ${maxAbs.toFixed(2)},`,
-        `});`,
-      ].join('\n'));
+      renderHighlightedCode(document.getElementById('code-desc'), buildSelfContainedCode({
+        title: 'Per-Pocket Net Charge (rwb)',
+        loads: { grid: true, desc: true },
+        colorMode: 'steel',
+        showHta: true,
+        showMetals: true,
+        clouds: [{ kind: 'desc-charge', colormap: 'rwb', vmin: -maxAbs, vmax: maxAbs }],
+      }));
     } else if (mode === 'dipole') {
-      await vDesc.setSurface({ style: 'fresnel', opacity: 0.24, preset: 'standard', colorMode: 'solid', solidColor: solidSteel, hideCartoon: false });
-      if (g && g.count) {
-        vDesc.setPointCloud('desc-cloud', {
-          positions: g.positions,
-          categories: { pocket: { ids: g.pocketIds, colors: pockCatColors, labels: pockCatLabels } },
-          activeCategory: 'pocket',
-          colorMode: 'category',
-          shape: 'sphere',
-          radius: 0.30,
-          opacity: 0.25,
-        });
-      }
+      await vDesc.setSurface({ style: 'fresnel', opacity: 0.26, preset: 'standard', colorMode: 'solid', solidColor: solidSteel, hideCartoon: true });
       const cPos = [], cIds = [], cDip = [], cRad = [];
       for (const d of state.pocketDescriptors) {
         cPos.push(d.center[0], d.center[1], d.center[2]);
@@ -5380,37 +5951,35 @@
         categories: { pocket: { ids: new Int32Array(cIds), colors: pockCatColors, labels: pockCatLabels } },
         activeChannel: 'dipole',
         colorMode: 'scalar',
-        colormap: 'viridis',
+        colormap: 'reds',
         vmin: 0,
         vmax: maxDip,
         radii: new Float32Array(cRad),
         shape: 'glow',
         depthMode: 'front',
-        opacity: 0.90,
+        opacity: 0.92,
       });
       legendTitle.textContent = 'Pocket Dipole Magnitude (pocket_dipole_magnitude, Debye) at X-Ray Centroids';
       legendBar.style.display = 'block';
       legendTicks.style.display = 'flex';
-      legendBar.style.background = cmapCssGradient('viridis');
+      legendBar.style.background = cmapCssGradient('reds');
       document.getElementById('descTickMin').textContent = '0.0 D';
       document.getElementById('descTickMid').textContent = `${(maxDip * 0.5).toFixed(1)} D`;
       document.getElementById('descTickMax').textContent = `${maxDip.toFixed(1)} D`;
-      document.getElementById('tag-desc').textContent = 'Dipole Magnitude Beacons (P1 = 16.1 D)';
-      renderHighlightedCode(document.getElementById('code-desc'), [
-        '// Glow beacons at pocket centroids scaled by dipole magnitude (Debye)',
-        `v.setPointCloud('desc-beacons', {`,
-        `  positions: centroids,`,
-        `  channels: { dipole },`,
-        `  radii: radiiScaledByDipole,`,
-        `  shape: 'glow',`,
-        `  depthMode: 'front',`,
-        `  colormap: 'viridis',`,
-        `});`,
-      ].join('\n'));
+      document.getElementById('tag-desc').textContent = 'Dipole Magnitude Beacons (reds, P1 = 16.1 D)';
+      renderHighlightedCode(document.getElementById('code-desc'), buildSelfContainedCode({
+        title: 'Pocket Dipole Magnitude Beacons (reds)',
+        loads: { desc: true },
+        colorMode: 'none',
+        showHta: false,
+        showMetals: false,
+        surface: { style: 'fresnel', opacity: 0.26, preset: 'standard', colorMode: 'solid', solidColor: solidSteel, hideCartoon: true, excludeLigands: true },
+        clouds: [{ kind: 'desc-dipole', maxDip }],
+      }));
     } else if (mode === 'sphericity') {
-      await vDesc.setSurface({ style: 'fresnel', opacity: 0.25, preset: 'standard', colorMode: 'solid', solidColor: solidSteel, hideCartoon: false });
       const spVals = state.pocketDescriptors.map((d) => d.sphericity);
       const spMin = Math.min(...spVals), spMax = Math.max(...spVals);
+      const spHigh = spMax > spMin ? spMax : spMin + 0.1;
       if (g && g.count) {
         const voxelSp = new Float32Array(g.count);
         for (let i = 0; i < g.count; i++) {
@@ -5423,33 +5992,30 @@
           categories: { pocket: { ids: g.pocketIds, colors: pockCatColors, labels: pockCatLabels } },
           activeChannel: 'sphericity',
           colorMode: 'scalar',
-          colormap: 'turbo',
+          colormap: 'coolwarm',
           vmin: spMin,
-          vmax: spMax > spMin ? spMax : spMin + 0.1,
+          vmax: spHigh,
           shape: 'sphere',
           radius: 0.50,
           opacity: 0.92,
         });
       }
-      legendTitle.textContent = 'Pocket Sphericity (0.085 elongated clefts to 0.221 compact globules)';
+      legendTitle.textContent = 'Pocket Sphericity (0.085 elongated clefts cobalt -> 0.221 compact globules crimson)';
       legendBar.style.display = 'block';
       legendTicks.style.display = 'flex';
-      legendBar.style.background = cmapCssGradient('turbo');
+      legendBar.style.background = cmapCssGradient('coolwarm');
       document.getElementById('descTickMin').textContent = spMin.toFixed(3);
       document.getElementById('descTickMid').textContent = ((spMin + spMax) * 0.5).toFixed(3);
       document.getElementById('descTickMax').textContent = spMax.toFixed(3);
-      document.getElementById('tag-desc').textContent = `Sphericity Atlas (${spMin.toFixed(3)}..${spMax.toFixed(3)})`;
-      renderHighlightedCode(document.getElementById('code-desc'), [
-        '// Map per-pocket sphericity descriptor across 1.2 A pocket grid voxels',
-        `v.setPointCloud('desc-cloud', {`,
-        `  positions: gridPos,`,
-        `  channels: { sphericity },`,
-        `  colorMode: 'scalar',`,
-        `  colormap: 'turbo',`,
-        `  vmin: ${spMin.toFixed(3)},`,
-        `  vmax: ${spMax.toFixed(3)},`,
-        `});`,
-      ].join('\n'));
+      document.getElementById('tag-desc').textContent = `Sphericity Atlas (coolwarm, ${spMin.toFixed(3)}..${spMax.toFixed(3)})`;
+      renderHighlightedCode(document.getElementById('code-desc'), buildSelfContainedCode({
+        title: 'Pocket Sphericity & Elongation (coolwarm)',
+        loads: { grid: true, desc: true },
+        colorMode: 'steel',
+        showHta: true,
+        showMetals: true,
+        clouds: [{ kind: 'desc-sphericity', colormap: 'coolwarm', vmin: spMin, vmax: spHigh }],
+      }));
     } else if (mode === 'volume-bubbles') {
       const cPos = [], cIds = [], cVol = [], cRad = [];
       for (const d of state.pocketDescriptors) {
@@ -5471,16 +6037,14 @@
       });
       legendTitle.textContent = 'Equivalent-Volume Centroid Spheres: r = cbrt(3 * V / (4 * pi)), 3.37..5.17 A radius';
       document.getElementById('tag-desc').textContent = 'Volume-Equivalent Spheres (160.7..578.9 A^3)';
-      renderHighlightedCode(document.getElementById('code-desc'), [
-        '// Sphere radius equals r = cbrt(3 * volume / (4 * Math.PI)) matching true pocket cavity volume',
-        `v.setPointCloud('desc-cloud', {`,
-        `  positions: centroids,`,
-        `  radii: eqRadii,`,
-        `  categories: { pocket },`,
-        `  shape: 'sphere',`,
-        `  opacity: 0.68,`,
-        `});`,
-      ].join('\n'));
+      renderHighlightedCode(document.getElementById('code-desc'), buildSelfContainedCode({
+        title: 'Volume-Equivalent Pocket Spheres',
+        loads: { pred: true, desc: true },
+        colorMode: 'steel',
+        showHta: true,
+        showMetals: true,
+        clouds: [{ kind: 'desc-bubbles' }],
+      }));
     }
 
     const descGallery = recipeGalleries.get('desc');
@@ -5559,11 +6123,10 @@
         {
           id: 'classic',
           title: 'PyMOL / ChimeraX Classic',
-          badge: 'Opaque + Cartoon',
-          desc: 'Steel cartoon + pocket-tinted surface + SAS spheres + HTA/ZN.',
+          badge: 'Surface + HTA/ZN',
+          desc: 'Clean pocket-tinted Connolly skin over steel backbone so ligand and zinc binding stay clear.',
           setup: async (mv) => {
             const pal = pocketPalette();
-            const sub = getPocketSubsetData();
             const neutralRes = {};
             const baseHex = proteinBaseHex();
             for (let i = 0; i < state.baseFrame.coords.length; i++) {
@@ -5573,16 +6136,6 @@
               for (const pi of (state.pocketResiduePositions.get(p.id) || [])) neutralRes[pi] = pal[p.id];
             }
             applyPositionColorsFast(mv, 'steel', neutralRes, getContextColorOverrides(true, true));
-            mv.setPointCloud('pockets', {
-              positions: sub.positions,
-              normals: sub.normals,
-              categories: { pocket: { ids: sub.pocketIds, colors: pal, labels: state.categories.pocket.labels, visible: getVisMap() } },
-              activeCategory: 'pocket',
-              colorMode: 'category',
-              shape: 'sphere',
-              radius: 0.45,
-              opacity: 0.96,
-            });
             await mv.setSurface({ style: 'shaded', opacity: 1.0, preset: 'coarse', colorMode: 'residue', hideCartoon: false, excludeLigands: true });
           },
           onTheme: (mv) => {
@@ -5596,11 +6149,11 @@
           id: 'fresnel-glow',
           title: 'Fresnel Glass + Pocket Glow',
           badge: 'Translucent',
-          desc: 'Depth-peel Fresnel shell unveiling glowing pocket cavities.',
+          desc: 'Neutral depth-peeled glass lets additive pocket glows read cleanly against steel helices.',
           setup: async (mv) => {
             const pal = pocketPalette();
             const sub = getPocketSubsetData();
-            applyPositionColorsFast(mv, 'steel', buildResidueProbColorMap(true), getContextColorOverrides(true, true));
+            applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
             mv.setPointCloud('pockets', {
               positions: sub.positions,
               normals: sub.normals,
@@ -5608,18 +6161,21 @@
               activeCategory: 'pocket',
               colorMode: 'category',
               shape: 'glow',
-              radius: 0.95,
-              opacity: 0.58,
+              radius: 0.90,
+              opacity: 0.56,
             });
-            await mv.setSurface({ style: 'fresnel', opacity: 0.56, preset: 'coarse', colorMode: 'residue', hideCartoon: false, excludeLigands: true });
+            await mv.setSurface({ style: 'fresnel', opacity: 0.34, preset: 'coarse', colorMode: 'solid', solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0', hideCartoon: false, excludeLigands: true });
           },
-          onTheme: (mv) => applyPositionColorsFast(mv, 'steel', buildResidueProbColorMap(true), getContextColorOverrides(true, true)),
+          onTheme: (mv) => {
+            applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
+            mv.updateSurfaceStyle({ solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0' });
+          },
         },
         {
           id: 'projected',
           title: 'Projected Score Surface',
           badge: 'IDW Standalone',
-          desc: 'Standalone AO surface painted with P2Rank ligandability.',
+          desc: 'Soft ivory surface where hot crimson clefts immediately pinpoint top druggable sites.',
           setup: async (mv) => {
             applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
             mv.setPointCloud('pockets', {
@@ -5631,7 +6187,7 @@
               visible: false,
             });
             await mv.setSurface({ style: 'shaded', opacity: 1.0, preset: 'coarse', hideCartoon: true, excludeLigands: true });
-            await mv.projectPointCloudToSurface('pockets', 'score', { colormap: 'viridis', vmin: 0, vmax: 0.60 });
+            await mv.projectPointCloudToSurface('pockets', 'score', { colormap: 'reds', vmin: 0.02, vmax: 0.26 });
           },
           onTheme: (mv) => applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true)),
         },
@@ -5639,11 +6195,13 @@
           id: 'cutaway',
           title: 'Pocket 1 + HTA Cutaway',
           badge: 'Active Site Clip',
-          desc: 'Slab-clipped close-up into catalytic cleft, HTA inhibitor & ZN.',
+          desc: 'Slab-clipped Pocket 1 focuses strictly on the HTA hydroxamate inhibitor and catalytic zinc.',
           setup: async (mv) => {
             const pal = pocketPalette();
             const sub = getPocketSubsetData();
-            applyPositionColorsFast(mv, 'steel', buildResidueProbColorMap(true), getContextColorOverrides(true, true));
+            const p1ResMap = {};
+            for (const pi of (state.pocketResiduePositions.get(1) || [])) p1ResMap[pi] = pal[1];
+            applyPositionColorsFast(mv, 'steel', p1ResMap, getContextColorOverrides(true, true));
             const scPos = new Set(state.pocketResiduePositions.get(1) || []);
             for (const hi of state.htaPositions) scPos.add(hi);
             for (const mi of state.metalPositions) scPos.add(mi);
@@ -5651,44 +6209,28 @@
             mv.showSidechains({ positions: posList });
             mv.setPointCloud('pockets', {
               positions: sub.positions,
-              normals: sub.normals,
-              categories: { pocket: { ids: sub.pocketIds, colors: pal, labels: state.categories.pocket.labels, visible: { 0: false, 1: true } } },
-              activeCategory: 'pocket',
-              colorMode: 'category',
-              shape: 'sphere',
-              radius: 0.42,
-              opacity: 0.92,
+              categories: { pocket: { ids: sub.pocketIds, colors: pal, labels: state.categories.pocket.labels } },
+              visible: false,
             });
-            await mv.setSurface({ style: 'fresnel', opacity: 0.45, preset: 'coarse', colorMode: 'residue', hideCartoon: false, excludeLigands: true });
+            await mv.setSurface({ style: 'fresnel', opacity: 0.36, preset: 'coarse', colorMode: 'solid', solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0', hideCartoon: false, excludeLigands: true });
             mv.clip({ positions: posList });
-            mv.orientToPocket('pockets', 1, { animate: false, padding: 1.32 });
+            mv.orientToPocket('pockets', 1, { animate: false, padding: 1.32, category: 'pocket' });
           },
-          onTheme: (mv) => applyPositionColorsFast(mv, 'steel', buildResidueProbColorMap(true), getContextColorOverrides(true, true)),
+          onTheme: (mv) => {
+            const pal = pocketPalette();
+            const p1ResMap = {};
+            for (const pi of (state.pocketResiduePositions.get(1) || [])) p1ResMap[pi] = pal[1];
+            applyPositionColorsFast(mv, 'steel', p1ResMap, getContextColorOverrides(true, true));
+            mv.updateSurfaceStyle({ solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0' });
+          },
         },
         {
           id: 'res-prob',
           title: 'Residue Prob Cartoon',
           badge: 'Probability LUT',
-          desc: 'Per-residue probability ribbons + front-depth centroid beacons.',
+          desc: 'Pure residue-probability ribbons with zero overlay noise so pocket borders read directly.',
           setup: async (mv) => {
-            const pal = pocketPalette();
             applyPositionColorsFast(mv, 'steel', buildResidueProbColorMap(false), getContextColorOverrides(true, true));
-            const cPos = [], cRad = [], cIds = [];
-            for (const p of state.predictions) {
-              cPos.push(p.center[0], p.center[1], p.center[2]);
-              cRad.push(1.1 + p.probability * 1.4);
-              cIds.push(p.id);
-            }
-            mv.setPointCloud('pockets', {
-              positions: cPos,
-              radii: cRad,
-              categories: { pocket: { ids: cIds, colors: pal, labels: state.categories.pocket.labels, visible: getVisMap() } },
-              activeCategory: 'pocket',
-              colorMode: 'category',
-              shape: 'sphere',
-              depthMode: 'front',
-              opacity: 0.80,
-            });
           },
           onTheme: (mv) => applyPositionColorsFast(mv, 'steel', buildResidueProbColorMap(false), getContextColorOverrides(true, true)),
         },
@@ -5696,7 +6238,7 @@
           id: 'silhouette',
           title: 'Silhouette Rim + Cavities',
           badge: 'Contour Rim',
-          desc: 'Clean silhouette contour exposing interior SAS pocket clusters.',
+          desc: 'Minimalist monochrome outline frames internal pocket SAS spheres like an X-ray blueprint.',
           setup: async (mv) => {
             const pal = pocketPalette();
             const sub = getPocketSubsetData();
@@ -5708,10 +6250,10 @@
               activeCategory: 'pocket',
               colorMode: 'category',
               shape: 'sphere',
-              radius: 0.48,
-              opacity: 0.98,
+              radius: 0.44,
+              opacity: 0.96,
             });
-            await mv.setSurface({ style: 'silhouette', opacity: 0.72, preset: 'coarse', colorMode: 'solid', solidColor: isDarkTheme ? '#94a3b8' : '#7b8aa1', hideCartoon: true, excludeLigands: true });
+            await mv.setSurface({ style: 'silhouette', opacity: 0.68, preset: 'coarse', colorMode: 'solid', solidColor: isDarkTheme ? '#94a3b8' : '#7b8aa1', hideCartoon: true, excludeLigands: true });
           },
           onTheme: (mv) => {
             applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
@@ -5732,12 +6274,23 @@
         {
           id: 'dual',
           title: 'Dual Shell',
-          badge: 'Bg Surfels + Spheres',
-          desc: 'Soft 18.8k background SAS surfels + crisp pocket spheres.',
+          badge: 'Surfels + Spheres',
+          desc: 'Whisper-soft solvent surfels define outer protein shape around vivid pocket spheres.',
           setup: async (mv) => {
             const pal = pocketPalette();
             const sub = getPocketSubsetData();
             applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
+            const visBg = { 0: true };
+            for (const p of state.predictions) visBg[p.id] = false;
+            const bgSpec = makeCloudSpec({
+              shape: 'surfel',
+              radius: 0.24,
+              opacity: 0.22,
+              colorMode: 'solid',
+              solidColor: isDarkTheme ? '#64748b' : '#cbd5e1',
+            });
+            bgSpec.categories.pocket.visible = visBg;
+            mv.setPointCloud('sas-bg', bgSpec);
             mv.setPointCloud('sas-pockets', {
               positions: sub.positions,
               normals: sub.normals,
@@ -5746,24 +6299,27 @@
               colorMode: 'category',
               shape: 'sphere',
               radius: 0.45,
-              opacity: 0.95,
+              opacity: 0.96,
             });
           },
-          onTheme: (mv) => applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true)),
+          onTheme: (mv) => {
+            applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
+            mv.updatePointCloudStyle('sas-bg', { solidColor: isDarkTheme ? '#64748b' : '#cbd5e1' });
+          },
         },
         {
           id: 'lime-red',
-          title: 'Score-Scaled Thermal',
+          title: 'Score-Scaled Pearl-Crimson',
           badge: 'Per-Point RGBA',
-          desc: 'Variable radii & steel->amber->crimson RGBA score gradient.',
+          desc: 'Radii and pearl-amber-crimson RGBA ramp scale visually with SAS ligandability.',
           setup: async (mv) => {
             applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
             const radii = new Float32Array(state.nSas);
             const colors = new Uint8Array(state.nSas * 4);
-            const lrStops = [[96, 128, 178], [212, 167, 60], [201, 59, 68]];
+            const lrStops = [[214, 222, 234], [230, 146, 68], [196, 36, 56]];
             for (let i = 0; i < state.nSas; i++) {
               const t = Math.max(0, Math.min(1, state.channels.score[i] / 0.7));
-              radii[i] = 0.20 + t * 0.45;
+              radii[i] = 0.22 + t * 0.42;
               const idxF = t * 2;
               const i0 = Math.min(1, Math.floor(idxF));
               const f = idxF - i0;
@@ -5771,67 +6327,71 @@
               colors[i * 4] = Math.round(c0[0] + (c1[0] - c0[0]) * f);
               colors[i * 4 + 1] = Math.round(c0[1] + (c1[1] - c0[1]) * f);
               colors[i * 4 + 2] = Math.round(c0[2] + (c1[2] - c0[2]) * f);
-              colors[i * 4 + 3] = state.pocketIds[i] > 0 ? 245 : 155;
+              colors[i * 4 + 3] = state.pocketIds[i] > 0 ? 245 : 0;
             }
-            const spec = makeCloudSpec({ radii, colors, colorMode: 'colors', shape: 'sphere', opacity: 0.95 });
+            const spec = makeCloudSpec({ radii, colors, colorMode: 'colors', shape: 'sphere', opacity: 0.96 });
+            spec.categories.pocket.visible = { 0: false };
             mv.setPointCloud('sas', spec);
           },
           onTheme: (mv) => applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true)),
         },
         {
           id: 'glow',
-          title: 'Volumetric Glow Cloud',
+          title: 'Crimson Volumetric Halo',
           badge: 'Additive Glow',
-          desc: 'Additive glowing hotspots (score >= 0.20) in Fresnel shell.',
+          desc: 'Additive red glow halos isolate druggable hotzones inside frosted glass.',
           setup: async (mv) => {
             applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
-            await mv.setSurface({ style: 'fresnel', opacity: 0.40, preset: 'coarse', colorMode: 'residue' });
+            await mv.setSurface({ style: 'fresnel', opacity: 0.16, preset: 'coarse', colorMode: 'solid', solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0' });
             const spec = makeCloudSpec({
               shape: 'glow',
-              radius: 0.95,
-              opacity: 0.58,
+              radius: 0.92,
+              opacity: 0.72,
               colorMode: 'scalar',
               activeChannel: 'score',
-              colormap: 'turbo',
-              vmin: 0.15,
-              vmax: 0.85,
+              colormap: 'reds',
+              vmin: 0.12,
+              vmax: 0.55,
               filterChannel: 'score',
-              filterRange: [0.20, 1.0],
+              filterRange: [0.22, 1.0],
             });
             mv.setPointCloud('sas', spec);
           },
-          onTheme: (mv) => applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true)),
+          onTheme: (mv) => {
+            applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
+            mv.updateSurfaceStyle({ solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0' });
+          },
         },
         {
           id: 'surfel',
-          title: 'Oriented Surfel Skin',
+          title: 'Ceramic Surfel Skin',
           badge: '19.9k Surfels',
-          desc: 'Tangent-tilted outward-normal discs shaded by viridis score.',
+          desc: 'Standalone outward-normal porcelain surfels blushing crimson along active pockets.',
           setup: async (mv) => {
-            applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
+            setStructureGhostOpacity(mv, 0);
             const spec = makeCloudSpec({
               shape: 'surfel',
-              radius: 0.42,
-              opacity: 0.90,
+              radius: 0.44,
+              opacity: 0.94,
               colorMode: 'scalar',
               activeChannel: 'score',
-              colormap: 'viridis',
-              vmin: 0,
-              vmax: 0.70,
+              colormap: 'reds',
+              vmin: 0.02,
+              vmax: 0.36,
             });
             mv.setPointCloud('sas', spec);
           },
-          onTheme: (mv) => applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true)),
+          onTheme: () => {},
         },
         {
           id: 'beacons',
           title: 'X-Ray Centroid Beacons',
           badge: 'depthMode: front',
-          desc: 'Front-depth centroids visible through translucent helices.',
+          desc: 'Always-on-top pocket beacons locate binding sites through clean translucent glass.',
           setup: async (mv) => {
             const pal = pocketPalette();
             applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
-            await mv.setSurface({ style: 'fresnel', opacity: 0.42, preset: 'coarse', colorMode: 'residue' });
+            await mv.setSurface({ style: 'fresnel', opacity: 0.34, preset: 'coarse', colorMode: 'solid', solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0', hideCartoon: true, excludeLigands: true });
             const cPos = [], cRad = [], cIds = [];
             for (const p of state.predictions) {
               cPos.push(p.center[0], p.center[1], p.center[2]);
@@ -5846,28 +6406,30 @@
               shape: 'sphere',
               depthMode: 'front',
               colorMode: 'category',
-              opacity: 0.85,
+              opacity: 0.86,
             });
           },
-          onTheme: (mv) => applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true)),
+          onTheme: (mv) => {
+            applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
+            mv.updateSurfaceStyle({ solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0' });
+          },
         },
         {
           id: 'high-core',
-          title: 'High-Confidence Core',
+          title: 'Catalytic Pocket 1 Core',
           badge: 'score >= 0.50',
-          desc: 'GPU-thresholded core points framed into active Pocket 1.',
+          desc: 'GPU threshold strips all clutter to highlight only top-confidence Pocket 1 spheres.',
           setup: async (mv) => {
             applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
-            await mv.setSurface({ style: 'fresnel', opacity: 0.42, preset: 'coarse', colorMode: 'residue' });
             const spec = makeCloudSpec({
               shape: 'sphere',
-              radius: 0.55,
+              radius: 0.54,
               opacity: 0.98,
               colorMode: 'scalar',
               activeChannel: 'score',
-              colormap: 'turbo',
+              colormap: 'reds',
               vmin: 0.45,
-              vmax: 0.95,
+              vmax: 0.92,
               filterChannel: 'score',
               filterRange: [0.50, 1.0],
             });
@@ -5891,14 +6453,13 @@
         {
           id: 'score',
           title: 'Ligandability Score',
-          badge: 'core.csv.gz · turbo',
-          desc: 'Per-point P2Rank score projected standalone in turbo.',
+          badge: 'core.csv.gz · reds',
+          desc: 'Porcelain AO shell with crimson hotzones pinpointing ligandability without visual mud.',
           setup: async (mv) => {
             applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
             mv.setPointCloud('feat', makeCloudSpec({ activeChannel: 'score', visible: false }));
             await mv.setSurface({ style: 'shaded', opacity: 1.0, preset: 'coarse', hideCartoon: true });
-            const { vmin, vmax } = computeRangeForFeature('score', 'p2p98');
-            await mv.projectPointCloudToSurface('feat', 'score', { colormap: 'turbo', vmin, vmax });
+            await mv.projectPointCloudToSurface('feat', 'score', { colormap: 'reds', vmin: 0.02, vmax: 0.26 });
           },
           onTheme: (mv) => applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true)),
         },
@@ -5906,12 +6467,12 @@
           id: 'hydropathy',
           title: 'Hydropathy Index',
           badge: 'hydrophobicity · coolwarm',
-          desc: 'Kyte-Doolittle hydropathy on Fresnel glass over cartoon.',
+          desc: 'Cool hydrophilic ridges against warm hydrophobic pocket interiors on opaque AO.',
           setup: async (mv) => {
             await ensurePackLoaded('hydrophobicity');
             applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
             mv.setPointCloud('feat', makeCloudSpec({ activeChannel: 'chem.hydrophatyIndex', visible: false }));
-            await mv.setSurface({ style: 'fresnel', opacity: 0.72, preset: 'coarse', hideCartoon: false });
+            await mv.setSurface({ style: 'shaded', opacity: 1.0, preset: 'coarse', hideCartoon: true });
             const { vmin, vmax } = computeRangeForFeature('chem.hydrophatyIndex', 'p2p98');
             await mv.projectPointCloudToSurface('feat', 'chem.hydrophatyIndex', { colormap: 'coolwarm', vmin, vmax });
           },
@@ -5921,7 +6482,7 @@
           id: 'net-charge',
           title: 'Net Electrostatic Charge',
           badge: 'electrostatics · rwb',
-          desc: 'Symmetric positive/negative surface charge contrast.',
+          desc: 'Symmetric blue-to-red diverging scale balances positive and negative surface patches.',
           setup: async (mv) => {
             await ensurePackLoaded('electrostatics');
             applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
@@ -5935,26 +6496,15 @@
         {
           id: 'protrusion',
           title: 'Cavity Buriedness',
-          badge: 'geometry · viridis',
-          desc: 'Surface protrusion channel paired with pocket sphere overlay.',
+          badge: 'geometry · coolwarm',
+          desc: 'Cool buried clefts versus warm exposed loops make concave binding sites pop effortlessly.',
           setup: async (mv) => {
             await ensurePackLoaded('geometry');
-            const pal = pocketPalette();
-            const sub = getPocketSubsetData();
             applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
             mv.setPointCloud('feat', makeCloudSpec({ activeChannel: 'protrusion.protrusion', visible: false }));
-            mv.setPointCloud('feat-ov', {
-              positions: sub.positions,
-              categories: { pocket: { ids: sub.pocketIds, colors: pal, labels: state.categories.pocket.labels } },
-              activeCategory: 'pocket',
-              colorMode: 'category',
-              shape: 'sphere',
-              radius: 0.34,
-              opacity: 0.90,
-            });
             await mv.setSurface({ style: 'shaded', opacity: 1.0, preset: 'coarse', hideCartoon: true });
             const { vmin, vmax } = computeRangeForFeature('protrusion.protrusion', 'p2p98');
-            await mv.projectPointCloudToSurface('feat', 'protrusion.protrusion', { colormap: 'viridis', vmin, vmax });
+            await mv.projectPointCloudToSurface('feat', 'protrusion.protrusion', { colormap: 'coolwarm', vmin, vmax });
           },
           onTheme: (mv) => applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true)),
         },
@@ -5973,13 +6523,12 @@
           id: 'modeb-idw',
           title: 'Mode B Shaded IDW',
           badge: '2,999 Heavy Atoms',
-          desc: 'Tight 5.5 A IDW cutoff painted cleanly on exact shaded mesh.',
+          desc: 'Tight 5.5 A IDW blend isolates crisp crimson hotzones over soft porcelain AO.',
           setup: async (mv) => {
             applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(false, false));
             mv.setPointCloud('slab', makeCloudSpec({ visible: false }));
             await mv.setSurface({ style: 'shaded', opacity: 1.0, preset: 'coarse', hideCartoon: true, excludeLigands: true });
-            const { vmin, vmax } = computeRangeForFeature('score', 'p2p98');
-            await mv.projectPointCloudToSurface('slab', 'score', { colormap: 'viridis', vmin, vmax, cutoff: 5.5, power: 2.5, maxNeighbors: 12 });
+            await mv.projectPointCloudToSurface('slab', 'score', { colormap: 'reds', vmin: 0.02, vmax: 0.26, cutoff: 5.5, power: 2.5, maxNeighbors: 12 });
           },
           onTheme: (mv) => applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(false, false)),
         },
@@ -5987,27 +6536,30 @@
           id: 'fresnel-hta',
           title: 'Fresnel Glass + HTA',
           badge: 'Ligand Included',
-          desc: 'Translucent pocket shell enveloping bound HTA inhibitor & ZN.',
+          desc: 'Steel Fresnel glass includes HTA + ZN atoms directly in the active pocket mesh.',
           setup: async (mv) => {
-            applyPositionColorsFast(mv, 'steel', buildResidueProbColorMap(true), getContextColorOverrides(true, true));
+            applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
             mv.setPointCloud('slab', makeCloudSpec({ visible: false }));
-            await mv.setSurface({ style: 'fresnel', opacity: 0.48, preset: 'coarse', colorMode: 'residue', hideCartoon: false, excludeLigands: false });
+            await mv.setSurface({ style: 'fresnel', opacity: 0.42, preset: 'coarse', colorMode: 'solid', solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0', hideCartoon: false, excludeLigands: false });
             mv.orientToPocket('slab', 1, { animate: false, padding: 1.4, category: 'pocket' });
           },
-          onTheme: (mv) => applyPositionColorsFast(mv, 'steel', buildResidueProbColorMap(true), getContextColorOverrides(true, true)),
+          onTheme: (mv) => {
+            applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
+            mv.updateSurfaceStyle({ solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0' });
+          },
         },
         {
           id: 'sas-buried',
           title: 'SAS Soft-Probe Shell',
           badge: 'softProbe · Protrusion',
-          desc: 'Expanded solvent-accessible Gaussian shell showing buriedness.',
+          desc: 'Expanded SAS probe envelope smooths protrusion into macro concavity basins.',
           setup: async (mv) => {
             await ensurePackLoaded('geometry');
             applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(false, false));
             mv.setPointCloud('slab', makeCloudSpec({ visible: false }));
             await mv.setSurface({ style: 'shaded', opacity: 1.0, preset: 'sas', softProbe: true, hideCartoon: true, excludeLigands: true });
             const { vmin, vmax } = computeRangeForFeature('protrusion.protrusion', 'p2p98');
-            await mv.projectPointCloudToSurface('slab', 'protrusion.protrusion', { colormap: 'viridis', vmin, vmax, cutoff: 6.5, power: 2.0, maxNeighbors: 14 });
+            await mv.projectPointCloudToSurface('slab', 'protrusion.protrusion', { colormap: 'coolwarm', vmin, vmax, cutoff: 6.5, power: 2.0, maxNeighbors: 14 });
           },
           onTheme: (mv) => applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(false, false)),
         },
@@ -6015,7 +6567,7 @@
           id: 'silhouette-prob',
           title: 'Architectural Silhouette',
           badge: 'Rim + Cartoon',
-          desc: 'Crisp outer outline around per-residue probability ribbons.',
+          desc: 'Edge-only Fresnel contour outlines fold geometry over probability-colored ribbons.',
           setup: async (mv) => {
             applyPositionColorsFast(mv, 'steel', buildResidueProbColorMap(false), getContextColorOverrides(false, false));
             await mv.setSurface({ style: 'silhouette', opacity: 0.78, preset: 'coarse', colorMode: 'solid', solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0', hideCartoon: false, excludeLigands: true });
@@ -6040,7 +6592,7 @@
           id: 'p1-mold',
           title: 'P1 SAS Cavity Mold',
           badge: 'Explicit SAS Mold',
-          desc: 'Pocket 1 Fresnel cavity mold sculpted around bound HTA + ZN.',
+          desc: 'Pure Fresnel mold encloses empty pocket volume directly around docked HTA and ZN.',
           setup: async (mv) => {
             const pObj = state.predictions[0];
             if (!pObj) return;
@@ -6054,19 +6606,15 @@
             mv.setPointCloud('micro-sas', {
               positions: sasSub.positions,
               categories: { pocket: { ids: sasSub.pocketIds, colors: { [pObj.id]: pal[pObj.id] }, labels: { [pObj.id]: pObj.name } } },
-              activeCategory: 'pocket',
-              colorMode: 'category',
-              shape: 'sphere',
-              radius: 0.42,
-              opacity: 0.92,
+              visible: false,
             });
             await mv.setSurface({
               atomSource: 'explicit',
               atoms: getExplicitSpecForPocket(`rv-mold-p${pObj.id}`, sasSub.positions),
               style: 'fresnel',
-              opacity: 0.72,
-              sigma: 1.15,
-              iso: 0.85,
+              opacity: 0.62,
+              sigma: 1.35,
+              iso: 0.90,
               spacing: 0.65,
               colorMode: 'solid',
               solidColor: pal[pObj.id],
@@ -6086,7 +6634,7 @@
           id: 'p1-grid-electro',
           title: 'P1 Grid Electrostatics',
           badge: '1.2 A Lattice Mold',
-          desc: 'Interior grid mold shaded by electrostatic potential (rwb).',
+          desc: 'Smooth lattice mold projects interior electrostatics without crowding sidechains.',
           setup: async (mv) => {
             const pObj = state.predictions[0];
             if (!pObj) return;
@@ -6094,7 +6642,7 @@
             const gSub = getGridSubset(pObj.id);
             const sasSub = getSinglePocketSas(pObj.id);
             applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
-            mv.showSidechains({ positions: [...(state.pocketResiduePositions.get(pObj.id) || []), ...state.htaPositions] });
+            mv.showSidechains({ positions: [...(state.pocketResiduePositions.get(pObj.id) || []), ...state.htaPositions, ...state.metalPositions] });
             const pts = gSub && gSub.count ? gSub.positions : sasSub.positions;
             const electro = gSub && gSub.channels && gSub.channels['electrostatics.potential'];
             mv.setPointCloud('micro-grid', {
@@ -6102,20 +6650,16 @@
               channels: electro ? { 'electrostatics.potential': electro } : { score: sasSub.score },
               categories: { pocket: { ids: gSub && gSub.count ? gSub.pocketIds : sasSub.pocketIds, colors: pal, labels: state.categories.pocket.labels } },
               activeChannel: electro ? 'electrostatics.potential' : 'score',
-              colorMode: 'scalar',
-              colormap: 'rwb',
-              shape: 'sphere',
-              radius: 0.34,
-              opacity: 0.90,
+              visible: false,
             });
             await mv.setSurface({
               atomSource: 'explicit',
               atoms: getExplicitSpecForPocket(`rv-gmold-p${pObj.id}`, pts),
               style: 'shaded',
-              opacity: 0.78,
+              opacity: 0.72,
               sigma: 1.15,
               iso: 0.85,
-              spacing: 0.65,
+              spacing: 0.55,
               colorMode: 'scalar',
             });
             if (electro) {
@@ -6130,7 +6674,7 @@
           id: 'all-molds',
           title: 'All 7 Pocket Molds',
           badge: 'Global Cavities',
-          desc: 'Explicit translucent molds for all 7 pockets inside steel ribbon.',
+          desc: 'All seven translucent pocket molds blaze in crimson Reds against neutral steel ribbons.',
           setup: async (mv) => {
             const sub = getPocketSubsetData();
             applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
@@ -6144,14 +6688,13 @@
               atomSource: 'explicit',
               atoms: getExplicitSpecForPocket('rv-mold-all', sub.positions),
               style: 'fresnel',
-              opacity: 0.66,
+              opacity: 0.62,
               sigma: 1.35,
               iso: 0.90,
               spacing: 0.85,
               colorMode: 'scalar',
             });
-            const { vmin, vmax } = computeRangeForFeature('score', 'p2p98');
-            await mv.projectPointCloudToSurface('micro-all', 'score', { colormap: 'turbo', vmin, vmax });
+            await mv.projectPointCloudToSurface('micro-all', 'score', { colormap: 'reds', vmin: 0.02, vmax: 0.38 });
           },
           onTheme: (mv) => applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true)),
         },
@@ -6159,15 +6702,14 @@
           id: 'p1-wall-pharm',
           title: 'P1 Wall Patch + VolSite',
           badge: 'surf_atom_ids',
-          desc: 'Exact pocket-lining protein patch + VolSite pharmacophore surfels.',
+          desc: 'Neutral steel wall glass lets multi-class VolSite pharmacophore surfels stay unmistakable.',
           setup: async (mv) => {
             await ensurePackLoaded('volsite');
             const pObj = state.predictions[0];
             if (!pObj) return;
             const pal = pocketPalette();
-            const resMap = {};
-            for (const pi of (state.pocketResiduePositions.get(pObj.id) || [])) resMap[pi] = pal[pObj.id];
-            applyPositionColorsFast(mv, 'steel', resMap, getContextColorOverrides(true, true));
+            applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
+            mv.showSidechains({ positions: [...(state.pocketResiduePositions.get(pObj.id) || []), ...state.htaPositions, ...state.metalPositions] });
             const coords = [], owners = [], chains = [];
             for (const sid of pObj.surfAtomIds) {
               const info = state.atomSerialToInfo.get(sid);
@@ -6192,20 +6734,24 @@
               activeCategory: 'pharmacophore',
               colorMode: 'category',
               shape: 'surfel',
-              radius: 0.45,
-              opacity: 0.94,
+              radius: 0.36,
+              opacity: 0.92,
             });
             await mv.setSurface({
               atomSource: 'explicit',
               atoms: getExplicitSpecForPocket(`rv-patch-p${pObj.id}`, coords, owners, chains),
               style: 'fresnel',
-              opacity: 0.78,
+              opacity: 0.45,
               preset: 'coarse',
-              colorMode: 'residue',
+              colorMode: 'solid',
+              solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0',
             });
             mv.orientToPocket('micro-volsite', pObj.id, { animate: false, padding: 1.45, category: 'pocket' });
           },
-          onTheme: (mv) => applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true)),
+          onTheme: (mv) => {
+            applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
+            mv.updateSurfaceStyle({ solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0' });
+          },
         },
       ],
     });
@@ -6223,13 +6769,13 @@
             id: 'electro-pot',
             title: 'Electrostatic Potential (rwb)',
             badge: '1,271 Voxels',
-            desc: 'Diverging blue-white-red cavity potential across all 7 pockets.',
+            desc: 'Symmetric red-white-blue voxels reveal negative and positive subpockets at a glance.',
             setup: async (mv) => {
               const gSub = getGridSubset('all');
               const solidSteel = isDarkTheme ? '#7c8ba1' : '#b2bdd0';
               applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
-              await mv.setSurface({ style: 'fresnel', opacity: 0.25, preset: 'coarse', colorMode: 'solid', solidColor: solidSteel });
-              const rg = computeGridRange('electrostatics.potential', 'auto');
+              await mv.setSurface({ style: 'fresnel', opacity: 0.12, preset: 'coarse', colorMode: 'solid', solidColor: solidSteel });
+              const rg = computeGridRange('electrostatics.potential', 'symmetric');
               mv.setPointCloud('grid', {
                 positions: gSub.positions,
                 channels: { 'electrostatics.potential': gSub.channels['electrostatics.potential'] },
@@ -6252,13 +6798,11 @@
             id: 'field-glow',
             title: 'E-Field Gradient Glow',
             badge: 'Glow · P1',
-            desc: 'Additive glow voxels scaled by local electrostatic |E| field.',
+            desc: 'Luminous crimson field halos mark steep electrostatic gradients inside Pocket 1.',
             setup: async (mv) => {
               const gSub = getGridSubset(1);
               const pal = pocketPalette();
-              const solidSteel = isDarkTheme ? '#7c8ba1' : '#b2bdd0';
               applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
-              await mv.setSurface({ style: 'fresnel', opacity: 0.22, preset: 'coarse', colorMode: 'solid', solidColor: solidSteel });
               const rg = computeGridRange('electrostatics.field_magnitude', 'p2p98');
               const ch = gSub.channels['electrostatics.field_magnitude'];
               const span = Math.max(1e-6, rg.vmax - rg.vmin);
@@ -6270,7 +6814,7 @@
                 categories: { pocket: { ids: gSub.pocketIds, colors: pal, labels: state.categories.pocket.labels } },
                 activeChannel: 'electrostatics.field_magnitude',
                 colorMode: 'scalar',
-                colormap: 'viridis',
+                colormap: 'reds',
                 vmin: rg.vmin,
                 vmax: rg.vmax,
                 radii,
@@ -6279,22 +6823,17 @@
               });
               mv.orientToPocket('grid', 1, { animate: false, padding: 1.45, category: 'pocket' });
             },
-            onTheme: (mv) => {
-              applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
-              mv.updateSurfaceStyle({ solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0' });
-            },
+            onTheme: (mv) => applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true)),
           },
           {
             id: 'volsite-pharm',
             title: '3D VolSite Pharmacophores',
             badge: '6 Classes',
-            desc: 'Categorical donor, acceptor, aromatic & hydrophobic voxels.',
+            desc: 'Categorized donor, acceptor, aromatic, and hydrophobic voxels without surface glare.',
             setup: async (mv) => {
               const gSub = getGridSubset('all');
-              const solidSteel = isDarkTheme ? '#7c8ba1' : '#b2bdd0';
               const pharmIds = Int32Array.from(gSub.channels['derived.gridPharmacophore'], (v) => Math.trunc(v));
               applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
-              await mv.setSurface({ style: 'fresnel', opacity: 0.24, preset: 'coarse', colorMode: 'solid', solidColor: solidSteel });
               mv.setPointCloud('grid', {
                 positions: gSub.positions,
                 categories: { pharmacophore: { ids: pharmIds, colors: PHARM_COLORS, labels: PHARM_LABELS } },
@@ -6305,31 +6844,27 @@
                 opacity: 0.94,
               });
             },
-            onTheme: (mv) => {
-              applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
-              mv.updateSurfaceStyle({ solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0' });
-            },
+            onTheme: (mv) => applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true)),
           },
           {
             id: 'volsite-hotspots',
             title: 'Binary VolSite Hotspots',
             badge: 'Thresholded Lattice',
-            desc: 'Strong multi-feature pharmacophore hits inside faint lattice.',
+            desc: 'Filtered multi-feature hotspots emerge sharply inside Pocket 1 without surface veil.',
             setup: async (mv) => {
               const gSub = getGridSubset(1);
               const pal = pocketPalette();
               const solidSteel = isDarkTheme ? '#7c8ba1' : '#b2bdd0';
               applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
-              await mv.setSurface({ style: 'fresnel', opacity: 0.22, preset: 'coarse', colorMode: 'solid', solidColor: solidSteel });
               const rg = computeGridRange('derived.gridBinaryCount', 'minmax');
-              mv.setPointCloud('grid-bg', { positions: gSub.positions, solidColor: solidSteel, colorMode: 'solid', shape: 'sphere', radius: 0.22, opacity: 0.35 });
+              mv.setPointCloud('grid-bg', { positions: gSub.positions, solidColor: solidSteel, colorMode: 'solid', shape: 'sphere', radius: 0.22, opacity: 0.28 });
               mv.setPointCloud('grid', {
                 positions: gSub.positions,
                 channels: { 'derived.gridBinaryCount': gSub.channels['derived.gridBinaryCount'] },
                 categories: { pocket: { ids: gSub.pocketIds, colors: pal, labels: state.categories.pocket.labels } },
                 activeChannel: 'derived.gridBinaryCount',
                 colorMode: 'scalar',
-                colormap: 'viridis',
+                colormap: 'reds',
                 vmin: rg.vmin,
                 vmax: rg.vmax,
                 filterChannel: 'derived.gridBinaryCount',
@@ -6342,14 +6877,14 @@
             },
             onTheme: (mv) => {
               applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
-              mv.updateSurfaceStyle({ solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0' });
+              mv.updatePointCloudStyle('grid-bg', { solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0' });
             },
           },
           {
             id: 'grid-mold',
             title: 'Volumetric Grid Cavity Mold',
             badge: 'Explicit Lattice Mesh',
-            desc: 'Shaded cavity surface sculpted directly from 1.2 A voxels.',
+            desc: 'Continuous 1.2 A Gaussian mold turns discrete potential voxels into a smooth pocket skin.',
             setup: async (mv) => {
               const gSub = getGridSubset('all');
               applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
@@ -6378,7 +6913,7 @@
             id: 'grid-vs-sas',
             title: 'Interior Grid vs Outer SAS',
             badge: 'Dual Registration',
-            desc: 'Outer SAS surfels framing interior electrostatics cavity voxels.',
+            desc: 'Outer SAS surfels and inner rwb grid spheres expose depth registration in Pocket 1.',
             setup: async (mv) => {
               const gSub = getGridSubset(1);
               const subSas = getSinglePocketSas(1);
@@ -6429,33 +6964,21 @@
             id: 'axes',
             title: 'Principal Moment Axes',
             badge: 'lambda1 / 2 / 3',
-            desc: '3D covariance eigenvectors scaled by pocket inertia moments.',
+            desc: 'Eigenvalue-scaled principal axes overlay anisotropy directly inside soft lattice envelopes.',
             setup: async (mv) => {
               const g = state.pocketGrid;
-              const pal = pocketPalette();
-              const pockCols = Object.assign({}, ...state.pocketDescriptors.map((d) => ({ [d.id]: pal[d.id] })));
-              const pockLbls = Object.assign({}, ...state.pocketDescriptors.map((d) => ({ [d.id]: d.name })));
               applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
               if (g && g.count) {
                 await mv.setSurface({
                   atomSource: 'explicit',
                   atoms: getExplicitSpecForPocket('rv-desc-grid', g.positions),
                   style: 'fresnel',
-                  opacity: 0.34,
+                  opacity: 0.30,
                   sigma: 1.15,
                   iso: 0.85,
                   spacing: 0.85,
                   colorMode: 'solid',
                   solidColor: isDarkTheme ? '#60a5fa' : '#7a9ec7',
-                });
-                mv.setPointCloud('desc-bg', {
-                  positions: g.positions,
-                  categories: { pocket: { ids: g.pocketIds, colors: pockCols, labels: pockLbls } },
-                  activeCategory: 'pocket',
-                  colorMode: 'category',
-                  shape: 'sphere',
-                  radius: 0.25,
-                  opacity: 0.18,
                 });
               }
               const axPos = [], axCol = [], axRad = [];
@@ -6498,12 +7021,10 @@
             id: 'charge',
             title: 'Net Charge Map',
             badge: 'rwb Diverging',
-            desc: 'Per-pocket net electrostatic charge mapped on diverging rwb.',
+            desc: 'Symmetric rwb voxels compare overall acidic versus basic pocket character across sites.',
             setup: async (mv) => {
               const g = state.pocketGrid;
-              const solidSteel = isDarkTheme ? '#7c8ba1' : '#b2bdd0';
               applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
-              await mv.setSurface({ style: 'fresnel', opacity: 0.25, preset: 'coarse', colorMode: 'solid', solidColor: solidSteel });
               const maxAbs = Math.max(1.0, ...state.pocketDescriptors.map((d) => Math.abs(d.netCharge)));
               if (g && g.count) {
                 const vc = new Float32Array(g.count);
@@ -6514,20 +7035,17 @@
                 mv.setPointCloud('desc-c', { positions: g.positions, channels: { netCharge: vc }, activeChannel: 'netCharge', colorMode: 'scalar', colormap: 'rwb', vmin: -maxAbs, vmax: maxAbs, shape: 'sphere', radius: 0.50, opacity: 0.92 });
               }
             },
-            onTheme: (mv) => {
-              applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
-              mv.updateSurfaceStyle({ solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0' });
-            },
+            onTheme: (mv) => applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true)),
           },
           {
             id: 'dipole',
             title: 'Dipole Beacons',
             badge: 'Debye Halo',
-            desc: 'Front-depth glow centroids sized by dipole magnitude (D).',
+            desc: 'Hide cartoon noise so glowing crimson dipole magnitudes stand alone in translucent glass.',
             setup: async (mv) => {
               const solidSteel = isDarkTheme ? '#7c8ba1' : '#b2bdd0';
               applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
-              await mv.setSurface({ style: 'fresnel', opacity: 0.24, preset: 'coarse', colorMode: 'solid', solidColor: solidSteel });
+              await mv.setSurface({ style: 'fresnel', opacity: 0.26, preset: 'coarse', colorMode: 'solid', solidColor: solidSteel, hideCartoon: true });
               const cPos = [], cDip = [], cRad = [];
               for (const d of state.pocketDescriptors) {
                 cPos.push(d.center[0], d.center[1], d.center[2]);
@@ -6540,7 +7058,7 @@
                 channels: { dipole: new Float32Array(cDip) },
                 activeChannel: 'dipole',
                 colorMode: 'scalar',
-                colormap: 'viridis',
+                colormap: 'reds',
                 vmin: 0,
                 vmax: maxDip,
                 radii: new Float32Array(cRad),
@@ -6557,13 +7075,11 @@
           {
             id: 'sphericity',
             title: 'Sphericity & Elongation',
-            badge: 'Shape Factor',
-            desc: 'Compact globular pockets vs elongated active-site clefts.',
+            badge: 'coolwarm',
+            desc: 'Cool-to-warm voxels contrast compact spherical cavities against elongated clefts.',
             setup: async (mv) => {
               const g = state.pocketGrid;
-              const solidSteel = isDarkTheme ? '#7c8ba1' : '#b2bdd0';
               applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
-              await mv.setSurface({ style: 'fresnel', opacity: 0.25, preset: 'coarse', colorMode: 'solid', solidColor: solidSteel });
               const spVals = state.pocketDescriptors.map((d) => d.sphericity);
               const spMin = Math.min(...spVals), spMax = Math.max(...spVals);
               if (g && g.count) {
@@ -6572,19 +7088,16 @@
                   const d = state.pocketDescriptorById.get(g.pocketIds[i]);
                   vs[i] = d ? d.sphericity : spMin;
                 }
-                mv.setPointCloud('desc-s', { positions: g.positions, channels: { sphericity: vs }, activeChannel: 'sphericity', colorMode: 'scalar', colormap: 'turbo', vmin: spMin, vmax: spMax > spMin ? spMax : spMin + 0.1, shape: 'sphere', radius: 0.50, opacity: 0.92 });
+                mv.setPointCloud('desc-s', { positions: g.positions, channels: { sphericity: vs }, activeChannel: 'sphericity', colorMode: 'scalar', colormap: 'coolwarm', vmin: spMin, vmax: spMax > spMin ? spMax : spMin + 0.1, shape: 'sphere', radius: 0.50, opacity: 0.92 });
               }
             },
-            onTheme: (mv) => {
-              applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
-              mv.updateSurfaceStyle({ solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0' });
-            },
+            onTheme: (mv) => applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true)),
           },
           {
             id: 'volume-bubbles',
             title: 'Volume-Eq Bubbles',
             badge: 'cbrt(3V/4pi)',
-            desc: 'True equivalent-volume pocket spheres inside steel cartoon.',
+            desc: 'Translucent volume-equivalent spheres communicate absolute cavity size differences immediately.',
             setup: async (mv) => {
               const pal = pocketPalette();
               const pockCols = Object.assign({}, ...state.pocketDescriptors.map((d) => ({ [d.id]: pal[d.id] })));
@@ -6635,7 +7148,7 @@
     vSas = py2Dmol.show(wSas, state.cifText, showOpts(wSas));
     allViewers.push(vSas);
     ensureCartoonGpuStyle(vSas);
-    applyPositionColorsFast(vSas, 'chain', null, getContextColorOverrides(true, true));
+    applyPositionColorsFast(vSas, 'steel', null, getContextColorOverrides(true, true));
     await applySasPreset('dual');
 
     const handleSasPick = (ev) => {

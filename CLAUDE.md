@@ -4875,7 +4875,8 @@ writing.
 
 See `AGENTS.md` and `.agents/rules/showcase-examples.md`:
 - Default showcase HTML documents in `examples/` to **Light** theme (`#ffffff` canvas) with a Dark toggle, and use P2Rank PyMOL/ChimeraX cool light steel-grey (`#bcc5d6` light / `#a8b2cc` dark) as the default protein color, never light green.
-- Place a companion **Pre-Made Recipes** panel directly underneath every complex-config panel containing **3 to 6** exceptionally well-tuned live interactive `py2Dmol` preview windows (`320 x 210` uniform FBO bucket, lazy-mounted via `IntersectionObserver`). Clicking a preview (`< 6px` travel) opens that recipe inside the parent control panel above; dragging orbits the preview.
-- Format all displayed source code cleanly across multiple lines and syntax-highlight it with light/dark theme tokens + a Copy button (zero external CDN dependencies).
+- Avoid dark-purple/muddy colormaps (`viridis`, `turbo`) for score or sparse scalars; prefer serene light-neutral ramps (`reds`, `rwb`, `coolwarm`). Keep each example clean and restrained, and explain briefly why it is interesting or pretty.
+- Place a companion **Pre-Made Recipes** panel directly underneath every complex-config panel containing **3 to 6** curated live `py2Dmol` preview windows (`320 x 210` uniform FBO bucket, lazy-mounted via `IntersectionObserver`). Orbiting/clicking a preview card must NOT open it in the main panel; only clicking the card's explicit `Open in Controls` button loads it into controls above.
+- Keep all displayed source code cleanly formatted, syntax-highlighted (zero CDN deps), and **100% self-sufficient** (containing everything visible on screen).
 - Never use `U+2014` em-dashes or CSS help hover cursors.
 
