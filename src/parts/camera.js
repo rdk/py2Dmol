@@ -82,6 +82,25 @@ function _normClipInput(cam) {
     return { ok: true, value: undefined };
 }
 
+function _validateFallbackRotMat3(M) {
+    if (!Array.isArray(M) || M.length !== 3) return null;
+    for (let i = 0; i < 3; i++) {
+        if (!Array.isArray(M[i]) || M[i].length !== 3) return null;
+        for (let j = 0; j < 3; j++) {
+            if (!Number.isFinite(M[i][j])) return null;
+        }
+    }
+    const det = M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1])
+        - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0])
+        + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+    if (!Number.isFinite(det) || Math.abs(det - 1) > 0.05) return null;
+    const c01x = M[0][1] * M[1][2] - M[0][2] * M[1][1];
+    const c01y = M[0][2] * M[1][0] - M[0][0] * M[1][2];
+    const c01z = M[0][0] * M[1][1] - M[0][1] * M[1][0];
+    if (c01x * M[2][0] + c01y * M[2][1] + c01z * M[2][2] <= 0.85) return null;
+    return _cloneMat3(M);
+}
+
 /**
  * Validate and canonicalize a camera state (v1 JSON schema or session view).
  * Rejects NaNs, out-of-range zoom/extent/focalLength, singular bases, and det(R) < 0 reflections.
@@ -94,7 +113,7 @@ function validCamera(raw) {
     const rawRot = raw.rotation || raw.rotation_matrix;
     const rot = (typeof orthonormalizeSO3 === 'function')
         ? orthonormalizeSO3(rawRot, 0.05)
-        : (Array.isArray(rawRot) && rawRot.length === 3 ? _cloneMat3(rawRot) : null);
+        : _validateFallbackRotMat3(rawRot);
     if (!rot) return null;
 
     const centerExplicit = (raw.center !== undefined);
@@ -337,13 +356,87 @@ function _syncApplyCamera(renderer, cam, opts) {
     if (opts.silent) renderer._suppressCameraChange = false;
 }
 
-window.py2dmolCamera = { validCamera };
+function computeProjectionBasis(renderer, opts) {
+    const vs = (renderer && renderer.viewerState) || {};
+    const R = vs.rotation || [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    let dw = (renderer && (renderer.displayWidth || renderer.width)) || 0;
+    let dh = (renderer && (renderer.displayHeight || renderer.height)) || 0;
+    if (opts && opts.width > 1 && opts.height > 1) {
+        dw = opts.width;
+        dh = opts.height;
+    } else if (!(dw > 1 && dh > 1)) {
+        if (renderer && renderer.canvas && typeof renderer.canvas.getBoundingClientRect === 'function') {
+            const rect = renderer.canvas.getBoundingClientRect();
+            if (rect && rect.width > 1 && rect.height > 1) { dw = rect.width; dh = rect.height; }
+        }
+        if (!(dw > 1 && dh > 1)) { dw = 600; dh = 600; }
+    }
+    const obj = renderer && renderer.currentObjectName && renderer.objectsData
+        ? renderer.objectsData[renderer.currentObjectName] : null;
+    const statsObj = (renderer && typeof renderer.drawnStats === 'function' ? renderer.drawnStats() : null) || obj;
+    const c = vs.center
+        || (renderer && typeof renderer._computeViewCentre === 'function' ? renderer._computeViewCentre(statsObj) : null)
+        || (statsObj && statsObj.center ? { x: statsObj.center[0], y: statsObj.center[1], z: statsObj.center[2] } : { x: 0, y: 0, z: 0 });
+    const ext = (typeof vs.extent === 'number' && vs.extent > 0) ? vs.extent : ((statsObj && statsObj.maxExtent) || 30);
+    const asp = vs.extentAspect || { x: 1, y: 1 };
+    const halfX = ext * asp.x, halfY = ext * asp.y;
+    const zoom = (typeof vs.zoom === 'number' && vs.zoom > 0) ? vs.zoom : 1.0;
+    const sc = (renderer && typeof renderer._viewportScale === 'function')
+        ? renderer._viewportScale(dw, dh, statsObj)
+        : ((renderer && typeof renderer._viewScale === 'number' && renderer._viewScale > 0 && !(opts && opts.width > 1))
+            ? renderer._viewScale
+            : Math.min((dw * 0.85) / (halfX * 2), (dh * 0.85) / (halfY * 2)) * zoom);
+    const ortho = (typeof vs.ortho === 'number') ? vs.ortho : 0.5;
+    const fl = (typeof vs.focalLength === 'number' && vs.focalLength > 0) ? vs.focalLength : 200;
+    const persp = ortho < 1;
+    return { dw, dh, R, center: c, sc: sc || 1, ext: Math.max(ext, 40), persp, fl };
+}
+
+window.py2dmolCamera = { validCamera, computeProjectionBasis };
 
 (window.py2dmolMolParts = window.py2dmolMolParts || []).push({
     name: 'camera',
     proto: {
         validCamera(cam) {
             return !!validCamera(cam);
+        },
+
+        worldToScreen(xyz, opts = {}) {
+            if (!xyz) return null;
+            const x = Array.isArray(xyz) || ArrayBuffer.isView(xyz) ? Number(xyz[0]) : Number(xyz.x);
+            const y = Array.isArray(xyz) || ArrayBuffer.isView(xyz) ? Number(xyz[1]) : Number(xyz.y);
+            const z = Array.isArray(xyz) || ArrayBuffer.isView(xyz) ? Number(xyz[2]) : Number(xyz.z);
+            if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+            const b = computeProjectionBasis(this, opts);
+            const dx = x - b.center.x, dy = y - b.center.y, dz = z - b.center.z;
+            const R = b.R;
+            const vx = R[0][0] * dx + R[0][1] * dy + R[0][2] * dz;
+            const vy = R[1][0] * dx + R[1][1] * dy + R[1][2] * dz;
+            const vz = R[2][0] * dx + R[2][1] * dy + R[2][2] * dz;
+            const behindCamera = b.persp && (b.fl - vz) <= 0.1;
+            const pe = b.persp ? (b.fl / Math.max(0.1, b.fl - vz)) : 1.0;
+            const sx = b.dw * 0.5 + vx * b.sc * pe;
+            const sy = b.dh * 0.5 - vy * b.sc * pe;
+            const respectClip = !opts || opts.respectClip !== false;
+            let clipped = false;
+            if (respectClip) {
+                if (typeof this.clipAccepts === 'function' && !this.clipAccepts(vz)) clipped = true;
+                if (!clipped && typeof this.clipPlanesAccept === 'function' && !this.clipPlanesAccept(x, y, z)) clipped = true;
+            }
+            const margin = (opts && typeof opts.margin === 'number') ? opts.margin : 0;
+            const inBounds = !behindCamera && sx >= -margin && sx <= b.dw + margin && sy >= -margin && sy <= b.dh + margin;
+            return {
+                x: sx,
+                y: sy,
+                z: vz,
+                view: [vx, vy, vz],
+                pe,
+                scale: b.sc * pe,
+                visible: !behindCamera && !clipped && inBounds,
+                inBounds,
+                clipped,
+                behindCamera,
+            };
         },
 
         getCamera(opts = {}) {
@@ -480,13 +573,19 @@ window.py2dmolCamera = { validCamera };
 
         enableCameraPersistence(storageKey) {
             if (!storageKey || typeof window === 'undefined' || !window.localStorage) return () => undefined;
+            if (typeof this._cameraPersistUnsub === 'function') {
+                this._cameraPersistUnsub();
+                this._cameraPersistUnsub = null;
+            }
             this._cameraStorageKey = String(storageKey);
             this.restoreStoredCamera(this._cameraStorageKey);
-            return this.onCameraChange((cam) => {
+            const unsub = this.onCameraChange((cam) => {
                 try {
                     window.localStorage.setItem(this._cameraStorageKey, JSON.stringify(cam));
                 } catch (_) {}
             }, { debounceMs: 300 });
+            this._cameraPersistUnsub = unsub;
+            return unsub;
         },
 
         restoreStoredCamera(storageKey) {

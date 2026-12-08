@@ -208,12 +208,16 @@
   }
   .seg button + button { border-left: 1px solid var(--border); }
   .seg button:hover, .btn:hover { background: var(--accent-bg); }
-  .seg button.active {
+  .seg button.active, .btn.active {
     background: var(--accent);
     color: #0b1220;
     font-weight: 700;
   }
-  body.light .seg button.active { color: #ffffff; }
+  body.light .seg button.active, body.light .btn.active { color: #ffffff; }
+  button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, a.btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
   .btn {
     border: 1px solid var(--border);
     border-radius: 7px;
@@ -398,12 +402,12 @@
     display: grid;
     gap: 12px;
   }
-  .recipe-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .recipe-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   @media (max-width: 1040px) {
-    .recipe-grid.cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .recipe-grid.cols-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (max-width: 600px) {
-    .recipe-grid.cols-4 { grid-template-columns: 1fr; }
+    .recipe-grid.cols-3 { grid-template-columns: 1fr; }
   }
   .recipe-card {
     background: var(--panel);
@@ -501,9 +505,10 @@
   }
   .recipe-card.active .recipe-open-btn {
     background: var(--accent);
-    color: #ffffff;
+    color: #0b1220;
     border-color: var(--accent);
   }
+  body.light .recipe-card.active .recipe-open-btn { color: #ffffff; }
   .recipe-desc {
     font-size: 11px;
     line-height: 1.38;
@@ -548,14 +553,16 @@
           <div class="seg" id="surfStyleSeg">
             <button type="button" data-val="fresnel" class="active">Fresnel Glass</button>
             <button type="button" data-val="shaded">Shaded AO</button>
+            <button type="button" data-val="mesh">Mesh</button>
+            <button type="button" data-val="wireframe">Wireframe</button>
             <button type="button" data-val="flat">Flat Matte</button>
             <button type="button" data-val="silhouette">Silhouette</button>
           </div>
         </div>
         <div class="ctrl-row">
           <span class="ctrl-label">Opacity</span>
-          <input type="range" id="surfOpacity" min="0.15" max="1.0" step="0.02" value="0.64" style="flex:1 1 160px;">
-          <code id="surfOpacityVal">0.64</code>
+          <input type="range" id="surfOpacity" min="0.15" max="1.0" step="0.02" value="0.58" style="flex:1 1 160px;">
+          <code id="surfOpacityVal">0.58</code>
         </div>
         <div class="ctrl-row">
           <span class="ctrl-label">Grid Preset</span>
@@ -582,6 +589,7 @@
           </select>
           <label class="chk"><input type="checkbox" id="surfHideCartoon"> hideCartoon</label>
           <label class="chk"><input type="checkbox" id="surfSoftProbe"> softProbe</label>
+          <label class="chk"><input type="checkbox" id="surfClipPlane"> Planar Cutaway</label>
         </div>
         <div class="ctrl-row">
           <span class="ctrl-label">Atom Source</span>
@@ -611,7 +619,7 @@
         <span class="recipe-tray-title">Pre-Made Surface Recipes</span>
         <span class="recipe-tray-sub">Live 3D windows: drag inside any preview to orbit; click "Open in Controls" to load it above.</span>
       </div>
-      <div class="recipe-grid cols-4" id="tray-surf"></div>
+      <div class="recipe-grid cols-3" id="tray-surf"></div>
     </div>
   </section>
 
@@ -655,6 +663,10 @@
           </select>
           <select id="cloudCmap">
             <option value="reds" selected>reds</option>
+            <option value="rdbu">rdbu</option>
+            <option value="puor">puor</option>
+            <option value="ylorrd">ylorrd</option>
+            <option value="teal">teal</option>
             <option value="coolwarm">coolwarm</option>
             <option value="rwb">rwb</option>
             <option value="viridis">viridis</option>
@@ -663,8 +675,10 @@
         </div>
         <div class="ctrl-row">
           <span class="ctrl-label">Filter min prob</span>
-          <input type="range" id="cloudProbMin" min="0" max="0.9" step="0.05" value="0.0" style="flex:1 1 160px;">
+          <input type="range" id="cloudProbMin" min="0" max="0.9" step="0.05" value="0.0" style="flex:1 1 130px;">
           <code id="cloudProbMinVal">0.00</code>
+          <label class="chk"><input type="checkbox" id="cloudReverse"> Reverse LUT</label>
+          <label class="chk"><input type="checkbox" id="cloudScalarFade"> Scalar Opacity Fade</label>
         </div>
         <div class="ctrl-row">
           <span class="ctrl-label">Pockets</span>
@@ -697,7 +711,7 @@
         <span class="recipe-tray-title">Pre-Made Point Cloud Recipes</span>
         <span class="recipe-tray-sub">Live 3D windows: drag inside any preview to orbit; click "Open in Controls" to load channels &amp; projection above.</span>
       </div>
-      <div class="recipe-grid cols-4" id="tray-cloud"></div>
+      <div class="recipe-grid cols-3" id="tray-cloud"></div>
     </div>
   </section>
 
@@ -764,7 +778,7 @@
     <div class="split">
       <div>
         <div class="viewer-box" id="v-align"></div>
-        <p class="viewer-cap">Reference (teal) and superposed rotated conformer (amber) with sidechains and optional translucent surface.</p>
+        <p class="viewer-cap">Reference (blue) and superposed rotated conformer (amber) with sidechains and optional translucent surface.</p>
       </div>
       <div class="controls">
         <div class="ctrl-row">
@@ -1153,6 +1167,7 @@
             height: RECIPE_MINI_H,
             background: bg,
             display: { background: bg },
+            select: false,
             keepHeavyAtoms: !!r.keepHeavyAtoms,
           });
           entry.viewer = mv;
@@ -1193,7 +1208,17 @@
     hideCartoon: false,
     softProbe: false,
     keepHeavyAtoms: false,
+    clipPlane: false,
   };
+
+  function getSurfSolidHex(style) {
+    if (style === 'silhouette') return isDarkTheme ? '#94a3b8' : '#7b8aa1';
+    return isDarkTheme ? '#a8b2cc' : '#bcc5d6';
+  }
+
+  function glassSteelHex() {
+    return isDarkTheme ? '#7c8ba1' : '#b2bdd0';
+  }
 
   const SURF_RECIPES = [
     {
@@ -1297,6 +1322,7 @@
         hideCartoon: false,
         softProbe: true,
         keepHeavyAtoms: false,
+        clipPlane: false,
       },
       onTheme: (mv) => applyCartoonStyleColor(mv, 'rainbow'),
       setup: async (mv) => {
@@ -1304,14 +1330,73 @@
         await mv.setSurface({ style: 'fresnel', opacity: 0.50, preset: 'sas', softProbe: true, colorMode: 'residue', hideCartoon: false });
       },
     },
+    {
+      id: 'wireframe-cage',
+      title: 'Wireframe Mesh Skin',
+      badge: 'style: wireframe',
+      desc: 'Exposed Surface Nets wireframe outlines pocket topology directly over steel backbone ribbons.',
+      keepHeavyAtoms: false,
+      cfg: {
+        style: 'wireframe',
+        opacity: 0.90,
+        preset: 'standard',
+        colorMode: 'residue',
+        cartoonColor: 'steel',
+        hideCartoon: false,
+        softProbe: false,
+        keepHeavyAtoms: false,
+        clipPlane: false,
+      },
+      onTheme: (mv) => applyCartoonStyleColor(mv, 'steel'),
+      setup: async (mv) => {
+        applyCartoonStyleColor(mv, 'steel');
+        await mv.setSurface({ style: 'wireframe', opacity: 0.90, preset: 'coarse', colorMode: 'residue', hideCartoon: false });
+      },
+    },
+    {
+      id: 'planar-cutaway',
+      title: 'Planar Sliced Cavity',
+      badge: 'setClipPlane',
+      desc: 'Model-space slicing plane caps solid exact heavy-atom surfaces cleanly around the bound ligand.',
+      keepHeavyAtoms: true,
+      cfg: {
+        style: 'shaded',
+        opacity: 1.0,
+        preset: 'standard',
+        colorMode: 'solid',
+        cartoonColor: 'steel',
+        hideCartoon: false,
+        softProbe: false,
+        keepHeavyAtoms: true,
+        clipPlane: true,
+      },
+      onTheme: (mv) => {
+        applyCartoonStyleColor(mv, 'steel');
+        mv.updateSurfaceStyle({ solidColor: isDarkTheme ? '#a8b2cc' : '#bcc5d6', clipCapColor: isDarkTheme ? '#3b4a62' : '#d8e0ec' });
+        if (mv.setClipPlane) mv.setClipPlane({ normal: [0, 0, -1], cap: 'planar', capColor: isDarkTheme ? '#3b4a62' : '#d8e0ec' });
+      },
+      setup: async (mv) => {
+        applyCartoonStyleColor(mv, 'steel');
+        const capCol = isDarkTheme ? '#3b4a62' : '#d8e0ec';
+        await mv.setSurface({
+          style: 'shaded',
+          opacity: 1.0,
+          preset: 'coarse',
+          colorMode: 'solid',
+          solidColor: isDarkTheme ? '#a8b2cc' : '#bcc5d6',
+          clipCap: 'planar',
+          clipCapColor: capCol,
+          hideCartoon: false,
+        });
+        if (mv.setClipPlane) mv.setClipPlane({ normal: [0, 0, -1], cap: 'planar', capColor: capCol });
+      },
+    },
   ];
 
   function updateSurfCodeSnippet() {
     const bg = isDarkTheme ? 'black' : 'white';
-    const steelHex = isDarkTheme ? '#a8b2cc' : '#bcc5d6';
-    const solidHex = surfCfg.style === 'silhouette'
-      ? (isDarkTheme ? '#94a3b8' : '#7b8aa1')
-      : steelHex;
+    const steelHex = getSurfSolidHex('shaded');
+    const solidHex = getSurfSolidHex(surfCfg.style);
     const colorLines = surfCfg.cartoonColor === 'steel'
       ? [
           `// Paint protein backbone neutral steel (${steelHex}) and BEN ligand rose (#b8326a)`,
@@ -1352,6 +1437,7 @@
       `  hideCartoon: ${surfCfg.hideCartoon},`,
       `  softProbe: ${surfCfg.softProbe},`,
       `});`,
+      ...(surfCfg.clipPlane ? [``, `// 3. Slice with solid planar cutaway cap`, `viewer.setClipPlane({ normal: [0, 0, -1], cap: 'planar', capColor: '${isDarkTheme ? '#3b4a62' : '#d8e0ec'}' });`] : []),
     ].join('\n');
     renderHighlightedCode(document.getElementById('code-surf'), src);
   }
@@ -1367,6 +1453,7 @@
     document.getElementById('surfCartoonColor').value = surfCfg.cartoonColor;
     document.getElementById('surfHideCartoon').checked = surfCfg.hideCartoon;
     document.getElementById('surfSoftProbe').checked = surfCfg.softProbe;
+    document.getElementById('surfClipPlane').checked = surfCfg.clipPlane;
     document.getElementById('surfModeB').checked = surfCfg.keepHeavyAtoms;
 
     if (surfGallery) {
@@ -1378,6 +1465,7 @@
         && r.cfg.cartoonColor === surfCfg.cartoonColor
         && r.cfg.hideCartoon === surfCfg.hideCartoon
         && r.cfg.softProbe === surfCfg.softProbe
+        && !!r.cfg.clipPlane === !!surfCfg.clipPlane
         && r.cfg.keepHeavyAtoms === surfCfg.keepHeavyAtoms
       );
       surfGallery.setActive(match ? match.id : '');
@@ -1391,7 +1479,8 @@
     const prevHeavy = surfCfg.keepHeavyAtoms;
     const prevPreset = surfCfg.preset;
     const prevSoft = surfCfg.softProbe;
-    Object.assign(surfCfg, r.cfg);
+    Object.assign(surfCfg, { clipPlane: false }, r.cfg);
+    surfCfg.clipPlane = !!surfCfg.clipPlane;
     syncSurfControlsToUI();
     if (!vSurf) return;
 
@@ -1400,9 +1489,7 @@
       return;
     }
     applyCartoonStyleColor(vSurf, surfCfg.cartoonColor);
-    const solidHex = surfCfg.style === 'silhouette'
-      ? (isDarkTheme ? '#94a3b8' : '#7b8aa1')
-      : (isDarkTheme ? '#a8b2cc' : '#bcc5d6');
+    const solidHex = getSurfSolidHex(surfCfg.style);
     if (prevPreset !== surfCfg.preset || prevSoft !== surfCfg.softProbe) {
       await vSurf.setSurface({
         style: surfCfg.style,
@@ -1420,7 +1507,14 @@
         colorMode: surfCfg.colorMode,
         solidColor: solidHex,
         hideCartoon: surfCfg.hideCartoon,
+        clipCap: 'planar',
+        clipCapColor: isDarkTheme ? '#3b4a62' : '#d8e0ec',
       });
+    }
+    if (surfCfg.clipPlane && vSurf.setClipPlane) {
+      vSurf.setClipPlane({ normal: [0, 0, -1], cap: 'planar', capColor: isDarkTheme ? '#3b4a62' : '#d8e0ec' });
+    } else if (vSurf.clearClipPlanes) {
+      vSurf.clearClipPlanes();
     }
     updateSurfStatus();
   }
@@ -1459,18 +1553,23 @@
     }));
     allViewers.push(vSurf);
     applyCartoonStyleColor(vSurf, surfCfg.cartoonColor);
-    const solidHex = surfCfg.style === 'silhouette'
-      ? (isDarkTheme ? '#94a3b8' : '#7b8aa1')
-      : (isDarkTheme ? '#a8b2cc' : '#bcc5d6');
+    const solidHex = getSurfSolidHex(surfCfg.style);
     await vSurf.setSurface({
       style: surfCfg.style,
       opacity: surfCfg.opacity,
       preset: surfCfg.preset,
       colorMode: surfCfg.colorMode,
       solidColor: solidHex,
+      clipCap: 'planar',
+      clipCapColor: isDarkTheme ? '#3b4a62' : '#d8e0ec',
       hideCartoon: surfCfg.hideCartoon,
       softProbe: surfCfg.softProbe,
     });
+    if (surfCfg.clipPlane && vSurf.setClipPlane) {
+      vSurf.setClipPlane({ normal: [0, 0, -1], cap: 'planar', capColor: isDarkTheme ? '#3b4a62' : '#d8e0ec' });
+    } else if (vSurf.clearClipPlanes) {
+      vSurf.clearClipPlanes();
+    }
     syncSurfControlsToUI();
     updateSurfStatus();
   }
@@ -1481,10 +1580,7 @@
     surfCfg.style = btn.dataset.val;
     syncSurfControlsToUI();
     if (vSurf) {
-      const solidHex = surfCfg.style === 'silhouette'
-        ? (isDarkTheme ? '#94a3b8' : '#7b8aa1')
-        : (isDarkTheme ? '#a8b2cc' : '#bcc5d6');
-      vSurf.updateSurfaceStyle({ style: surfCfg.style, solidColor: solidHex });
+      vSurf.updateSurfaceStyle({ style: surfCfg.style, solidColor: getSurfSolidHex(surfCfg.style) });
       updateSurfStatus();
     }
   });
@@ -1508,7 +1604,7 @@
     if (vSurf) {
       vSurf.updateSurfaceStyle({
         colorMode: surfCfg.colorMode,
-        solidColor: isDarkTheme ? '#a8b2cc' : '#bcc5d6',
+        solidColor: getSurfSolidHex(surfCfg.style),
       });
       updateSurfStatus();
     }
@@ -1528,6 +1624,20 @@
     syncSurfControlsToUI();
     if (vSurf) {
       await vSurf.setSurface({ softProbe: surfCfg.softProbe });
+      updateSurfStatus();
+    }
+  });
+  document.getElementById('surfClipPlane').addEventListener('change', (e) => {
+    surfCfg.clipPlane = e.target.checked;
+    syncSurfControlsToUI();
+    if (vSurf) {
+      if (surfCfg.clipPlane && vSurf.setClipPlane) {
+        const capCol = isDarkTheme ? '#3b4a62' : '#d8e0ec';
+        vSurf.updateSurfaceStyle({ clipCap: 'planar', clipCapColor: capCol });
+        vSurf.setClipPlane({ normal: [0, 0, -1], cap: 'planar', capColor: capCol });
+      } else if (vSurf.clearClipPlanes) {
+        vSurf.clearClipPlanes();
+      }
       updateSurfStatus();
     }
   });
@@ -1562,6 +1672,8 @@
     colorMode: 'category',
     channel: 'prob',
     cmap: 'reds',
+    reverse: false,
+    scalarFade: false,
     probMin: 0.0,
     cats: { 1: true, 2: true, '-5': true },
     projectSurf: false,
@@ -1621,7 +1733,7 @@
         spec.colormap = 'reds';
         spec.visible = false;
         mv.setPointCloud('p2rank', spec);
-        await mv.projectPointCloudToSurface('p2rank', 'prob', { colormap: 'reds', vmin: 0.02, vmax: 0.90 });
+        await mv.projectPointCloudToSurface('p2rank', 'prob', { colormap: 'reds', vmin: 0.02, vmax: 0.90, cutoff: 8.5 });
       },
     },
     {
@@ -1688,6 +1800,89 @@
         spec.activeChannel = 'hydrophobicity';
         spec.colormap = 'coolwarm';
         mv.setPointCloud('p2rank', spec);
+      },
+    },
+    {
+      id: 'scalar-fade-rdbu',
+      title: 'RdBu + Scalar Opacity',
+      badge: 'rdbu + scalarOpacity',
+      desc: 'Projected RdBu heat fades out low-score regions cleanly while 3D labels mark Pocket 1 and 2.',
+      cfg: {
+        shape: 'sphere',
+        colorMode: 'scalar',
+        channel: 'prob',
+        cmap: 'rdbu',
+        reverse: false,
+        scalarFade: true,
+        probMin: 0.0,
+        cats: { 1: true, 2: true, '-5': true },
+        projectSurf: true,
+        focus: 'overview',
+      },
+      onTheme: (mv) => applyCartoonStyleColor(mv, 'steel'),
+      setup: async (mv) => {
+        applyCartoonStyleColor(mv, 'steel');
+        await mv.setSurface({ style: 'shaded', opacity: 1.0, preset: 'coarse', hideCartoon: true });
+        const fr = mv.objectsData[mv.currentObjectName].frames[0];
+        const spec = buildP2RankPocketSpec(fr);
+        spec.colorMode = 'scalar';
+        spec.activeChannel = 'prob';
+        spec.colormap = 'rdbu';
+        spec.visible = false;
+        mv.setPointCloud('p2rank', spec);
+        await mv.projectPointCloudToSurface('p2rank', 'prob', getCloudProjOpts('prob', 'rdbu', false));
+        mv.updateSurfaceStyle({ scalarOpacity: { min: 0.14, max: 0.98, discardBelow: 0.08 } });
+        setCloudPocketLabels(mv, spec, true);
+      },
+    },
+    {
+      id: 'rev-rdbu-glow',
+      title: 'Reversed RdBu Hotspots',
+      badge: 'reverse + glow',
+      desc: 'Reversed RdBu LUT highlights peak catalytic scores in deep crimson inside clean steel glass.',
+      cfg: {
+        shape: 'glow',
+        colorMode: 'scalar',
+        channel: 'prob',
+        cmap: 'rdbu',
+        reverse: true,
+        scalarFade: false,
+        probMin: 0.25,
+        cats: { 1: true, 2: true, '-5': false },
+        projectSurf: false,
+        focus: 'p1',
+      },
+      onTheme: (mv) => {
+        applyCartoonStyleColor(mv, 'steel');
+        mv.updateSurfaceStyle({ solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0' });
+      },
+      setup: async (mv) => {
+        applyCartoonStyleColor(mv, 'steel');
+        await mv.setSurface({ style: 'fresnel', opacity: 0.34, preset: 'coarse', colorMode: 'solid', solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0' });
+        const fr = mv.objectsData[mv.currentObjectName].frames[0];
+        const spec = buildP2RankPocketSpec(fr);
+        spec.shape = 'glow';
+        spec.sizeScale = 1.35;
+        spec.colorMode = 'scalar';
+        spec.activeChannel = 'prob';
+        spec.colormap = 'rdbu';
+        spec.reverse = true;
+        spec.filterChannel = 'prob';
+        spec.filterRange = [0.25, 1.0];
+        mv.setPointCloud('p2rank', spec);
+        mv.setPointCloudCategoryState('p2rank', { visible: { 1: true, 2: true, '-5': false } });
+        if (mv.setLabels) {
+          mv.setLabels('p-lbl', {
+            items: [{ position: [spec.positions[0], spec.positions[1], spec.positions[2]], text: 'Pocket 1', color: '#b2182b' }],
+            fontSize: 9.5,
+            paddingX: 5,
+            paddingY: 2.2,
+            borderRadius: 5,
+            dotRadius: 2.5,
+            offset: [0, -10],
+          });
+        }
+        mv.orientToPocket('p2rank', 1, { animate: false, padding: 1.35 });
       },
     },
   ];
@@ -1758,6 +1953,7 @@
     lines.push(`  colorMode: '${cloudCfg.colorMode}',`);
     lines.push(`  activeChannel: '${cloudCfg.channel}',`);
     lines.push(`  colormap: '${cloudCfg.cmap}',`);
+    if (cloudCfg.reverse) lines.push(`  reverse: true,`);
     if (cloudCfg.cmap === 'reds' && cloudCfg.shape === 'glow') {
       lines.push(`  vmin: 0.25, vmax: 0.95,`);
     }
@@ -1771,7 +1967,14 @@
       lines.push(`viewer.setPointCloudCategoryState('p2rank', { visible: { 1: ${cloudCfg.cats[1]}, 2: ${cloudCfg.cats[2]}, '-5': ${cloudCfg.cats['-5']} } });`);
     }
     if (cloudCfg.projectSurf) {
-      lines.push(`await viewer.projectPointCloudToSurface('p2rank', '${cloudCfg.channel}', { colormap: '${cloudCfg.cmap}'${cloudCfg.cmap === 'reds' ? ', vmin: 0.02, vmax: 0.90' : ''} });`);
+      const pRange = cloudCfg.cmap === 'reds' ? ', vmin: 0.02, vmax: 0.90' : (cloudCfg.cmap === 'rdbu' && cloudCfg.channel === 'prob' ? ', vmin: 0.05, vmax: 0.90' : '');
+      lines.push(`await viewer.projectPointCloudToSurface('p2rank', '${cloudCfg.channel}', { colormap: '${cloudCfg.cmap}'${cloudCfg.reverse ? ', reverse: true' : ''}${pRange}, cutoff: 8.5 });`);
+      if (cloudCfg.scalarFade) {
+        lines.push(`viewer.updateSurfaceStyle({ scalarOpacity: { min: 0.14, max: 0.98, discardBelow: 0.08 } });`);
+      }
+    }
+    if (cloudCfg.scalarFade && cloudCfg.projectSurf) {
+      lines.push(`viewer.setLabels('p-lbl', [{ position: [pos[0], pos[1], pos[2]], text: 'P1', color: '#dc2626' }]);`);
     }
     if (cloudCfg.focus === 'p1') {
       lines.push(`viewer.orientToPocket('p2rank', 1, { animate: true, padding: 1.35 });`);
@@ -1788,6 +1991,8 @@
     document.getElementById('cloudColorMode').value = cloudCfg.colorMode;
     document.getElementById('cloudChannel').value = cloudCfg.channel;
     document.getElementById('cloudCmap').value = cloudCfg.cmap;
+    document.getElementById('cloudReverse').checked = !!cloudCfg.reverse;
+    document.getElementById('cloudScalarFade').checked = !!cloudCfg.scalarFade;
     document.getElementById('cloudProbMin').value = String(cloudCfg.probMin);
     document.getElementById('cloudProbMinVal').textContent = cloudCfg.probMin.toFixed(2);
     document.querySelectorAll('.cat-chk').forEach((box) => {
@@ -1799,6 +2004,8 @@
         && r.cfg.colorMode === cloudCfg.colorMode
         && r.cfg.channel === cloudCfg.channel
         && r.cfg.cmap === cloudCfg.cmap
+        && !!r.cfg.reverse === !!cloudCfg.reverse
+        && !!r.cfg.scalarFade === !!cloudCfg.scalarFade
         && Math.abs(r.cfg.probMin - cloudCfg.probMin) < 0.03
         && r.cfg.projectSurf === cloudCfg.projectSurf
         && !!r.cfg.cats[1] === !!cloudCfg.cats[1]
@@ -1817,6 +2024,8 @@
     cloudCfg.colorMode = r.cfg.colorMode;
     cloudCfg.channel = r.cfg.channel;
     cloudCfg.cmap = r.cfg.cmap;
+    cloudCfg.reverse = !!r.cfg.reverse;
+    cloudCfg.scalarFade = !!r.cfg.scalarFade;
     cloudCfg.probMin = r.cfg.probMin;
     cloudCfg.cats = Object.assign({}, r.cfg.cats);
     cloudCfg.projectSurf = r.cfg.projectSurf;
@@ -1824,25 +2033,31 @@
     syncCloudControlsToUI();
     if (!vCloud) return;
 
-    const glassHex = isDarkTheme ? '#7c8ba1' : '#b2bdd0';
+    const glassHex = glassSteelHex();
+    const pcRng = cloudPointRange(cloudCfg.channel, cloudCfg.cmap, cloudCfg.shape);
     vCloud.updatePointCloudStyle('p2rank', {
       shape: cloudCfg.shape,
       sizeScale: cloudCfg.shape === 'glow' ? 1.35 : (cloudCfg.shape === 'surfel' ? 1.15 : 1.0),
       colorMode: cloudCfg.colorMode,
       activeChannel: cloudCfg.channel,
       colormap: cloudCfg.cmap,
-      vmin: cloudCfg.cmap === 'reds' && cloudCfg.shape === 'glow' ? 0.25 : undefined,
-      vmax: cloudCfg.cmap === 'reds' && cloudCfg.shape === 'glow' ? 0.95 : undefined,
+      reverse: cloudCfg.reverse,
+      vmin: pcRng.vmin,
+      vmax: pcRng.vmax,
       filterChannel: cloudCfg.probMin > 0 ? 'prob' : null,
       filterRange: cloudCfg.probMin > 0 ? [cloudCfg.probMin, 1.0] : null,
       visible: !cloudCfg.projectSurf,
     });
     vCloud.setPointCloudCategoryState('p2rank', { visible: cloudCfg.cats });
+    if (vCloud.clearLabels) vCloud.clearLabels();
 
     if (cloudCfg.projectSurf) {
       await vCloud.setSurface({ style: 'shaded', opacity: 1.0, preset: 'standard', hideCartoon: true });
-      const projOpt = cloudCfg.cmap === 'reds' ? { colormap: 'reds', vmin: 0.02, vmax: 0.90 } : { colormap: cloudCfg.cmap };
-      const res = await vCloud.projectPointCloudToSurface('p2rank', cloudCfg.channel, projOpt);
+      const res = await vCloud.projectPointCloudToSurface('p2rank', cloudCfg.channel, getCloudProjOpts(cloudCfg.channel, cloudCfg.cmap, cloudCfg.reverse));
+      vCloud.updateSurfaceStyle({
+        scalarOpacity: cloudCfg.scalarFade ? { min: 0.14, max: 0.98, discardBelow: 0.08 } : false,
+      });
+      if (cloudCfg.scalarFade) setCloudPocketLabels(vCloud, cloudSpec);
       document.getElementById('s-cloud').textContent = res
         ? `Recipe '${r.title}': projected '${cloudCfg.channel}' (${res.values.length} vertices, cmap=${cloudCfg.cmap}).`
         : `Applied recipe '${r.title}'.`;
@@ -1857,6 +2072,7 @@
         preset: 'standard',
         colorMode: 'solid',
         solidColor: glassHex,
+        scalarOpacity: false,
         hideCartoon: false,
       });
       document.getElementById('s-cloud').textContent =
@@ -1904,27 +2120,154 @@
     wrap.addEventListener('click', handlePick);
   }
 
-  document.getElementById('cloudShapeSeg').addEventListener('click', (e) => {
+  function setCloudPocketLabels(mv, spec, compact = false) {
+    if (!mv || !mv.setLabels || !spec || !spec.positions || spec.positions.length < 3) return;
+    const ids = spec.categories && spec.categories.pocket ? spec.categories.pocket.ids : null;
+    const i2 = ids ? Array.prototype.indexOf.call(ids, 2) : -1;
+    const lbls = [{ position: [spec.positions[0], spec.positions[1], spec.positions[2]], text: 'P1', color: '#dc2626' }];
+    if (i2 >= 0) lbls.push({ position: [spec.positions[i2 * 3], spec.positions[i2 * 3 + 1], spec.positions[i2 * 3 + 2]], text: 'P2', color: '#2563eb' });
+    mv.setLabels('p-lbl', compact ? {
+      items: lbls,
+      fontSize: 9.5,
+      paddingX: 5,
+      paddingY: 2.2,
+      borderRadius: 5,
+      dotRadius: 2.5,
+      offset: [0, -10],
+    } : lbls);
+  }
+
+  function syncCloudScalarOverlay() {
+    if (!vCloud) return;
+    if (cloudCfg.projectSurf) {
+      vCloud.updateSurfaceStyle({
+        scalarOpacity: cloudCfg.scalarFade ? { min: 0.14, max: 0.98, discardBelow: 0.08 } : false,
+      });
+      if (cloudCfg.scalarFade) {
+        setCloudPocketLabels(vCloud, cloudSpec);
+      } else if (vCloud.clearLabels) {
+        vCloud.clearLabels('p-lbl');
+      }
+    } else if (vCloud.clearLabels) {
+      vCloud.clearLabels('p-lbl');
+    }
+  }
+
+  function cloudProjRange(ch, cmap) {
+    if (cmap === 'reds') return { vmin: 0.02, vmax: 0.90 };
+    if (cmap === 'rdbu' && ch === 'prob') return { vmin: 0.05, vmax: 0.90 };
+    const summary = vCloud && vCloud.getPointCloudSummary ? vCloud.getPointCloudSummary('p2rank') : null;
+    const chInfo = summary && summary.channels ? summary.channels[ch] : null;
+    return chInfo ? { vmin: chInfo.min, vmax: chInfo.max } : { vmin: 0, vmax: 1 };
+  }
+
+  function cloudPointRange(ch, cmap, shape) {
+    if (cmap === 'reds' && shape === 'glow' && ch === 'prob') return { vmin: 0.25, vmax: 0.95 };
+    return cloudProjRange(ch, cmap);
+  }
+
+  function getCloudProjOpts(ch, cmap, reverse) {
+    const out = { colormap: cmap, reverse: !!reverse, cutoff: 8.5 };
+    if (cmap === 'reds' || (cmap === 'rdbu' && ch === 'prob')) {
+      const r = cloudProjRange(ch, cmap);
+      out.vmin = r.vmin;
+      out.vmax = r.vmax;
+    }
+    return out;
+  }
+
+  document.getElementById('cloudShapeSeg').addEventListener('click', async (e) => {
     const btn = e.target.closest('button[data-val]');
     if (!btn || !vCloud) return;
     cloudCfg.shape = btn.dataset.val;
+    const wasProj = cloudCfg.projectSurf;
+    cloudCfg.projectSurf = false;
     syncCloudControlsToUI();
-    vCloud.updatePointCloudStyle('p2rank', { shape: cloudCfg.shape });
+    const glassHex = glassSteelHex();
+    const rng = cloudPointRange(cloudCfg.channel, cloudCfg.cmap, cloudCfg.shape);
+    vCloud.updatePointCloudStyle('p2rank', {
+      shape: cloudCfg.shape,
+      sizeScale: cloudCfg.shape === 'glow' ? 1.35 : (cloudCfg.shape === 'surfel' ? 1.15 : 1.0),
+      vmin: rng.vmin,
+      vmax: rng.vmax,
+      visible: true,
+    });
+    if (cloudCfg.shape === 'surfel') {
+      vCloud.clearSurface();
+    } else if (wasProj || !vCloud.getSurface()) {
+      await vCloud.setSurface({
+        style: 'fresnel',
+        opacity: cloudCfg.shape === 'glow' ? 0.34 : 0.42,
+        preset: 'standard',
+        colorMode: 'solid',
+        solidColor: glassHex,
+        scalarOpacity: false,
+        hideCartoon: false,
+      });
+    } else {
+      vCloud.updateSurfaceStyle({
+        opacity: cloudCfg.shape === 'glow' ? 0.34 : 0.42,
+      });
+    }
+    syncCloudScalarOverlay();
   });
   document.getElementById('cloudColorMode').addEventListener('change', (e) => {
     cloudCfg.colorMode = e.target.value;
     syncCloudControlsToUI();
     if (vCloud) vCloud.updatePointCloudStyle('p2rank', { colorMode: cloudCfg.colorMode });
   });
-  document.getElementById('cloudChannel').addEventListener('change', (e) => {
+  document.getElementById('cloudChannel').addEventListener('change', async (e) => {
     cloudCfg.channel = e.target.value;
     syncCloudControlsToUI();
-    if (vCloud) vCloud.updatePointCloudStyle('p2rank', { activeChannel: cloudCfg.channel });
+    if (!vCloud) return;
+    const pcRng = cloudPointRange(cloudCfg.channel, cloudCfg.cmap, cloudCfg.shape);
+    vCloud.updatePointCloudStyle('p2rank', {
+      activeChannel: cloudCfg.channel,
+      vmin: pcRng.vmin,
+      vmax: pcRng.vmax,
+    });
+    if (cloudCfg.projectSurf) {
+      const res = await vCloud.projectPointCloudToSurface('p2rank', cloudCfg.channel, getCloudProjOpts(cloudCfg.channel, cloudCfg.cmap, cloudCfg.reverse));
+      syncCloudScalarOverlay();
+      document.getElementById('s-cloud').textContent = res
+        ? `Projected '${cloudCfg.channel}' (${res.values.length} surface vertices, cmap=${cloudCfg.cmap}, range=${res.vmin.toFixed(2)}..${res.vmax.toFixed(2)}).`
+        : 'Projection unavailable.';
+    }
   });
   document.getElementById('cloudCmap').addEventListener('change', (e) => {
     cloudCfg.cmap = e.target.value;
     syncCloudControlsToUI();
-    if (vCloud) vCloud.updatePointCloudStyle('p2rank', { colormap: cloudCfg.cmap });
+    if (vCloud) {
+      const pcRng = cloudPointRange(cloudCfg.channel, cloudCfg.cmap, cloudCfg.shape);
+      vCloud.updatePointCloudStyle('p2rank', {
+        colormap: cloudCfg.cmap,
+        reverse: cloudCfg.reverse,
+        vmin: pcRng.vmin,
+        vmax: pcRng.vmax,
+      });
+      if (cloudCfg.projectSurf) {
+        const sRng = cloudProjRange(cloudCfg.channel, cloudCfg.cmap);
+        vCloud.updateSurfaceStyle({
+          colormap: cloudCfg.cmap,
+          reverse: cloudCfg.reverse,
+          vmin: sRng.vmin,
+          vmax: sRng.vmax,
+        });
+      }
+    }
+  });
+  document.getElementById('cloudReverse').addEventListener('change', (e) => {
+    cloudCfg.reverse = e.target.checked;
+    syncCloudControlsToUI();
+    if (vCloud) {
+      vCloud.updatePointCloudStyle('p2rank', { reverse: cloudCfg.reverse });
+      if (cloudCfg.projectSurf) vCloud.updateSurfaceStyle({ reverse: cloudCfg.reverse });
+    }
+  });
+  document.getElementById('cloudScalarFade').addEventListener('change', (e) => {
+    cloudCfg.scalarFade = e.target.checked;
+    syncCloudControlsToUI();
+    syncCloudScalarOverlay();
   });
   document.getElementById('cloudProbMin').addEventListener('input', (e) => {
     const minP = parseFloat(e.target.value);
@@ -1957,8 +2300,8 @@
     syncCloudControlsToUI();
     await vCloud.setSurface({ style: 'shaded', opacity: 1.0, preset: 'standard', hideCartoon: true });
     vCloud.updatePointCloudStyle('p2rank', { visible: false });
-    const projOpt = cmap === 'reds' ? { colormap: 'reds', vmin: 0.02, vmax: 0.90 } : { colormap: cmap };
-    const res = await vCloud.projectPointCloudToSurface('p2rank', ch, projOpt);
+    const res = await vCloud.projectPointCloudToSurface('p2rank', ch, getCloudProjOpts(ch, cmap, cloudCfg.reverse));
+    syncCloudScalarOverlay();
     document.getElementById('s-cloud').textContent =
       res ? `Projected '${ch}' (${res.values.length} surface vertices, cmap=${cmap}, range=${res.vmin.toFixed(2)}..${res.vmax.toFixed(2)}).` : 'Projection unavailable.';
   });
@@ -1966,6 +2309,7 @@
     cloudCfg.projectSurf = false;
     syncCloudControlsToUI();
     if (vCloud) {
+      syncCloudScalarOverlay();
       vCloud.updatePointCloudStyle('p2rank', { visible: true });
       await vCloud.setSurface({
         style: 'fresnel',
@@ -1973,16 +2317,19 @@
         preset: 'standard',
         colorMode: 'solid',
         solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0',
+        scalarOpacity: false,
         hideCartoon: false,
       });
     }
   });
   document.getElementById('btnOrientP1').addEventListener('click', () => {
     cloudCfg.focus = 'p1';
+    syncCloudControlsToUI();
     if (vCloud) vCloud.orientToPocket('p2rank', 1, { animate: true, padding: 1.25 });
   });
   document.getElementById('btnOrientP2').addEventListener('click', () => {
     cloudCfg.focus = 'p2';
+    syncCloudControlsToUI();
     if (vCloud) vCloud.orientToPocket('p2rank', 2, { animate: true, padding: 1.25 });
   });
 
@@ -2023,7 +2370,7 @@
     specB.visible = false;
     await vCamB.setSurface({ style: 'shaded', opacity: 1.0, preset: 'standard', hideCartoon: true });
     vCamB.setPointCloud('p2rank', specB);
-    await vCamB.projectPointCloudToSurface('p2rank', 'prob', { colormap: 'reds', vmin: 0.02, vmax: 0.90 });
+    await vCamB.projectPointCloudToSurface('p2rank', 'prob', { colormap: 'reds', vmin: 0.02, vmax: 0.90, cutoff: 8.5 });
 
     const initialCam = vCamA.getCamera();
     if (initialCam) vCamB.setCamera(initialCam, { animate: false, silent: true, syncReason: 'camera-sync' });
@@ -2031,7 +2378,7 @@
     const syncPair = (src, dst) => {
       src.onCameraChange((cam, reason) => {
         if (reason === 'camera-sync') return;
-        refreshCamJsonBox();
+        if (document.activeElement !== camJsonBox) refreshCamJsonBox();
         if (!document.getElementById('camSyncChk').checked || camInSync) return;
         camInSync = true;
         try {
@@ -2065,9 +2412,11 @@
     refreshCamJsonBox();
   });
   document.getElementById('btnCamPresetPocket1').addEventListener('click', () => {
-    if (!vCamB) return;
-    vCamB.orientToPocket('p2rank', 1, { animate: false, padding: 1.3 });
+    if (!vCamA || !vCamB) return;
+    const savedB = vCamB.getCamera();
+    vCamB.orientToPocket('p2rank', 1, { animate: false, silent: true, padding: 1.3 });
     const target = vCamB.getCamera();
+    if (savedB) vCamB.setCamera(savedB, { animate: false, silent: true, syncReason: 'camera-sync' });
     if (target) applyCamPreset(target);
   });
   document.getElementById('btnCamPresetOrtho').addEventListener('click', () => {
@@ -2189,7 +2538,11 @@
       }));
       allViewers.push(vAlign);
     }
-    if (vAlign.objectsData.conformer) delete vAlign.objectsData.conformer;
+    if (vAlign.objectsData.conformer && typeof vAlign.removeObject === 'function') {
+      vAlign.removeObject('conformer');
+    } else if (vAlign.objectsData.conformer) {
+      delete vAlign.objectsData.conformer;
+    }
     vAlign.addObject('conformer');
     vAlign.addFrame(alignedFrame, 'conformer');
     const refName = Object.keys(vAlign.objectsData)[0];
@@ -2260,7 +2613,7 @@
       `await vCamA.setSurface({ style: 'fresnel', opacity: 0.44, preset: 'standard', colorMode: 'solid', solidColor: '${glassHex}' });`,
       `await vCamB.setSurface({ style: 'shaded', opacity: 1.0, preset: 'standard', hideCartoon: true });`,
       `vCamB.setPointCloud('p2rank', { positions: pos, channels: { prob }, visible: false });`,
-      `await vCamB.projectPointCloudToSurface('p2rank', 'prob', { colormap: 'reds', vmin: 0.02, vmax: 0.90 });`,
+      `await vCamB.projectPointCloudToSurface('p2rank', 'prob', { colormap: 'reds', vmin: 0.02, vmax: 0.90, cutoff: 8.5 });`,
       '',
       `// 2. Link viewports with loop-free syncReason + animate validated v1 Camera JSON`,
       `vCamA.onCameraChange((cam, reason) => {`,
@@ -2307,11 +2660,17 @@
     document.body.classList.toggle('light', !isDarkTheme);
     document.getElementById('btnThemeToggle').textContent = isDarkTheme ? 'Switch to Light Theme' : 'Switch to Dark Theme';
     for (const v of allViewers) applyViewerTheme(v, isDarkTheme);
-    const glassHex = isDarkTheme ? '#7c8ba1' : '#b2bdd0';
+    const glassHex = glassSteelHex();
     if (vSurf) {
       applyCartoonStyleColor(vSurf, surfCfg.cartoonColor);
       if (surfCfg.colorMode === 'solid') {
-        vSurf.updateSurfaceStyle({ solidColor: surfCfg.style === 'silhouette' ? (isDarkTheme ? '#94a3b8' : '#7b8aa1') : (isDarkTheme ? '#a8b2cc' : '#bcc5d6') });
+        vSurf.updateSurfaceStyle({
+          solidColor: getSurfSolidHex(surfCfg.style),
+          clipCapColor: isDarkTheme ? '#3b4a62' : '#d8e0ec',
+        });
+      }
+      if (surfCfg.clipPlane && vSurf.setClipPlane) {
+        vSurf.setClipPlane({ normal: [0, 0, -1], cap: 'planar', capColor: isDarkTheme ? '#3b4a62' : '#d8e0ec' });
       }
     }
     if (vCloud) {

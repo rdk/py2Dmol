@@ -68,6 +68,7 @@ const EXPECT = {
         ['py2Dmol', 'wireEmbedUI', 'setupViewport', 'initializePy2DmolViewer',
          'parseCIF', 'parsePDB', 'convertParsedToFrameData',
          'py2dmolCartoon', 'py2dmolCartoonGPU', 'py2dmolLayers',
+         'py2dmolLayerShapes', 'py2dmolColormaps',
          'py2dmolSurfaceMesher', 'py2dmolCamera',
          // ...and the notebook's own panel and wiring, which controls:true
          // mounts rather than growing a third set of controls

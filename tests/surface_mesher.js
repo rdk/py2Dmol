@@ -41,8 +41,13 @@ for (const rel of [
     'src/io/parse.js',
     'src/io/parse_bcif.js',
     'src/surface/mesher.js',
+    'src/parts/colormaps.js',
+    'src/parts/clip.js',
+    'src/parts/camera.js',
     'src/parts/surface.js',
     'src/parts/pointcloud.js',
+    'src/parts/shapes.js',
+    'src/parts/labels.js',
     'src/parts/align.js',
 ]) {
     vm.runInContext(fs.readFileSync(path.join(ROOT, rel), 'utf8'), sandbox, { filename: rel });
@@ -604,11 +609,417 @@ function makeRenderer(frames) {
         assert.strictEqual(remapped.chains[nCh - 1], nCh - 1);
     }
 
+    // P1: explicit palette coloring, multi-chain object normalization & adaptSmall tightness/blobbiness
+    {
+        const mkCluster = (cx) => {
+            const pts = [];
+            for (let dx of [-0.6, 0.6]) for (let dy of [-0.6, 0.6]) for (let dz of [-0.6, 0.6]) {
+                pts.push(cx + dx, dy, dz);
+            }
+            return pts;
+        };
+        const twoCoords = new Float32Array(mkCluster(-12).concat(mkCluster(12)));
+        const twoOwners = new Int32Array([1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2]);
+        const twoChains = ['P1', 'P1', 'P1', 'P1', 'P1', 'P1', 'P1', 'P1', 'P2', 'P2', 'P2', 'P2', 'P2', 'P2', 'P2', 'P2'];
+
+        const palMesh = await r.setSurface({
+            atomSource: 'explicit',
+            atoms: twoCoords,
+            owners: twoOwners,
+            chains: twoChains,
+            palette: { 1: '#d96b27', 2: '#2b82b8' },
+            sigma: 0.68,
+            iso: 0.80,
+            spacing: 0.38,
+            adaptSmall: false,
+            sync: true,
+        });
+        assert(palMesh && palMesh.vertexCount > 0, 'P1: explicit palette surface builds mesh');
+        const stInfo = r.getSurface();
+        assert.strictEqual(stInfo.colorMode, 'palette', 'P1: palette option defaults colorMode to palette');
+        assert.strictEqual(stInfo.hasPalette, true, 'P1: getSurface reports hasPalette=true');
+        assert.strictEqual(stInfo.adaptSmall, false, 'P1: getSurface reports adaptSmall=false');
+
+        let seen1 = false, seen2 = false;
+        for (let i = 0; i < palMesh.resIds.length; i++) {
+            if (palMesh.resIds[i] === 1) seen1 = true;
+            if (palMesh.resIds[i] === 2) seen2 = true;
+        }
+        assert(seen1 && seen2, 'P1: vertex resIds preserve both explicit pocket owners 1 and 2');
+
+        const pv0 = r._surfaceLayer.paletteVersion;
+        const okStyle = r.updateSurfaceStyle({ palette: { 1: '#cc2222', 2: '#2255cc' } });
+        assert(okStyle, 'P1: updateSurfaceStyle with palette returns true');
+        assert.strictEqual(r._surfaceLayer.mesh, palMesh, 'P1: palette recolor reuses existing mesh without rebuild');
+        assert(r._surfaceLayer.paletteVersion > pv0, 'P1: paletteVersion incremented on style update');
+
+        // Object form with Int32Array chains (no chainNames) keeps separate chains across X gap
+        const objMesh = await r.setSurface({
+            atomSource: 'explicit',
+            atoms: {
+                coords: twoCoords,
+                owners: twoOwners,
+                chains: new Int32Array([1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2]),
+            },
+            sigma: 0.85,
+            iso: 0.85,
+            spacing: 0.45,
+            adaptSmall: false,
+            sync: true,
+        });
+        assert(objMesh && objMesh.vertexCount > 0, 'P1: explicit object atoms with TypedArray chains builds');
+        let minX = Infinity, maxX = -Infinity;
+        for (let i = 0; i < objMesh.vertexCount; i++) {
+            const x = objMesh.positions[i * 3] + objMesh.centre[0];
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+        }
+        assert(minX < -10 && maxX > 10, `P1: object-form explicit chains keeps both separated clusters (${minX}..${maxX})`);
+
+        // Tight vs blobby with adaptSmall: false produces strictly larger blobby bounding span
+        const oneCoords = new Float32Array(mkCluster(0));
+        const oneOwners = new Int32Array(8).fill(1);
+        const tightMesh = await r.setSurface({
+            atomSource: 'explicit',
+            atoms: oneCoords,
+            owners: oneOwners,
+            sigma: 0.62,
+            iso: 0.80,
+            spacing: 0.38,
+            adaptSmall: false,
+            sync: true,
+        });
+        const blobbyMesh = await r.setSurface({
+            atomSource: 'explicit',
+            atoms: oneCoords,
+            owners: oneOwners,
+            sigma: 2.1,
+            iso: 0.55,
+            spacing: 0.78,
+            adaptSmall: false,
+            sync: true,
+        });
+        const xSpan = (m) => {
+            let lo = Infinity, hi = -Infinity;
+            for (let i = 0; i < m.vertexCount; i++) {
+                const x = m.positions[i * 3] + m.centre[0];
+                if (x < lo) lo = x;
+                if (x > hi) hi = x;
+            }
+            return hi - lo;
+        };
+        const tightSpan = xSpan(tightMesh);
+        const blobbySpan = xSpan(blobbyMesh);
+        assert(blobbySpan > tightSpan + 1.5, `P1: blobby surface spans further than tight (${tightSpan.toFixed(2)} -> ${blobbySpan.toFixed(2)})`);
+        r.clearSurface();
+    }
+
+    // 7. Colormap registry, reversed LUTs, custom specs & multi-surface + category state (Items 1 & 3)
+    {
+        const cm = sandbox.window.py2dmolColormaps;
+        assert(cm && cm.listColormaps().includes('rdbu') && cm.listColormaps().includes('viridis'), 'built-in colormaps loaded');
+        const cNeg = cm.sampleColormapRgba('rdbu', 0, false);
+        const cPos = cm.sampleColormapRgba('rdbu', 1, false);
+        assert(cNeg[0] > cNeg[2] + 80, 'rdbu t=0 is red-negative by default');
+        assert(cPos[2] > cPos[0] + 80, 'rdbu t=1 is blue-positive by default');
+        const cRev = cm.sampleColormapRgba('rdbu_r', 0, false);
+        assert(cRev[2] > cRev[0] + 80, 'rdbu_r reverses endpoints cleanly');
+
+        cm.registerColormap('customPairs', [[0, '#ff000080'], [1, '#00ff00ff']]);
+        const info = cm.resolveColormap('customPairs', false);
+        assert.strictEqual(info.hasAlpha, true, 'custom colormap preserves stop alpha');
+        assert.strictEqual(info.lut[3], 128, 'custom LUT t=0 preserves 0x80 alpha');
+        cm.registerColormap('customFn', (t) => [Math.round(t * 255), 100, 200, 255]);
+        assert.strictEqual(cm.sampleColormapRgba('customFn', 1.0)[0], 255);
+
+        const mkAtoms = (cx) => {
+            const out = [];
+            for (const x of [-0.6, 0.6]) for (const y of [-0.6, 0.6]) for (const z of [-0.6, 0.6]) out.push(cx + x, y, z);
+            return out;
+        };
+        const rM = makeRenderer([{ coords: [[0, 0, 0]], chains: ['A'], position_types: ['P'], position_names: ['ALA'] }]);
+        const m1 = await rM.setSurface('skin', {
+            atoms: new Float32Array(mkAtoms(0)), owners: new Int32Array(8).fill(0), chains: Array(8).fill('A'),
+            style: 'fresnel', opacity: 0.28, order: 2, sigma: 0.9, iso: 0.8, spacing: 0.45, adaptSmall: false, sync: true,
+        });
+        const m2 = await rM.setSurface('pockets', {
+            atoms: new Float32Array(mkAtoms(-8).concat(mkAtoms(8))),
+            owners: new Int32Array([1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2]),
+            chains: ['P1', 'P1', 'P1', 'P1', 'P1', 'P1', 'P1', 'P1', 'P2', 'P2', 'P2', 'P2', 'P2', 'P2', 'P2', 'P2'],
+            palette: { 1: '#e11d48', 2: '#2563eb' },
+            scalarOpacity: { min: 0.1, max: 1.0, discardBelow: 0.2 },
+            reverse: true,
+            order: 1, sigma: 0.75, iso: 0.8, spacing: 0.42, adaptSmall: false, sync: true,
+        });
+        assert(m1 && m2, 'multi-surface concurrent build succeeds');
+        const allSurf = rM.getSurfaces();
+        assert(allSurf.skin && allSurf.pockets, 'getSurfaces reports both named slots');
+        assert.strictEqual(allSurf.pockets.reverse, true);
+        assert(allSurf.pockets.scalarOpacity && allSurf.pockets.scalarOpacity.discardBelow === 0.2);
+
+        const pvBefore = rM._surfaceLayers.get('pockets').paletteVersion;
+        assert(rM.setSurfaceCategoryState('pockets', { visible: { 1: false }, opacity: { 2: 0.55 }, colors: { 2: '#10b981' } }));
+        const pocketSt = rM._surfaceLayers.get('pockets');
+        assert.strictEqual(pocketSt.mesh, m2, 'setSurfaceCategoryState mutates visibility/opacity/palette with zero remesh');
+        assert(pocketSt.paletteVersion > pvBefore);
+        assert.strictEqual(pocketSt.categoryVisible[1], false);
+        assert(Math.abs(pocketSt.categoryOpacity[2] - 0.55) < 1e-6);
+
+        assert.strictEqual(rM.removeSurface('skin'), true);
+        assert(!rM.getSurface('skin') && rM.getSurface('pockets'), 'removeSurface removes only named slot');
+        rM.clearSurface();
+        assert.strictEqual(Object.keys(rM.getSurfaces()).length, 0);
+    }
+
+    // 8. Scalar-field isosurface mesher (Item 5): regular grid + scattered points + dual sign lobes
+    {
+        const gn = 18;
+        const vals = new Float32Array(gn * gn * gn);
+        for (let k = 0; k < gn; k++) {
+            const z = k - 8.5;
+            for (let j = 0; j < gn; j++) {
+                const y = j - 8.5;
+                for (let i = 0; i < gn; i++) {
+                    const x = i - 8.5;
+                    const rPos = Math.hypot(x - 3.0, y, z);
+                    const rNeg = Math.hypot(x + 3.0, y, z);
+                    vals[i + gn * (j + gn * k)] = Math.exp(-rPos * rPos / 6.0) - Math.exp(-rNeg * rNeg / 6.0);
+                }
+            }
+        }
+        const isoMesh = mesher.buildScalarFieldIsosurface({
+            values: vals,
+            dims: [gn, gn, gn],
+            origin: [-8.5, -8.5, -8.5],
+            spacing: 1.0,
+            iso: 0.28,
+            sign: 'both',
+        });
+        assert(isoMesh && isoMesh.isIsosurface && isoMesh.vertexCount > 60 && isoMesh.triCount > 60, 'dual-lobe grid isosurface builds');
+        let hasPos = false, hasNeg = false;
+        for (let i = 0; i < isoMesh.resIds.length; i++) {
+            if (isoMesh.resIds[i] === 1) hasPos = true;
+            if (isoMesh.resIds[i] === 2) hasNeg = true;
+        }
+        assert(hasPos && hasNeg, 'both sign mode labels positive (1) and negative (2) lobes cleanly');
+
+        // Verify CCW triangle winding against outward normals
+        let badWinding = 0;
+        const pos = isoMesh.positions, oct = isoMesh.normalsOct, idx = isoMesh.indices;
+        const decOct = (o2) => {
+            const ox = oct[o2] / 32767, oy = oct[o2 + 1] / 32767;
+            let nx = ox, ny = oy, nz = 1 - Math.abs(ox) - Math.abs(oy);
+            if (nz < 0) {
+                nx = (1 - Math.abs(oy)) * (ox >= 0 ? 1 : -1);
+                ny = (1 - Math.abs(ox)) * (oy >= 0 ? 1 : -1);
+            }
+            const l = Math.hypot(nx, ny, nz) || 1;
+            return [nx / l, ny / l, nz / l];
+        };
+        for (let t = 0; t < idx.length; t += 3) {
+            const a = idx[t], b = idx[t + 1], c = idx[t + 2];
+            const a3 = a * 3, b3 = b * 3, c3 = c * 3;
+            const ux = pos[b3] - pos[a3], uy = pos[b3 + 1] - pos[a3 + 1], uz = pos[b3 + 2] - pos[a3 + 2];
+            const vx = pos[c3] - pos[a3], vy = pos[c3 + 1] - pos[a3 + 1], vz = pos[c3 + 2] - pos[a3 + 2];
+            const fx = uy * vz - uz * vy, fy = uz * vx - ux * vz, fz = ux * vy - uy * vx;
+            const na = decOct(a * 2), nb = decOct(b * 2), nc = decOct(c * 2);
+            if (fx * (na[0] + nb[0] + nc[0]) + fy * (na[1] + nb[1] + nc[1]) + fz * (na[2] + nb[2] + nc[2]) < -1e-6) badWinding++;
+        }
+        assert.strictEqual(badWinding, 0, 'isosurface triangles must all satisfy outward CCW winding');
+
+        // Scattered lattice points via renderer setIsosurface
+        const scPts = [];
+        const scVals = [];
+        for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) for (let dz = -2; dz <= 2; dz++) {
+            scPts.push(dx * 1.2 - 5, dy * 1.2, dz * 1.2); scVals.push(-0.6);
+            scPts.push(dx * 1.2 + 5, dy * 1.2, dz * 1.2); scVals.push(+0.6);
+        }
+        const rIso = makeRenderer([{ coords: [[0, 0, 0]], chains: ['A'], position_types: ['P'], position_names: ['ALA'] }]);
+        const builtSc = await rIso.setIsosurface('electro', {
+            points: new Float32Array(scPts),
+            values: new Float32Array(scVals),
+            iso: 0.22,
+            sign: 'both',
+            style: 'wireframe',
+            sync: true,
+        });
+        assert(builtSc && builtSc.vertexCount > 40, 'scattered point-lattice setIsosurface builds');
+        const sumIso = rIso.getSurface('electro');
+        assert(sumIso && sumIso.source === 'isosurface' && sumIso.hasPalette && sumIso.style === 'wireframe');
+    }
+
+    // 9. Model-space slicing planes & 3D shapes/vectors (Items 4 & 7)
+    {
+        const rS = makeRenderer([{ coords: [[0, 0, 0], [5, 0, 0]], chains: ['A', 'A'], position_types: ['P', 'P'], position_names: ['ALA', 'GLY'] }]);
+        rS.setClipPlane({ normal: [1, 0, 0], point: [2, 0, 0], cap: 'planar' });
+        assert.strictEqual(rS.clipPlanesOn(), true);
+        assert.strictEqual(rS.clipPlanesAccept(2.1, 0, 0), true);
+        assert.strictEqual(rS.clipPlanesAccept(1.9, 0, 0), false);
+        const R90 = [[0, 0, 1], [0, 1, 0], [-1, 0, 0]];
+        const vp = rS._viewSpaceClipPlanes({ x: 1, y: 2, z: 3 }, R90);
+        assert.strictEqual(vp.length, 1);
+        // World point P = [4, 5, 6] => view v = R90 * (P - center): dot(P, n) + d must match dot(v, nv) + dv
+        const P = [4, 5, 6];
+        const v = [R90[0][0] * (P[0] - 1) + R90[0][1] * (P[1] - 2) + R90[0][2] * (P[2] - 3),
+                   R90[1][0] * (P[0] - 1) + R90[1][1] * (P[1] - 2) + R90[1][2] * (P[2] - 3),
+                   R90[2][0] * (P[0] - 1) + R90[2][1] * (P[1] - 2) + R90[2][2] * (P[2] - 3)];
+        const dWorld = P[0] * 1 - 2;
+        const dView = v[0] * vp[0].v[0] + v[1] * vp[0].v[1] + v[2] * vp[0].v[2] + vp[0].v[3];
+        assert(Math.abs(dWorld - dView) < 1e-6, 'view-space clip plane transform preserves signed distance');
+        rS.clearClipPlanes();
+        assert.strictEqual(rS.clipPlanesOn(), false);
+
+        const vsSum = rS.setVectors('dipoles', {
+            origins: [[0, 0, 0], [3, 0, 0]],
+            directions: [[0, 3, 0], [-1, 0, 2]],
+            values: [-1, 1],
+            colormap: 'rdbu',
+            scale: 1.5,
+        });
+        assert(vsSum && vsSum.count === 2 && vsSum.bounds.maxY > 4, 'setVectors compiles arrow layer cleanly');
+        const shSum = rS.setShapes('coord', {
+            dashed: [{ start: [0, 0, 0], end: [5, 0, 0], color: '#f59e0b' }],
+            ellipsoids: [{ center: [2, 2, 2], radii: [3, 1.5, 2], style: 'wireframe' }],
+        });
+        assert(shSum && shSum.count === 2 && rS.getShapes('dipoles'));
+        assert.strictEqual(rS.removeShapes('dipoles'), true);
+        assert(rS.getShapes('coord') && !rS.getShapes('dipoles'));
+        rS.clearShapes();
+        assert.strictEqual(Object.keys(rS.getShapes()).length, 0);
+    }
+
+    // 10. Mesher edge-case regressions: -X/-Y/-Z dims faces, manifold saddle, both-sign epsilon, TypedArrays & guards
+    {
+        // 4x4x4 positive block on dims grid must close all 6 faces with 192 triangles and 0 unpaired edges
+        const cube4 = new Float32Array(64).fill(1.0);
+        const cubeMesh = mesher.buildScalarFieldIsosurface({
+            values: cube4,
+            dims: [4, 4, 4],
+            origin: [0, 0, 0],
+            spacing: 1.0,
+            iso: 0.5,
+        });
+        assert(cubeMesh && cubeMesh.closed === true, 'dims isosurface marks closed=true');
+        assert.strictEqual(cubeMesh.triCount, 192, `4x4x4 block must emit all 6 faces (192 tris), got ${cubeMesh.triCount}`);
+        const halfEdges = new Set();
+        const cIdx = cubeMesh.indices;
+        for (let t = 0; t < cIdx.length; t += 3) {
+            const tri = [cIdx[t], cIdx[t + 1], cIdx[t + 2]];
+            for (let e = 0; e < 3; e++) halfEdges.add(`${tri[e]}->${tri[(e + 1) % 3]}`);
+        }
+        let openEdges = 0;
+        for (const key of halfEdges) {
+            const [a, b] = key.split('->');
+            if (!halfEdges.has(`${b}->${a}`)) openEdges++;
+        }
+        assert.strictEqual(openEdges, 0, `4x4x4 Surface Nets mesh must have 0 open edges, got ${openEdges}`);
+
+        // 16x16x16 interior multi-lobe saddle scalar field manifold edge check
+        const sn = 16;
+        const saddleVals = new Float32Array(sn * sn * sn);
+        for (let k = 0; k < sn; k++) {
+            const z = (k - 7.5) * 0.5;
+            for (let j = 0; j < sn; j++) {
+                const y = (j - 7.5) * 0.5;
+                for (let i = 0; i < sn; i++) {
+                    const x = (i - 7.5) * 0.5;
+                    const env = Math.exp(-(x * x + y * y + z * z) / 8.0);
+                    saddleVals[i + sn * (j + sn * k)] = (Math.sin(x) * Math.cos(y) + 0.6 * Math.cos(z) + 0.5) * env;
+                }
+            }
+        }
+        const saddleMesh = mesher.buildScalarFieldIsosurface({
+            values: saddleVals,
+            dims: new Int32Array([sn, sn, sn]),
+            origin: new Float32Array([-3.75, -3.75, -3.75]),
+            spacing: new Float32Array([0.5, 0.5, 0.5]),
+            iso: 0.18,
+        });
+        assert(saddleMesh && saddleMesh.vertexCount > 50 && saddleMesh.closed === true, 'TypedArray dims/origin saddle mesh builds');
+        const sEdges = new Set();
+        for (let t = 0; t < saddleMesh.indices.length; t += 3) {
+            const tri = [saddleMesh.indices[t], saddleMesh.indices[t + 1], saddleMesh.indices[t + 2]];
+            for (let e = 0; e < 3; e++) sEdges.add(`${tri[e]}->${tri[(e + 1) % 3]}`);
+        }
+        let saddleOpen = 0;
+        for (const key of sEdges) {
+            const [a, b] = key.split('->');
+            if (!sEdges.has(`${b}->${a}`)) saddleOpen++;
+        }
+        assert.strictEqual(saddleOpen, 0, `16x16x16 saddle mesh must have 0 open edges, got ${saddleOpen}`);
+
+        // sign: 'both' preserves small non-zero iso thresholds like 1e-6
+        const epsVals = new Float32Array(6 * 6 * 6);
+        for (let k = 0; k < 6; k++) for (let j = 0; j < 6; j++) for (let i = 0; i < 6; i++) {
+            epsVals[i + 6 * (j + 6 * k)] = i < 3 ? 0.01 : -0.01;
+        }
+        const epsMesh = mesher.buildScalarFieldIsosurface({ values: epsVals, dims: [6, 6, 6], iso: 1e-6, sign: 'both' });
+        assert(epsMesh && epsMesh.resIds.includes(1) && epsMesh.resIds.includes(2), 'sign=both preserves iso=1e-6 threshold');
+
+        // Overflow guard on dims * maxPoints must return null without allocating
+        const bigNull = mesher.buildScalarFieldIsosurface({ values: new Float32Array(8), dims: [100, 100, 100], maxPoints: 4096 });
+        assert.strictEqual(bigNull, null, 'dims exceeding maxPoints must return null safely');
+
+        // Points array with null/undefined entries must skip safely
+        const ptsNullSafe = mesher.buildScalarFieldIsosurface({
+            points: [[0, 0, 0], null, [1.2, 0, 0], undefined, [0, 1.2, 0], [0, 0, 1.2], [1.2, 1.2, 0]],
+            values: [1, 1, 1, 1, 1, 1, 1],
+            iso: 0.4,
+        });
+        assert(ptsNullSafe && ptsNullSafe.vertexCount > 10, 'null/undefined entries in points array skipped safely');
+
+        // collectModeAAtoms numeric chain 0 must remain '0', not coerce to 'A'
+        const zeroChainAtoms = mesher.collectModeAAtoms({
+            coords: [[0, 0, 0], [3.8, 0, 0], [7.6, 0, 0]],
+            chains: [0, 0, 1],
+            position_types: ['P', 'P', 'P'],
+            position_names: ['ALA', 'GLY', 'VAL'],
+        });
+        assert(zeroChainAtoms.chainNames.includes('0') && zeroChainAtoms.chainNames.includes('1'), 'numeric chain 0 preserved cleanly');
+
+        // maxPoints <= 0 returns null cleanly in buildScalarFieldIsosurface
+        assert.strictEqual(mesher.buildScalarFieldIsosurface({ values: new Float32Array(8), dims: [2, 2, 2], maxPoints: 0 }), null, 'maxPoints=0 returns null');
+        assert.strictEqual(mesher.buildScalarFieldIsosurface({ values: new Float32Array(8), dims: [2, 2, 2], maxPoints: -5 }), null, 'maxPoints<0 returns null');
+
+        // projectPointsToSurface honors o.maxK alias
+        const pMaxK = mesher.projectPointsToSurface(
+            new Float32Array([0, 0, 0]),
+            [0, 0, 0],
+            new Float32Array([0.1, 0, 0, 2.0, 0, 0]),
+            new Float32Array([10.0, 100.0]),
+            { maxK: 1, cutoff: 5.0 }
+        );
+        assert(pMaxK && Math.abs(pMaxK.values[0] - 10.0) < 1e-4, `o.maxK=1 must use nearest neighbor only (got ${pMaxK && pMaxK.values[0]})`);
+
+        // buildGaussianSurface estimates nRes from unique owners when nResidues omitted (50 owners across 400 atoms)
+        const nTestAtoms = 400;
+        const aCoords = new Float32Array(nTestAtoms * 3);
+        const aOwners = new Int32Array(nTestAtoms);
+        for (let a = 0; a < nTestAtoms; a++) {
+            const rIdx = (a / 8) | 0;
+            aOwners[a] = rIdx;
+            aCoords[a * 3] = (rIdx % 10) * 3.8 + (a % 8) * 0.35;
+            aCoords[a * 3 + 1] = Math.floor(rIdx / 10) * 3.8 + ((a >> 1) % 2) * 0.35;
+            aCoords[a * 3 + 2] = ((a >> 2) % 2) * 0.35;
+        }
+        const mEst = mesher.buildGaussianSurface({ coords: aCoords, owners: aOwners }, { adaptSmall: true, spacing: 1.5 });
+        const mExplicit = mesher.buildGaussianSurface({ coords: aCoords, owners: aOwners, nResidues: 50 }, { adaptSmall: true, spacing: 1.5 });
+        assert(mEst && mExplicit && mEst.vertexCount === mExplicit.vertexCount, 'unique-owner nRes estimate matches explicit nResidues=50');
+
+        // colormaps named colors, parseVec3 & normCategoryMap
+        const cm = sandbox.window.py2dmolColormaps;
+        assert.deepStrictEqual(Array.from(cm.parseRgba255('navy')), [0, 0, 128, 255]);
+        assert.deepStrictEqual(Array.from(cm.parseRgba255('transparent')), [0, 0, 0, 0]);
+        assert.deepStrictEqual(Array.from(cm.parseVec3({ x: 1, y: 2, z: 3 })), [1, 2, 3]);
+        assert.strictEqual(JSON.stringify(cm.normCategoryMap({ 1: false })), '{"1":false}');
+    }
+
     console.log('PASS Mode A backbone, PRO dedupe, cis-Pro, D-AA, nucleic, ligands & caOnly');
     console.log('PASS Mode B PDB/CIF/BCIF keepHeavyAtoms, altLoc/HOH filtering & transforms');
     console.log('PASS Gaussian mesher EXP_LUT, owner weights, Uint16/32, CCW winding & large-chain guard');
     console.log('PASS Channel-independent cached IDW weights with NaN safety');
     console.log('PASS PointCloud signed/high categories, NaN filter, surface projection & 3D-DDA picking');
+    console.log('PASS Colormaps, multi-surface slots, scalar-field isosurfaces, clip planes & 3D shapes');
     console.log('surface_mesher: ok');
 })().catch((err) => {
     console.error(err);

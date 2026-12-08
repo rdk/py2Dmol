@@ -6,6 +6,44 @@
 // ============================================================================
 (function () {
 'use strict';
+function _normClipNormal(raw, invert) {
+    let nx = 0, ny = 0, nz = 1;
+    if (raw === undefined) {
+        // Omitted normal defaults to +Z when positioning by { point, offset }
+    } else if (typeof raw === 'string') {
+        const s = raw.trim().toLowerCase();
+        if (s === 'x' || s === '+x') { nx = 1; ny = 0; nz = 0; }
+        else if (s === '-x') { nx = -1; ny = 0; nz = 0; }
+        else if (s === 'y' || s === '+y') { nx = 0; ny = 1; nz = 0; }
+        else if (s === '-y') { nx = 0; ny = -1; nz = 0; }
+        else if (s === 'z' || s === '+z') { nx = 0; ny = 0; nz = 1; }
+        else if (s === '-z') { nx = 0; ny = 0; nz = -1; }
+        else return null;
+    } else if (Array.isArray(raw) || ArrayBuffer.isView(raw)) {
+        nx = Number(raw[0]); ny = Number(raw[1]); nz = Number(raw[2]);
+    } else if (raw && typeof raw === 'object') {
+        nx = Number(raw.x); ny = Number(raw.y); nz = Number(raw.z);
+    } else {
+        return null;
+    }
+    if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) return null;
+    const len = Math.hypot(nx, ny, nz);
+    if (!(len > 1e-8)) return null;
+    const sign = invert ? -1 : 1;
+    return [(nx / len) * sign, (ny / len) * sign, (nz / len) * sign];
+}
+
+function _parseClipPoint(raw) {
+    if (Array.isArray(raw) || ArrayBuffer.isView(raw)) {
+        const x = Number(raw[0]), y = Number(raw[1]), z = Number(raw[2]);
+        if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) return [x, y, z];
+    } else if (raw && typeof raw === 'object') {
+        const x = Number(raw.x), y = Number(raw.y), z = Number(raw.z);
+        if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) return [x, y, z];
+    }
+    return null;
+}
+
 (window.py2dmolMolParts = window.py2dmolMolParts || []).push({
     name: 'clip',
     proto: {
@@ -439,6 +477,121 @@
         clipAccepts(z) {
             if (!this.clipSlabOn()) return true;
             return this.clipCoverage(z) >= 0.5;
+        },
+
+        // ====================================================================
+        // MODEL-SPACE SLICING PLANES (up to 4 planes)
+        // Keeps world-space points satisfying dot(p, normal) + d >= 0.
+        // Rotating the camera orbits cleanly around the fixed anatomical cut.
+        // ====================================================================
+        _normalizeClipPlaneSpec(spec) {
+            if (!spec || spec === false || spec.enabled === false) return null;
+            const n = _normClipNormal(spec.normal !== undefined ? spec.normal : spec.axis, !!spec.invert);
+            if (!n) return null;
+            const offset = (typeof spec.offset === 'number' && Number.isFinite(spec.offset)) ? spec.offset : 0;
+            let point = _parseClipPoint(spec.point);
+            let d;
+            if (!point && typeof spec.d === 'number' && Number.isFinite(spec.d)) {
+                d = (spec.invert ? -spec.d : spec.d) + offset;
+                point = [-d * n[0], -d * n[1], -d * n[2]];
+            } else {
+                if (!point) {
+                    const obj = this.objectsData && this.currentObjectName ? this.objectsData[this.currentObjectName] : null;
+                    const c = (this.viewerState && this.viewerState.center)
+                        || (typeof this._computeViewCentre === 'function' ? this._computeViewCentre(obj) : null);
+                    point = c && Number.isFinite(c.x) ? [c.x, c.y, c.z] : [0, 0, 0];
+                }
+                d = -(n[0] * point[0] + n[1] * point[1] + n[2] * point[2]) + offset;
+            }
+            const cap = (spec.cap === false || spec.cap === 'none') ? false
+                : (spec.cap === 'interior' ? 'interior' : 'planar');
+            return {
+                normal: n,
+                point,
+                d,
+                offset,
+                cap,
+                capColor: spec.capColor !== undefined ? spec.capColor : null,
+            };
+        },
+
+        setClipPlane(spec) {
+            if (spec === null || spec === undefined || spec === false || (spec && spec.enabled === false)) {
+                return this.clearClipPlanes();
+            }
+            const p = this._normalizeClipPlaneSpec(spec);
+            if (!p) return this.getClipPlanes();
+            this.clipPlanes = [p];
+            this.render('clip-plane');
+            return this.getClipPlanes();
+        },
+
+        setClipPlanes(specs) {
+            if (specs === null || specs === undefined || specs === false) {
+                return this.clearClipPlanes();
+            }
+            const arr = Array.isArray(specs) ? specs : [specs];
+            if (arr.length === 0) return this.clearClipPlanes();
+            const out = [];
+            for (let i = 0; i < arr.length && out.length < 4; i++) {
+                const p = this._normalizeClipPlaneSpec(arr[i]);
+                if (p) out.push(p);
+            }
+            if (!out.length) return this.getClipPlanes();
+            this.clipPlanes = out;
+            this.render('clip-planes');
+            return this.getClipPlanes();
+        },
+
+        clearClipPlanes() {
+            const had = !!(this.clipPlanes && this.clipPlanes.length);
+            this.clipPlanes = [];
+            if (had) this.render('clip-planes');
+            return [];
+        },
+
+        getClipPlanes() {
+            if (!Array.isArray(this.clipPlanes) || !this.clipPlanes.length) return [];
+            return this.clipPlanes.map((p) => ({
+                normal: p.normal.slice(),
+                point: p.point.slice(),
+                d: p.d,
+                offset: p.offset,
+                cap: p.cap,
+                capColor: Array.isArray(p.capColor) ? p.capColor.slice() : p.capColor,
+            }));
+        },
+
+        clipPlanesOn() {
+            return Array.isArray(this.clipPlanes) && this.clipPlanes.length > 0;
+        },
+
+        clipPlanesAccept(x, y, z) {
+            if (!this.clipPlanesOn()) return true;
+            for (let i = 0; i < this.clipPlanes.length; i++) {
+                const p = this.clipPlanes[i];
+                if (x * p.normal[0] + y * p.normal[1] + z * p.normal[2] + p.d < -1e-6) return false;
+            }
+            return true;
+        },
+
+        _viewSpaceClipPlanes(centre, rot) {
+            if (!this.clipPlanesOn()) return [];
+            const R = rot || (this.viewerState && this.viewerState.rotation) || [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+            const cx = Array.isArray(centre) ? centre[0] : (centre && Number.isFinite(centre.x) ? centre.x : 0);
+            const cy = Array.isArray(centre) ? centre[1] : (centre && Number.isFinite(centre.y) ? centre.y : 0);
+            const cz = Array.isArray(centre) ? centre[2] : (centre && Number.isFinite(centre.z) ? centre.z : 0);
+            const out = [];
+            for (let i = 0; i < this.clipPlanes.length && i < 4; i++) {
+                const p = this.clipPlanes[i];
+                const nx = p.normal[0], ny = p.normal[1], nz = p.normal[2];
+                const nvx = R[0][0] * nx + R[0][1] * ny + R[0][2] * nz;
+                const nvy = R[1][0] * nx + R[1][1] * ny + R[1][2] * nz;
+                const nvz = R[2][0] * nx + R[2][1] * ny + R[2][2] * nz;
+                const dv = p.d + nx * cx + ny * cy + nz * cz;
+                out.push({ v: [nvx, nvy, nvz, dv], cap: p.cap, capColor: p.capColor });
+            }
+            return out;
         },
     },
 });

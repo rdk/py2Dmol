@@ -2179,10 +2179,17 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             const layers = (typeof window !== 'undefined') ? window.py2dmolLayers : null;
             if (layers && typeof layers.releaseOwner === 'function') layers.releaseOwner(this);
             this._surfaceLayer = null;
+            if (this._surfaceLayers) this._surfaceLayers.clear();
+            this._surfaceLayers = null;
             this._surfaceCache = null;
             if (this._surfaceLru) this._surfaceLru.length = 0;
             if (this._pointLayers) this._pointLayers.clear();
             this._pointLayers = null;
+            if (this._shapeLayers) this._shapeLayers.clear();
+            this._shapeLayers = null;
+            if (this._labelLayers) this._labelLayers.clear();
+            this._labelLayers = null;
+            this.clipPlanes = null;
             this._surfMergedFrame = null;
             this._surfMergedCoords = null;
             if (this._cameraListeners) {
@@ -8171,6 +8178,27 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             }
         }
 
+        _clearAuxLayers(layersRef) {
+            const layers = layersRef || ((typeof window !== 'undefined') ? window.py2dmolLayers : null);
+            if (this._surfaceBuildGens) {
+                for (const k of Array.from(this._surfaceBuildGens.keys())) {
+                    this._surfaceBuildGens.set(k, (this._surfaceBuildGens.get(k) || 0) + 1);
+                }
+            }
+            if (this._surfaceInFlightGens) this._surfaceInFlightGens.clear();
+            this._surfaceLayer = null;
+            if (this._surfaceLayers) this._surfaceLayers.clear();
+            this._surfaceCache = null;
+            if (this._surfaceLru) this._surfaceLru.length = 0;
+            this._surfMergedFrame = null;
+            this._surfMergedCoords = null;
+            if (this._pointLayers) this._pointLayers.clear();
+            if (this._shapeLayers) this._shapeLayers.clear();
+            if (this._labelLayers) this._labelLayers.clear();
+            this.clipPlanes = [];
+            if (layers && typeof layers.releaseOwner === 'function') layers.releaseOwner(this);
+        }
+
         clearAllObjects() {
             // ...and the app's queue of loaded files, all of it: an object
             // rebuilt from a stale entry is a ghost (see removeObject).
@@ -8237,6 +8265,8 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 this.heatmapRenderer.setData(null);
             }
 
+            this._clearAuxLayers();
+
             // Set to empty frame, which clears canvas and updates UI
             this.setFrame(-1);
         }
@@ -8274,17 +8304,8 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             this.clipFar = null;
             this.clipFade = 0.1;
             if (this._syncClipButton) this._syncClipButton();
-            if (this._surfaceLayer || this._surfaceCache || (this._pointLayers && this._pointLayers.size > 0)) {
-                this._surfaceLayer = null;
-                this._surfaceCache = null;
-                if (this._surfaceLru) this._surfaceLru.length = 0;
-                if (this._pointLayers) this._pointLayers.clear();
-                this._pointLayers = null;
-                this._surfMergedFrame = null;
-                this._surfMergedCoords = null;
-                const layers = (typeof window !== 'undefined') ? window.py2dmolLayers : null;
-                if (layers && typeof layers.releaseOwner === 'function') layers.releaseOwner(this);
-            }
+            const layers = (typeof window !== 'undefined') ? window.py2dmolLayers : null;
+            this._clearAuxLayers(layers);
 
             // Reset renderer state to defaults
             this.colorsNeedUpdate = true;
@@ -11135,14 +11156,20 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 || (this.highlightedAtom !== null && this.highlightedAtom !== undefined)
             );
             const hasHoverText = !this._exportPxScale && !!(this.hoverInfo && this.hoverInfo.text);
-            if (!hasPreview && !hasSel && !hasHov && !hasHoverText) {
+            let hasLabels = false;
+            if (this._labelLayers && this._labelLayers.size > 0) {
+                for (const l of this._labelLayers.values()) {
+                    if (l && l.visible && l.items && l.items.length > 0) { hasLabels = true; break; }
+                }
+            }
+            if (!hasPreview && !hasSel && !hasHov && !hasHoverText && !hasLabels) {
                 if (fromRender && !this._voBound) this._snapshotCleanFrame(ctx);
                 return;
             }
             const sel = this._selectionPreview
                 || (this.selectionInk ? this.selectionInk() : this.residueSelection);
             const hov = this._exportPxScale ? null : this.hoverSet();
-            if ((!sel || !sel.size) && (!hov || !hov.size) && !hasHoverText) {
+            if ((!sel || !sel.size) && (!hov || !hov.size) && !hasHoverText && !hasLabels) {
                 if (fromRender && !this._voBound) this._snapshotCleanFrame(ctx);
                 return;
             }
@@ -11152,8 +11179,11 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 band = new Set(hov);
                 if (sel) for (const i of sel) band.add(i);
             }
-            this._paintSelectionHalo(ctx, pxScale, band);
+            if (band && band.size) this._paintSelectionHalo(ctx, pxScale, band);
             if (!this._exportPxScale) this._paintHoverReadout(ctx, pxScale);
+            if (hasLabels && !ctx.getSerializedSvg && typeof this._paintLabels === 'function') {
+                this._paintLabels(ctx, pxScale);
+            }
         }
 
         /** The hovered positions, from either field, or null. */
@@ -14249,12 +14279,18 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             };
 
             // Check segment length
-            if (this._surfaceLayer && typeof this._syncSurfaceForCurrentFrame === 'function') {
+            if ((this._surfaceLayer || (this._surfaceLayers && this._surfaceLayers.size > 0))
+                && typeof this._syncSurfaceForCurrentFrame === 'function') {
                 this._syncSurfaceForCurrentFrame();
             }
             const layers = (typeof window !== 'undefined') ? window.py2dmolLayers : null;
             const layersActive = !!(layers && typeof layers.hasActiveLayers === 'function' && layers.hasActiveLayers(this));
-            const hideCartoon = !!(this._surfaceLayer && this._surfaceLayer.enabled && this._surfaceLayer.hideCartoon);
+            let hideCartoon = !!(this._surfaceLayer && this._surfaceLayer.enabled && this._surfaceLayer.hideCartoon);
+            if (!hideCartoon && this._surfaceLayers && this._surfaceLayers.size > 0) {
+                for (const s of this._surfaceLayers.values()) {
+                    if (s && s.enabled && s.hideCartoon) { hideCartoon = true; break; }
+                }
+            }
             if (this.coords.length === 0 || !this.currentObjectName) {
                 clearBg();
                 if (this.useGPU === true && !this.drawMode && layersActive
@@ -14263,6 +14299,10 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                     this.gpuDrewLastFrame = true;
                     this._invalidateSelectionPreview();
                     if (overlays) this._paintOverlays(ctx, this._exportPxScale || 1, true);
+                    return;
+                }
+                if (overlays && this._labelLayers && this._labelLayers.size > 0) {
+                    this._paintOverlays(ctx, this._exportPxScale || 1, true);
                 }
                 return;
             }
@@ -14277,6 +14317,9 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 }
                 if (this.segmentIndices.length === 0) {
                     clearBg();
+                    if (overlays && this._labelLayers && this._labelLayers.size > 0) {
+                        this._paintOverlays(ctx, this._exportPxScale || 1, true);
+                    }
                     return;
                 }
             }

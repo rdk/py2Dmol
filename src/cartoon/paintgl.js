@@ -449,25 +449,29 @@ function paintCPU(cv, faces, zMin, zMax) {
 const CLIP_GLSL = `
 uniform float uClipNear, uClipFar, uClipFade;
 uniform vec2 uViewportOrg;
-// 1 inside the slab, 0 past the fade, a straight ramp between. The mirror of
-// the renderer's own clipCoverage - the two are tested against each other.
+uniform int uClipPlaneCount;
+uniform vec4 uClipPlanes[4];
+uniform vec4 uClipView;
 float clipCover(float z) {
+  if (uClipPlaneCount > 0) {
+    float peC = uClipView.w > 0.5 ? uClipView.w / max(0.1, uClipView.w - z) : 1.0;
+    vec2 pRel = (gl_FragCoord.xy - uViewportOrg) - 0.5 * uClipView.xy;
+    vec3 vPos = vec3(pRel / max(1e-6, uClipView.z * peC), z);
+    for (int i = 0; i < 4; i++) {
+      if (i >= uClipPlaneCount) break;
+      if (dot(uClipPlanes[i].xyz, vPos) + uClipPlanes[i].w < 0.0) return 0.0;
+    }
+  }
   if (uClipNear <= uClipFar) return 1.0;
   float d = min(uClipNear - z, z - uClipFar);
   if (d >= 0.0) return 1.0;
   if (uClipFade <= 0.0) return 0.0;
   return max(0.0, 1.0 + d / uClipFade);
 }
-// COVERAGE FROM TWO SOURCES, THROUGH ONE DITHER. The slab's is a function of
-// depth; a ghosted residue's is a constant it carries from the vertex stage.
-// They compose by taking the smaller - a residue at 30% inside the slab is 30%
-// covered, and one outside it is gone either way - and the pattern below is
-// unchanged, so a fade costs no second pass and no ordering.
 bool clipped(float z, float fade) {
   float c = min(clipCover(z), fade);
   if (c >= 1.0) return false;
   if (c <= 0.0) return true;
-  // Bayer 4x4, in SCREEN space so the pattern does not swim as the model turns
   const float BAYER[16] = float[16](
      0.0,  8.0,  2.0, 10.0,
     12.0,  4.0, 14.0,  6.0,
@@ -477,7 +481,6 @@ bool clipped(float z, float fade) {
   int bi = (pxy.y - (pxy.y / 4) * 4) * 4 + (pxy.x - (pxy.x / 4) * 4);
   return c < (BAYER[bi] + 0.5) / 16.0;
 }
-// ...and the old spelling, for every pass that has nothing to fade.
 bool clipped(float z) { return clipped(z, 1.0); }
 `;
 
@@ -2863,6 +2866,9 @@ function getCommonULocs(p) {
             uClipNear: uLoc(p, 'uClipNear'),
             uClipFar: uLoc(p, 'uClipFar'),
             uClipFade: uLoc(p, 'uClipFade'),
+            uClipPlaneCount: uLoc(p, 'uClipPlaneCount'),
+            uClipPlanes: uLoc(p, 'uClipPlanes[0]'),
+            uClipView: uLoc(p, 'uClipView'),
             uStateOn: uLoc(p, 'uStateOn'),
             uHoverTint: uLoc(p, 'uHoverTint'),
             uSelectTint: uLoc(p, 'uSelectTint'),
@@ -2878,7 +2884,7 @@ function getCommonULocs(p) {
 }
 function uCacheOf(p) {
     let c = p._uc;
-    if (!c) { c = new Float64Array(64); c.fill(NaN); p._uc = c; }
+    if (!c) { c = new Float64Array(72); c.fill(NaN); p._uc = c; }
     return c;
 }
 function setU1f(p, slot, loc, v) {
@@ -4659,17 +4665,52 @@ const shiftZ = () => {
 
 // The clip slab, in view space, straight from the renderer. off = near <= far.
 let clipNear = 0, clipFar = 0, clipFade = 0;
+let clipPlaneCount = 0;
+const clipPlanesArr = new Float32Array(16);
+let clipPlanesMeta = [];
 function setClipSlab(near, far, fade) {
     clipNear = (typeof near === 'number' && isFinite(near)) ? near : 0;
     clipFar = (typeof far === 'number' && isFinite(far)) ? far : 0;
     clipFade = (typeof fade === 'number' && isFinite(fade) && fade > 0) ? fade : 0;
 }
+function setClipPlanes(planesView) {
+    if (!Array.isArray(planesView) || !planesView.length) {
+        clipPlaneCount = 0;
+        clipPlanesMeta = [];
+        return;
+    }
+    const n = Math.min(4, planesView.length);
+    clipPlaneCount = n;
+    clipPlanesArr.fill(0);
+    clipPlanesMeta = [];
+    for (let i = 0; i < n; i++) {
+        const p = planesView[i];
+        const v = (p && p.v) ? p.v : p;
+        clipPlanesArr[i * 4] = Number(v[0]) || 0;
+        clipPlanesArr[i * 4 + 1] = Number(v[1]) || 0;
+        clipPlanesArr[i * 4 + 2] = Number(v[2]) || 0;
+        clipPlanesArr[i * 4 + 3] = Number(v[3]) || 0;
+        clipPlanesMeta.push({
+            v: [clipPlanesArr[i * 4], clipPlanesArr[i * 4 + 1], clipPlanesArr[i * 4 + 2], clipPlanesArr[i * 4 + 3]],
+            cap: p && p.cap !== undefined ? p.cap : 'planar',
+            capColor: p && p.capColor !== undefined ? p.capColor : null,
+        });
+    }
+}
 // ...and onto whichever program is about to draw.
-function uploadClip(prog) {
+function uploadClip(prog, clipScale) {
     const cl = getCommonULocs(prog);
     setU1f(prog, 0, cl.uClipNear, clipNear);
     setU1f(prog, 1, cl.uClipFar, clipFar);
     setU1f(prog, 2, cl.uClipFade, clipFade);
+    if (cl.uClipPlaneCount !== null) setU1i(prog, 64, cl.uClipPlaneCount, clipPlaneCount);
+    if (clipPlaneCount > 0) {
+        if (cl.uClipPlanes !== null) gl.uniform4fv(cl.uClipPlanes, clipPlanesArr);
+        if (cl.uClipView !== null) {
+            const sc = (typeof clipScale === 'number' && clipScale > 0) ? clipScale : drawScale();
+            setU4f(prog, 65, cl.uClipView, activeW, activeH, sc, isPersp() ? focalLength() : 0);
+        }
+    }
 }
 
 let viewZoom = 1;
@@ -10627,7 +10668,7 @@ function drawResident(cv, prm, prmAO) {
         setU2f(P, 62, ul.uShadeRange, 0, 1);
     }
     setU1f(P, 60, ul.uScale, drawScale());
-    uploadClip(P);
+    uploadClip(P, drawScale());
     setU1f(P, 21, ul.uPersp, isPersp() ? 1 : 0);
     setU1f(P, 22, ul.uFL, focalLength());
     setU1f(P, 23, ul.uShowRibbon, showRibbon ? 1 : 0);
@@ -10758,7 +10799,7 @@ function drawInk(cv, prm) {
         setU2f(progInk, 62, ulI.uShadeRange, 0, 1);
     }
     setU1f(progInk, 60, ulI.uScale, drawScale());
-    uploadClip(progInk);
+    uploadClip(progInk, drawScale());
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, visTex);
     setU1i(progInk, 25, ulI.uVis, 0);
@@ -13139,11 +13180,12 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
         const voVisible = !(targetInfo.mode === 'viewport-overlay' && !targetInfo.visible);
         if (voVisible) {
             const frCur = viewSpanOf(renderer, !stationDraw);
-            layerTargetFbo = layersActive ? layers.beginSceneTarget(activeW, activeH) : null;
+            setClipPlanes(renderer._viewSpaceClipPlanes ? renderer._viewSpaceClipPlanes(frCur.centre, currentRot()) : null);
+            layerTargetFbo = layersActive ? layers.beginSceneTarget(activeW, activeH, renderer, compose, clipPlanesMeta) : null;
             prm.layerZPad = layersActive ? (zr) => layers.expandZRange(renderer, zr, frCur.centre) : null;
             try {
                 drawResident(appCv, prm, aoOpts);
-                if (layersActive && layerTargetFbo && !(compose && compose.deferPresent)) {
+                if (layersActive && !(compose && compose.deferPresent)) {
                     layers.compositeAndPresent(renderer, {
                         fbo: layerTargetFbo,
                         w: activeW,
@@ -13161,6 +13203,7 @@ function renderApp(renderer, ctx, displayWidth, displayHeight, colors, compose) 
                         clearAlpha,
                         paper: PAPER,
                         clip: { near: clipNear, far: clipFar, fade: clipFade },
+                        clipPlanes: clipPlanesMeta,
                     });
                 }
             } finally {
@@ -13849,7 +13892,7 @@ function drawTube(cv, renderer, prm) {
     activeZRange = zrTube;
     gl.uniform2f(ulT.uZRange, zrTube[0], zrTube[1]);
     gl.uniform1f(ulT.uScale, (renderer._viewScale || 1) * ratio);
-    uploadClip(progTube);
+    uploadClip(progTube, (renderer._viewScale || 1) * ratio);
     gl.uniform1f(ulT.uPersp, isPersp() ? 1 : 0);
     gl.uniform1f(ulT.uFL, focalLength());
     gl.uniform1f(ulT.uRatio, ratio);
@@ -13864,7 +13907,7 @@ function drawTube(cv, renderer, prm) {
         aoPasses++;
         renderer._needsAOSettle = false;
     }
-    const useG = !dstFbo && !!gFbo && !composeZ;
+    const useG = !dstFbo && !!gFbo && !composeZ && !(prm && prm.layerZPad);
     if (wantAO) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, zFbo);
         setActiveViewport(0, 0, activeW, activeH);
@@ -14216,13 +14259,14 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
         if (!(targetInfo.mode === 'viewport-overlay' && !targetInfo.visible)) {
             const motionCoarse = isMotionCoarse(renderer, ctx, compose);
             const frT = viewSpanOf(renderer, true);
-            layerTargetFbo = layersActive ? layers.beginSceneTarget(activeW, activeH) : null;
+            setClipPlanes(renderer._viewSpaceClipPlanes ? renderer._viewSpaceClipPlanes(frT.centre, currentRot()) : null);
+            layerTargetFbo = layersActive ? layers.beginSceneTarget(activeW, activeH, renderer, compose, clipPlanesMeta) : null;
             const layerZPad = layersActive ? (zr) => layers.expandZRange(renderer, zr, frT.centre) : null;
             try {
                 if (!drawTube(appCv, renderer,
                     { outlineWidthPx: S.outlineWidthPx || 0, hasOcclusion: !!S.renderShadows,
                         displayWidth, motionCoarse, layerZPad })) return false;
-                if (layersActive && layerTargetFbo && !(compose && compose.deferPresent)) {
+                if (layersActive && !(compose && compose.deferPresent)) {
                     const ratioT = displayWidth > 0 ? activeW / displayWidth : 1;
                     layers.compositeAndPresent(renderer, {
                         fbo: layerTargetFbo,
@@ -14241,6 +14285,7 @@ function renderTubeApp(renderer, ctx, displayWidth, displayHeight, S) {
                         clearAlpha,
                         paper: PAPER,
                         clip: { near: clipNear, far: clipFar, fade: clipFade },
+                        clipPlanes: clipPlanesMeta,
                     });
                 }
             } finally {
@@ -14909,6 +14954,7 @@ function measureViewportOverlay(ensureRenderer) {
             const sy = window.scrollY || window.pageYOffset || 0;
             voLastSX = sx;
             voLastSY = sy;
+            const totalH = voH + voScratchH;
             let moved = false;
             const newlyVisible = [];
             for (const [v, s] of voSlots) {
@@ -14920,11 +14966,11 @@ function measureViewportOverlay(ensureRenderer) {
                 const cB = Math.min(voCssH, s.clipDocB - sy);
                 const vx = Math.round(left * voDprX);
                 const topPx = Math.round(top * voDprY);
-                const vy = voH - (topPx + s.vh);
+                const vy = totalH - (topPx + s.vh);
                 const scX = Math.max(0, Math.round(cL * voDprX));
                 const scX1 = Math.min(voW, Math.round(cR * voDprX));
-                const scY = Math.max(0, voH - Math.round(cB * voDprY));
-                const scY1 = Math.min(voH, voH - Math.round(cT * voDprY));
+                const scY = Math.max(voScratchH, totalH - Math.round(cB * voDprY));
+                const scY1 = Math.min(totalH, totalH - Math.round(cT * voDprY));
                 const scW = Math.max(0, scX1 - scX);
                 const scH = Math.max(0, scY1 - scY);
                 const visible = (scW > 0 && scH > 0 && s.vw <= voW && s.vh <= voH && s.cssW > 0 && s.cssH > 0);
@@ -15012,18 +15058,9 @@ function measureViewportOverlay(ensureRenderer) {
         measured.push({ v, cv, cr, ancRects });
     }
 
-    let dprX = dpr, dprY = dpr;
-    for (let i = 0; i < measured.length; i++) {
-        const { cv, cr } = measured[i];
-        if (cr.width > 0 && cr.height > 0) {
-            dprX = cv.width / cr.width;
-            dprY = cv.height / cr.height;
-            break;
-        }
-    }
-    const scaleMul = softwareGL ? Math.min(1, 1.0 / Math.max(1, dprX)) : 1;
-    const effDprX = dprX * scaleMul;
-    const effDprY = dprY * scaleMul;
+    const scaleMul = softwareGL ? Math.min(1, 1.0 / Math.max(1, dpr)) : 1;
+    const effDprX = dpr * scaleMul;
+    const effDprY = dpr * scaleMul;
     const nextW = Math.max(1, Math.round(vwCss * effDprX));
     const nextH = Math.max(1, Math.round(vhCss * effDprY));
     const totalW = Math.max(nextW, voScratchW);
@@ -15034,8 +15071,8 @@ function measureViewportOverlay(ensureRenderer) {
     for (let i = 0; i < measured.length; i++) {
         const { v, cv, cr, ancRects } = measured[i];
         const cw = cv.width, ch = cv.height;
-        const w = Math.max(1, Math.round(cw * scaleMul));
-        const h = Math.max(1, Math.round(ch * scaleMul));
+        const w = Math.max(1, Math.round(cr.width > 0 ? cr.width * effDprX : cw * scaleMul));
+        const h = Math.max(1, Math.round(cr.height > 0 ? cr.height * effDprY : ch * scaleMul));
         const left = cr.left, top = cr.top;
         let ancL = cr.left, ancT = cr.top, ancR = cr.right, ancB = cr.bottom;
         for (let k = 0; k < ancRects.length; k++) {
@@ -15981,6 +16018,8 @@ window.py2dmolCartoonGPU = {
         getClearAlpha: () => clearAlpha,
         getCopyProg: () => { ensureOccProgs(true); return progCopy; },
         getClip: () => ({ near: clipNear, far: clipFar, fade: clipFade }),
+        setClipPlanes,
+        getClipPlanes: () => clipPlanesMeta,
         CLIP_GLSL,
         GRAIN_GLSL,
         VSQUAD,
@@ -16014,6 +16053,7 @@ window.py2dmolCartoonGPU = {
         currentRot,
         isPersp,
         focalLength,
+        isSoftwareGL: () => softwareGL,
         onResetGL: (fn) => { if (typeof fn === 'function') resetCallbacks.push(fn); },
     },
     __internals: {

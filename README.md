@@ -384,8 +384,8 @@ Two bundles, differing only in the painter:
 
 | file | size | |
 | --- | --- | --- |
-| `py2Dmol.embed.min.js` | 1023 KB | WebGL2. Fast on large structures. |
-| `py2Dmol.embed.cpu.min.js` | 785 KB | 2D canvas. No WebGL2 needed, and it can export SVG. |
+| `py2Dmol.embed.min.js` | 1159 KB | WebGL2. Fast on large structures. |
+| `py2Dmol.embed.cpu.min.js` | 777 KB | 2D canvas. No WebGL2 needed, and it can export SVG. |
 
 Both carry the control panel, the save UI and the heatmap panel — a
 residue×residue plot (a PAE, a contact map, a distogram) that draws nothing

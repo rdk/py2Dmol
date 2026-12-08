@@ -1320,8 +1320,31 @@ function configure(opts) {
     return null;
 }
 
+/**
+ * Register a custom colormap LUT on window.py2dmolColormaps.
+ * Accepts color arrays, [t, color] stops, a (t) => color function, or a 1024-byte RGBA Uint8Array.
+ */
+function registerColormap(name, spec) {
+    const cm = (typeof window !== 'undefined') ? window.py2dmolColormaps : null;
+    if (!cm || typeof cm.registerColormap !== 'function') {
+        throw new Error('py2Dmol.registerColormap: parts/colormaps.js is not loaded');
+    }
+    return cm.registerColormap(name, spec);
+}
+
+function getColormap(name) {
+    const cm = (typeof window !== 'undefined') ? window.py2dmolColormaps : null;
+    return (cm && typeof cm.getColormap === 'function') ? cm.getColormap(name) : null;
+}
+
+function listColormaps() {
+    const cm = (typeof window !== 'undefined') ? window.py2dmolColormaps : null;
+    return (cm && typeof cm.listColormaps === 'function') ? cm.listColormaps() : [];
+}
+
 window.py2Dmol = {
     show, showAsync, mountGridAsync, configure,
+    registerColormap, getColormap, listColormaps,
     fetch: fetchStructure, fetchBinary: fetchBinaryStructure,
     frameFromText, framesFromText, framesFromTextAsync,
     frameFromBinary: frameFromText, framesFromBinary: framesFromText,

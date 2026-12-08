@@ -1594,6 +1594,22 @@ function _py2dmolWorkerMain() {
                 self.postMessage({ id, ok: true, mesh, transferBytes }, tfs);
                 return;
             }
+            if (msg.cmd === 'buildIsosurface') {
+                if (typeof surfaceMesher === 'undefined' || !surfaceMesher || typeof surfaceMesher.buildScalarFieldIsosurface !== 'function') {
+                    self.postMessage({ id, ok: true, needMainThread: true, reason: 'no-surface-mesher' });
+                    return;
+                }
+                const mesh = surfaceMesher.buildScalarFieldIsosurface(msg.fieldSpec, msg.opts);
+                if (!mesh) {
+                    self.postMessage({ id, ok: true, mesh: null, transferBytes: 0 });
+                    return;
+                }
+                const tfs = [mesh.positions.buffer, mesh.normalsOct.buffer, mesh.enclosure.buffer, mesh.resIds.buffer, mesh.indices.buffer];
+                let transferBytes = 0;
+                for (let i = 0; i < tfs.length; i++) transferBytes += tfs[i].byteLength;
+                self.postMessage({ id, ok: true, mesh, transferBytes }, tfs);
+                return;
+            }
             if (msg.cmd === 'projectToSurface') {
                 if (typeof surfaceMesher === 'undefined' || !surfaceMesher || typeof surfaceMesher.projectPointsToSurface !== 'function') {
                     self.postMessage({ id, ok: true, needMainThread: true, reason: 'no-surface-mesher' });
@@ -1620,6 +1636,10 @@ function _py2dmolWorkerMain() {
                     projOpts
                 );
                 if (!out || !out.values) {
+                    if (cachedW && (!msg.surfPositions || !msg.cloudPositions)) {
+                        self.postMessage({ id, ok: true, cacheMiss: true });
+                        return;
+                    }
                     self.postMessage({ id, ok: true, values: null, transferBytes: 0 });
                     return;
                 }
@@ -1673,7 +1693,7 @@ function _py2dmolWorkerMain() {
             self.postMessage({ id, ok: false, error: 'unknown cmd: ' + msg.cmd });
         } catch (err) {
             const errMsg = err && err.message ? err.message : String(err);
-            if (msg.cmd === 'buildSurface' || msg.cmd === 'projectToSurface' || (msg.cmd === 'parseAndConvert' && msg.bcifBytes)) {
+            if (msg.cmd === 'buildSurface' || msg.cmd === 'buildIsosurface' || msg.cmd === 'projectToSurface' || (msg.cmd === 'parseAndConvert' && msg.bcifBytes)) {
                 self.postMessage({ id, ok: false, error: errMsg });
             } else {
                 self.postMessage({ id, ok: true, needMainThread: true, reason: 'worker-err:' + errMsg });
@@ -1748,6 +1768,9 @@ function _createPy2dmolWorkerPool() {
     function _evictSlot(slot, errMsg, markUnavailable) {
         const idx = workers.indexOf(slot);
         if (idx >= 0) workers.splice(idx, 1);
+        for (const [k, s] of knownProjectionWorker) {
+            if (s === slot) knownProjectionWorker.delete(k);
+        }
         try { slot.worker.terminate(); } catch (_) {}
         _rejectPendingMap(slot, errMsg, markUnavailable);
     }
@@ -1799,6 +1822,7 @@ function _createPy2dmolWorkerPool() {
                     everCompleted = true;
                     stats.completed++;
                     if (msg.transferBytes) stats.transferredBytes += msg.transferBytes;
+                    if (entry.onSlot) entry.onSlot(slot);
                     entry.resolve(msg);
                 } else {
                     entry.reject(new Error(msg.error || 'worker task failed'));
@@ -1810,7 +1834,7 @@ function _createPy2dmolWorkerPool() {
                 if (!everCompleted) {
                     markBlocked(errMsg);
                 } else {
-                    _evictSlot(slot, errMsg, true);
+                    _evictSlot(slot, errMsg, false);
                     drainQueue();
                 }
             };
@@ -1823,8 +1847,11 @@ function _createPy2dmolWorkerPool() {
         }
     }
 
-    function pickIdleSlot() {
+    function pickIdleSlot(preferredSlot) {
         if (!updateSupported()) return null;
+        if (preferredSlot && workers.indexOf(preferredSlot) >= 0 && preferredSlot.active === 0) {
+            return preferredSlot;
+        }
         const limit = maxPoolSize();
         for (let i = 0; i < workers.length; i++) {
             if (workers[i].active === 0) return workers[i];
@@ -1868,7 +1895,7 @@ function _createPy2dmolWorkerPool() {
 
     function drainQueue() {
         while (taskQueue.length > 0 && updateSupported()) {
-            const slot = pickIdleSlot();
+            const slot = pickIdleSlot(taskQueue[0].preferredSlot);
             if (!slot) break;
             const entry = taskQueue.shift();
             dispatchEntry(slot, entry);
@@ -1885,7 +1912,7 @@ function _createPy2dmolWorkerPool() {
         return workers.length;
     }
 
-    function runTask(cmd, payload, transferList, timeoutMs, cancelKey) {
+    function runTask(cmd, payload, transferList, timeoutMs, cancelKey, taskOpts) {
         if (!updateSupported()) {
             const uErr = new Error(blockedReason || 'worker-unavailable');
             uErr._workerUnavailable = true;
@@ -1920,6 +1947,8 @@ function _createPy2dmolWorkerPool() {
                 transferList,
                 timeoutMs: ms,
                 cancelKey: cancelKey ? String(cancelKey) : null,
+                preferredSlot: (taskOpts && taskOpts.preferredSlot) || null,
+                onSlot: (taskOpts && typeof taskOpts.onSlot === 'function') ? taskOpts.onSlot : null,
                 resolve,
                 reject,
                 timer: null,
@@ -2004,6 +2033,7 @@ function _createPy2dmolWorkerPool() {
     }
 
     const knownProjectionKeys = new Set();
+    const knownProjectionWorker = new Map();
 
     async function parseTextAsync(text, opts, mainFallbackFn) {
         const isBin = typeof isBinaryCifInput === 'function' && isBinaryCifInput(text);
@@ -2032,7 +2062,7 @@ function _createPy2dmolWorkerPool() {
                         verifyTransfer: !!(opts && opts.verifyTransfer),
                     }, undefined, timeoutMs);
                 }
-                if (!res.needMainThread && res.frames && res.frames.length) {
+                if (!res.needMainThread && Array.isArray(res.frames)) {
                     return res.frames.map(unpackWorkerFrame);
                 }
             } catch (err) {
@@ -2074,7 +2104,8 @@ function _createPy2dmolWorkerPool() {
                 const cCopy = new Float32Array(atomData.coords);
                 const oCopy = new Int32Array(atomData.owners || []);
                 const chArr = atomData.chains || [];
-                const chCopy = (chArr instanceof Uint32Array)
+                const chCopy = (chArr instanceof Uint32Array || chArr instanceof Int32Array
+                    || (atomData.chainNames && atomData.chainNames.length > 65535))
                     ? new Uint32Array(chArr)
                     : new Uint16Array(chArr);
                 const tfs = [cCopy.buffer, oCopy.buffer, chCopy.buffer].filter((b) => b.byteLength > 0);
@@ -2100,6 +2131,72 @@ function _createPy2dmolWorkerPool() {
         return mesher ? mesher.buildGaussianSurface(atomData, opts) : null;
     }
 
+    function _cloneFieldSpecForTransfer(fieldSpec) {
+        if (!fieldSpec) return { spec: null, transfers: [] };
+        const copy = Object.assign({}, fieldSpec);
+        const transfers = [];
+        if (fieldSpec.values) {
+            const vc = new Float32Array(fieldSpec.values);
+            copy.values = vc;
+            if (vc.buffer.byteLength > 0) transfers.push(vc.buffer);
+        }
+        if (fieldSpec.points) {
+            const raw = fieldSpec.points;
+            let pc;
+            if (raw instanceof Float32Array || ArrayBuffer.isView(raw) || (Array.isArray(raw) && typeof raw[0] === 'number')) {
+                pc = new Float32Array(raw);
+            } else if (Array.isArray(raw)) {
+                pc = new Float32Array(raw.length * 3);
+                for (let i = 0; i < raw.length; i++) {
+                    const p = raw[i];
+                    if (!p) {
+                        pc[i * 3] = NaN; pc[i * 3 + 1] = NaN; pc[i * 3 + 2] = NaN;
+                        continue;
+                    }
+                    pc[i * 3] = Array.isArray(p) ? Number(p[0]) : Number(p.x);
+                    pc[i * 3 + 1] = Array.isArray(p) ? Number(p[1]) : Number(p.y);
+                    pc[i * 3 + 2] = Array.isArray(p) ? Number(p[2]) : Number(p.z);
+                }
+            }
+            if (pc) {
+                copy.points = pc;
+                if (pc.buffer.byteLength > 0) transfers.push(pc.buffer);
+            }
+        }
+        return { spec: copy, transfers };
+    }
+
+    function _sanitizeIsoOptsForWorker(opts) {
+        if (!opts || typeof opts !== 'object') return {};
+        const clean = {};
+        for (const k of Object.keys(opts)) {
+            if (k === 'points' || k === 'values' || k === 'dims' || k === 'origin' || k === 'field' || k === 'grid') continue;
+            clean[k] = opts[k];
+        }
+        return clean;
+    }
+
+    async function buildIsosurfaceAsync(fieldSpec, opts) {
+        if (!fieldSpec || !fieldSpec.values) return null;
+        const mesher = (typeof window !== 'undefined') ? window.py2dmolSurfaceMesher : null;
+        const timeoutMs = (opts && opts.workerTimeoutMs !== undefined) ? opts.workerTimeoutMs : 60000;
+        const cancelKey = (opts && opts.cancelKey) ? String(opts.cancelKey) : null;
+        if (!(opts && opts.noWorker) && updateSupported()) {
+            try {
+                const { spec, transfers } = _cloneFieldSpecForTransfer(fieldSpec);
+                const cleanOpts = _sanitizeIsoOptsForWorker(opts);
+                const res = await runTask('buildIsosurface', { fieldSpec: spec, opts: cleanOpts }, transfers, timeoutMs, cancelKey);
+                if (!res.needMainThread) return res.mesh || null;
+            } catch (err) {
+                if (err && err._workerCancelled) return null;
+                if (!_isWorkerUnavailableError(err)) throw err;
+            }
+        }
+        stats.fallbackCount++;
+        return mesher && typeof mesher.buildScalarFieldIsosurface === 'function'
+            ? mesher.buildScalarFieldIsosurface(fieldSpec, opts) : null;
+    }
+
     async function projectToSurfaceAsync(spec, opts) {
         if (!spec || !spec.cloudValues) return null;
         const mesher = (typeof window !== 'undefined') ? window.py2dmolSurfaceMesher : null;
@@ -2116,9 +2213,15 @@ function _createPy2dmolWorkerPool() {
                         surfCentre: spec.surfCentre || [0, 0, 0],
                         cloudValues: valCopy,
                         opts: opts || {},
-                    }, valCopy.buffer.byteLength > 0 ? [valCopy.buffer] : [], timeoutMs, cancelKey);
+                    }, valCopy.buffer.byteLength > 0 ? [valCopy.buffer] : [], timeoutMs, cancelKey, {
+                        preferredSlot: knownProjectionWorker.get(cacheKey) || null,
+                    });
                     if (!fastRes.needMainThread && !fastRes.cacheMiss) {
                         return fastRes.values || null;
+                    }
+                    if (fastRes.cacheMiss) {
+                        knownProjectionKeys.delete(cacheKey);
+                        knownProjectionWorker.delete(cacheKey);
                     }
                 }
                 if (spec.surfPositions && spec.cloudPositions) {
@@ -2133,7 +2236,15 @@ function _createPy2dmolWorkerPool() {
                         cloudPositions: cpCopy,
                         cloudValues: valCopy,
                         opts: opts || {},
-                    }, tfs, timeoutMs, cancelKey);
+                    }, tfs, timeoutMs, cancelKey, {
+                        preferredSlot: knownProjectionWorker.get(cacheKey) || null,
+                        onSlot: (s) => {
+                            if (cacheKey) {
+                                if (knownProjectionWorker.size > 16) knownProjectionWorker.clear();
+                                knownProjectionWorker.set(cacheKey, s);
+                            }
+                        },
+                    });
                     if (!res.needMainThread) {
                         if (cacheKey) {
                             if (knownProjectionKeys.size > 12) knownProjectionKeys.clear();
@@ -2163,6 +2274,7 @@ function _createPy2dmolWorkerPool() {
         }
         stats.activeWorkers = 0;
         knownProjectionKeys.clear();
+        knownProjectionWorker.clear();
         if (blobUrl) {
             try { URL.revokeObjectURL(blobUrl); } catch (_) {}
             blobUrl = null;
@@ -2177,6 +2289,7 @@ function _createPy2dmolWorkerPool() {
         parseTextAsync,
         computeGeometryAsync,
         buildSurfaceAsync,
+        buildIsosurfaceAsync,
         projectToSurfaceAsync,
         terminate,
         getStats: () => Object.assign({}, stats, { poolSize: workers.length }),

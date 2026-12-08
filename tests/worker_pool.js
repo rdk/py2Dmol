@@ -631,5 +631,100 @@ function bcifStrCol(name, strs, IntDataType, literalQuestionMark) {
         passed++;
     }
 
-    console.log(`worker_pool.js: ${passed}/7 checks OK`);
+    // 8. IDW projection cache-miss fallback on changed options & Int32Array >65535 chains in buildSurfaceAsync
+    {
+        const envP = loadEnv('ok');
+        const surfPositions = new Float32Array([0, 0, 0, 10, 0, 0]);
+        const cloudPositions = new Float32Array([0, 0, 0, 11, 0, 0]);
+        const cloudValues = new Float32Array([0.2, 0.9]);
+        // First projection warms worker cache for cacheKey='idw-k1' with cutoff=20
+        const vWide = await envP.py2dmolWorkers.projectToSurfaceAsync({
+            cacheKey: 'idw-k1',
+            surfPositions,
+            surfCentre: [0, 0, 0],
+            cloudPositions,
+            cloudValues,
+        }, { cutoff: 20.0, power: 1.0, maxNeighbors: 4 });
+        assert(vWide && vWide.length === 2 && vWide[0] > 0.21, `wide IDW incorporates far neighbor (got ${vWide && vWide[0]})`);
+
+        // Second call changes IDW options AND omits surfPositions/cloudPositions -> must NOT return stale cached weights
+        const vMissNoGeom = await envP.py2dmolWorkers.projectToSurfaceAsync({
+            cacheKey: 'idw-k1',
+            surfCentre: [0, 0, 0],
+            cloudValues,
+        }, { cutoff: 2.0, power: 2.0, maxNeighbors: 4 });
+        assert.strictEqual(vMissNoGeom, null, 'changed IDW options without geometry returns null via cacheMiss instead of stale weights');
+
+        // Calling again with full geometry & changed IDW options recomputes accurately
+        const vTight = await envP.py2dmolWorkers.projectToSurfaceAsync({
+            cacheKey: 'idw-k1',
+            surfPositions,
+            surfCentre: [0, 0, 0],
+            cloudPositions,
+            cloudValues,
+        }, { cutoff: 2.0, power: 2.0, maxNeighbors: 4 });
+        assert(vTight && vTight.length === 2 && Math.abs(vTight[0] - 0.2) < 1e-4,
+            `changed IDW options with geometry recomputes tight cutoff accurately (got ${vTight && vTight[0]})`);
+
+        // buildSurfaceAsync preserves >65535 Int32Array chain IDs in worker copy without 16-bit truncation
+        const bigCoords = [];
+        for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) bigCoords.push(x, y, z);
+        const chains32 = new Int32Array([0, 70000, 70001, 70002, 0, 70000, 70001, 70002]);
+        const chainNames = new Array(70003).fill('A');
+        chainNames[70000] = 'BIG';
+        const bigMesh = await envP.py2dmolWorkers.buildSurfaceAsync({
+            coords: new Float32Array(bigCoords),
+            owners: chains32,
+            chains: chains32,
+            chainNames,
+        }, { sigma: 1.0, iso: 0.7, spacing: 0.55, adaptSmall: false });
+        assert(bigMesh && bigMesh.vertexCount > 10, 'buildSurfaceAsync handles Int32Array chain IDs > 65535 cleanly');
+        envP.py2dmolWorkers.terminate();
+        console.log('PASS IDW cache-miss fallback on changed options & Int32Array >65535 chains');
+        passed++;
+    }
+
+    // 9. Empty valid CIF returns [] without main fallback, and cacheMiss deletes knownProjectionKeys
+    {
+        const envEmpty = loadEnv('ok');
+        const OrigWE = envEmpty.Worker;
+        let cacheOnlyQueries = 0;
+        envEmpty.Worker = function EmptyCifWorker(url) {
+            const w = new OrigWE(url);
+            const origPost = w.postMessage;
+            w.postMessage = (m, t) => {
+                if (m && m.cmd === 'parseAndConvert') {
+                    setTimeout(() => {
+                        if (w.onmessage) w.onmessage({ data: { id: m.id, ok: true, frames: [], needMainThread: false } });
+                    }, 0);
+                    return;
+                }
+                if (m && m.cmd === 'projectToSurface' && !m.surfPositions) {
+                    cacheOnlyQueries++;
+                }
+                origPost.call(w, m, t);
+            };
+            return w;
+        };
+        let emptyFallbackCalled = 0;
+        const emptyRes = await envEmpty.py2dmolWorkers.parseTextAsync('data_empty\n', { format: 'cif' }, () => { emptyFallbackCalled++; return ['fallback']; });
+        assert.strictEqual(Array.from(emptyRes).length, 0, 'empty valid CIF returns [] cleanly');
+        assert.strictEqual(emptyFallbackCalled, 0, 'empty valid CIF does not trigger main-thread fallback');
+
+        const sp = new Float32Array([0, 0, 0]);
+        const cp = new Float32Array([0, 0, 0, 5, 0, 0]);
+        const cv = new Float32Array([0.1, 0.9]);
+        await envEmpty.py2dmolWorkers.projectToSurfaceAsync({ cacheKey: 'k-miss', surfPositions: sp, surfCentre: [0, 0, 0], cloudPositions: cp, cloudValues: cv }, { cutoff: 10 });
+        const miss1 = await envEmpty.py2dmolWorkers.projectToSurfaceAsync({ cacheKey: 'k-miss', surfCentre: [0, 0, 0], cloudValues: cv }, { cutoff: 2 });
+        assert.strictEqual(miss1, null);
+        const beforeSecondNoGeom = cacheOnlyQueries;
+        const miss2 = await envEmpty.py2dmolWorkers.projectToSurfaceAsync({ cacheKey: 'k-miss', surfCentre: [0, 0, 0], cloudValues: cv }, { cutoff: 2 });
+        assert.strictEqual(miss2, null);
+        assert.strictEqual(cacheOnlyQueries, beforeSecondNoGeom, 'cacheMiss clears knownProjectionKeys so geometryless retry skips worker round-trip');
+        envEmpty.py2dmolWorkers.terminate();
+        console.log('PASS empty CIF fast-path & cacheMiss knownProjectionKeys cleanup');
+        passed++;
+    }
+
+    console.log(`worker_pool.js: ${passed}/9 checks OK`);
 })();

@@ -15,10 +15,14 @@
 let _nextCloudSeq = 1;
 
 function _clamp01(v) {
-    return Math.max(0, Math.min(1, v));
+    return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
 }
 
 function _parseRgba255(c, fallback) {
+    const cm = (typeof window !== 'undefined') ? window.py2dmolColormaps : null;
+    if (cm && typeof cm.parseRgba255 === 'function') {
+        return cm.parseRgba255(c, fallback || [92, 184, 255, 255]);
+    }
     if (Array.isArray(c) && c.length >= 3) {
         const s = (c[0] <= 1 && c[1] <= 1 && c[2] <= 1) ? 255 : 1;
         const a = c.length >= 4 ? (c[3] <= 1 ? c[3] * 255 : c[3]) : 255;
@@ -38,6 +42,32 @@ function _parseRgba255(c, fallback) {
         }
     }
     return fallback || [92, 184, 255, 255];
+}
+
+function _normScalarOpacity(raw, prevVal) {
+    const cm = (typeof window !== 'undefined') ? window.py2dmolColormaps : null;
+    if (cm && typeof cm.normScalarOpacity === 'function') return cm.normScalarOpacity(raw, prevVal);
+    if (raw === undefined) return prevVal ? Object.assign({}, prevVal) : null;
+    if (raw === null || raw === false) return null;
+    if (typeof raw === 'object' && !Array.isArray(raw)) {
+        const base = prevVal || { min: 0.0, max: 1.0, vmin: null, vmax: null, power: 1.0, discardBelow: null, reverse: false };
+        return {
+            min: typeof raw.min === 'number' && Number.isFinite(raw.min) ? _clamp01(raw.min) : base.min,
+            max: typeof raw.max === 'number' && Number.isFinite(raw.max) ? _clamp01(raw.max) : base.max,
+            vmin: typeof raw.vmin === 'number' && Number.isFinite(raw.vmin) ? raw.vmin : base.vmin,
+            vmax: typeof raw.vmax === 'number' && Number.isFinite(raw.vmax) ? raw.vmax : base.vmax,
+            power: typeof raw.power === 'number' && Number.isFinite(raw.power) && raw.power > 0 ? raw.power : base.power,
+            discardBelow: raw.discardBelow === null || raw.discardBelow === false ? null
+                : (typeof raw.discardBelow === 'number' && Number.isFinite(raw.discardBelow) ? raw.discardBelow : base.discardBelow),
+            reverse: raw.reverse !== undefined ? !!raw.reverse : base.reverse,
+        };
+    }
+    return null;
+}
+
+function _normSlotKey(id) {
+    if (typeof id === 'string') return id.trim() || 'default';
+    return (id !== undefined && id !== null && String(id).trim()) || 'default';
 }
 
 function _defaultCategoryColor(idx) {
@@ -178,7 +208,9 @@ function _packColorsRGBA(src, n) {
         ? (src.length >= n * 4 ? 4 : 3) : 0;
     if (stride > 0) {
         let isUnit = true;
-        for (let i = 0; i < Math.min(src.length, 48); i++) if (src[i] > 1) { isUnit = false; break; }
+        for (let i = 0, lim = Math.min(src.length, n * stride); i < lim; i++) {
+            if (src[i] > 1) { isUnit = false; break; }
+        }
         const s = isUnit ? 255 : 1;
         for (let i = 0; i < n; i++) {
             const p = i * stride, q = i * 4;
@@ -216,37 +248,16 @@ function _ensureCloudSpatialGrid(cloud) {
     return cloud.grid;
 }
 
-function _unprojectRay(renderer, xCss, yCss) {
-    const vs = renderer.viewerState || {};
-    const R = vs.rotation || [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-    let dw = renderer.displayWidth || renderer.width || 600;
-    let dh = renderer.displayHeight || renderer.height || 600;
-    if (renderer.canvas && typeof renderer.canvas.getBoundingClientRect === 'function') {
-        const rect = renderer.canvas.getBoundingClientRect();
-        if (rect && rect.width > 1 && rect.height > 1) { dw = rect.width; dh = rect.height; }
-    }
-    const obj = renderer.currentObjectName && renderer.objectsData ? renderer.objectsData[renderer.currentObjectName] : null;
-    const c = vs.center
-        || (typeof renderer._computeViewCentre === 'function' ? renderer._computeViewCentre(obj) : null)
-        || (obj && obj.center ? { x: obj.center[0], y: obj.center[1], z: obj.center[2] } : { x: 0, y: 0, z: 0 });
-    const ext = (typeof vs.extent === 'number' && vs.extent > 0) ? vs.extent : ((obj && obj.maxExtent) || 30);
-    const asp = vs.extentAspect || { x: 1, y: 1 };
-    const halfX = ext * asp.x, halfY = ext * asp.y;
-    const zoom = (typeof vs.zoom === 'number' && vs.zoom > 0) ? vs.zoom : 1.0;
-    const sc = (typeof renderer._viewportScale === 'function')
-        ? renderer._viewportScale(dw, dh, obj)
-        : ((typeof renderer._viewScale === 'number' && renderer._viewScale > 0)
-            ? renderer._viewScale
-            : Math.min((dw * 0.85) / (halfX * 2), (dh * 0.85) / (halfY * 2)) * zoom);
-    const ortho = (typeof vs.ortho === 'number') ? vs.ortho : 0.5;
-    const fl = (typeof vs.focalLength === 'number' && vs.focalLength > 0) ? vs.focalLength : 200;
-    const persp = ortho < 1;
-
-    const nx = (xCss - dw * 0.5) / (sc || 1);
-    const ny = -(yCss - dh * 0.5) / (sc || 1);
-
+function _unprojectRay(renderer, xCss, yCss, minZStart) {
+    const camApi = (typeof window !== 'undefined') ? window.py2dmolCamera : null;
+    if (!camApi || typeof camApi.computeProjectionBasis !== 'function') return null;
+    const b = camApi.computeProjectionBasis(renderer);
+    if (!b) return null;
+    const { dw, dh, R, center: c, sc, ext, persp, fl } = b;
+    const nx = (xCss - dw * 0.5) / sc;
+    const ny = -(yCss - dh * 0.5) / sc;
     let oxView, oyView, ozView, dxView, dyView, dzView;
-    const zStart = Math.max(ext * 8, 1000);
+    const zStart = Math.max(ext * 8, 1000, minZStart || 0);
     if (persp) {
         oxView = 0; oyView = 0; ozView = fl;
         const len = Math.hypot(nx, ny, -fl) || 1;
@@ -255,18 +266,6 @@ function _unprojectRay(renderer, xCss, yCss) {
         oxView = nx; oyView = ny; ozView = zStart;
         dxView = 0; dyView = 0; dzView = -1;
     }
-
-    // View-to-world transform: v_world = center + R^T * v_view
-    const toWorldPos = (vx, vy, vz) => [
-        c.x + R[0][0] * vx + R[1][0] * vy + R[2][0] * vz,
-        c.y + R[0][1] * vx + R[1][1] * vy + R[2][1] * vz,
-        c.z + R[0][2] * vx + R[1][2] * vy + R[2][2] * vz,
-    ];
-    const toWorldDir = (vx, vy, vz) => [
-        R[0][0] * vx + R[1][0] * vy + R[2][0] * vz,
-        R[0][1] * vx + R[1][1] * vy + R[2][1] * vz,
-        R[0][2] * vx + R[1][2] * vy + R[2][2] * vz,
-    ];
     return {
         R,
         center: c,
@@ -274,9 +273,17 @@ function _unprojectRay(renderer, xCss, yCss) {
         zStart,
         persp,
         fl,
-        worldOrigin: toWorldPos(oxView, oyView, ozView),
-        worldDir: toWorldDir(dxView, dyView, dzView),
-        ext: Math.max(ext, 40),
+        worldOrigin: [
+            c.x + R[0][0] * oxView + R[1][0] * oyView + R[2][0] * ozView,
+            c.y + R[0][1] * oxView + R[1][1] * oyView + R[2][1] * ozView,
+            c.z + R[0][2] * oxView + R[1][2] * oyView + R[2][2] * ozView,
+        ],
+        worldDir: [
+            R[0][0] * dxView + R[1][0] * dyView + R[2][0] * dzView,
+            R[0][1] * dxView + R[1][1] * dyView + R[2][1] * dzView,
+            R[0][2] * dxView + R[1][2] * dyView + R[2][2] * dzView,
+        ],
+        ext,
     };
 }
 
@@ -360,7 +367,7 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
     name: 'pointcloud',
     proto: {
         setPointCloud(id, spec = {}) {
-            const key = String(id || 'default');
+            const key = _normSlotKey(id);
             if (!spec || spec === false) {
                 this.removePointCloud(key);
                 return null;
@@ -384,8 +391,9 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
                     channels[name] = _sanitizeScalarChannel(spec.channels[name], count);
                 }
             }
-            if (spec.values && !channels.default) {
-                channels[spec.channel || 'default'] = _sanitizeScalarChannel(spec.values, count);
+            const defCh = spec.channel || 'default';
+            if (spec.values && !channels[defCh]) {
+                channels[defCh] = _sanitizeScalarChannel(spec.values, count);
             }
             const categories = Object.create(null);
             if (spec.categories && typeof spec.categories === 'object') {
@@ -458,8 +466,10 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
                 colorMode,
                 solidColor: [sc[0] / 255, sc[1] / 255, sc[2] / 255],
                 colormap: typeof spec.colormap === 'string' ? spec.colormap : 'viridis',
+                reverse: !!spec.reverse,
                 vmin,
                 vmax,
+                scalarOpacity: _normScalarOpacity(spec.scalarOpacity !== undefined ? spec.scalarOpacity : spec.opacityByScalar, null),
                 opacity,
                 depthMode: spec.depthMode === 'front' ? 'front' : 'scene',
                 space: spec.space === 'view' ? 'view' : 'world',
@@ -480,10 +490,14 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
             return this.getPointCloudSummary(key);
         },
 
-        updatePointCloudStyle(id, partial = {}) {
-            if (!this._pointLayers) return false;
-            const rec = this._pointLayers.get(String(id || 'default'));
+        updatePointCloudStyle(idOrPartial, maybePartial = {}) {
+            if (!this._pointLayers || this._pointLayers.size === 0) return false;
+            const hasExplicitId = typeof idOrPartial === 'string';
+            const key = hasExplicitId ? _normSlotKey(idOrPartial) : 'default';
+            const rec = this._pointLayers.get(key)
+                || (!hasExplicitId && this._pointLayers.size === 1 ? this._pointLayers.values().next().value : null);
             if (!rec) return false;
+            const partial = (hasExplicitId ? maybePartial : idOrPartial) || {};
             if (typeof partial.shape === 'string') rec.shape = partial.shape;
             if (typeof partial.opacity === 'number' && Number.isFinite(partial.opacity)) rec.opacity = _clamp01(partial.opacity);
             if (typeof partial.radius === 'number' && Number.isFinite(partial.radius) && partial.radius > 0) {
@@ -500,6 +514,7 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
                 rec.solidColor = [sc[0] / 255, sc[1] / 255, sc[2] / 255];
             }
             if (typeof partial.colormap === 'string') rec.colormap = partial.colormap;
+            if (partial.reverse !== undefined) rec.reverse = !!partial.reverse;
             if (typeof partial.activeChannel === 'string' && rec.channels[partial.activeChannel]) {
                 rec.activeChannel = partial.activeChannel;
                 if (partial.vmin === undefined) rec.vmin = rec.channels[partial.activeChannel].min;
@@ -516,6 +531,8 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
             }
             if (typeof partial.vmin === 'number' && Number.isFinite(partial.vmin)) rec.vmin = partial.vmin;
             if (typeof partial.vmax === 'number' && Number.isFinite(partial.vmax)) rec.vmax = partial.vmax;
+            const nextSo = partial.scalarOpacity !== undefined ? partial.scalarOpacity : partial.opacityByScalar;
+            if (nextSo !== undefined) rec.scalarOpacity = _normScalarOpacity(nextSo, rec.scalarOpacity);
             if (partial.depthMode === 'front' || partial.depthMode === 'scene') rec.depthMode = partial.depthMode;
             if (partial.space === 'view' || partial.space === 'world') rec.space = partial.space;
             if (partial.visible !== undefined) rec.visible = !!partial.visible;
@@ -526,7 +543,7 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
 
         setPointCloudCategoryState(id, updates = {}) {
             if (!this._pointLayers) return false;
-            const rec = this._pointLayers.get(String(id || 'default'));
+            const rec = this._pointLayers.get(_normSlotKey(id));
             if (!rec) return false;
             const catName = (updates && updates.categoryName) || rec.activeCategory;
             const cat = catName ? rec.categories[catName] : null;
@@ -535,13 +552,17 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
             const colMap = (updates && updates.colors) || null;
             if (visMap) {
                 for (const k of Object.keys(visMap)) {
-                    const slot = cat.slotById.get(Number(k) | 0);
+                    const num = Number(k);
+                    if (!Number.isFinite(num)) continue;
+                    const slot = cat.slotById.get(Math.trunc(num));
                     if (slot !== undefined) cat.visible[slot] = visMap[k] === false ? 0 : 1;
                 }
             }
             if (colMap) {
                 for (const k of Object.keys(colMap)) {
-                    const slot = cat.slotById.get(Number(k) | 0);
+                    const num = Number(k);
+                    if (!Number.isFinite(num)) continue;
+                    const slot = cat.slotById.get(Math.trunc(num));
                     if (slot !== undefined) {
                         const rgba = _parseRgba255(colMap[k], _defaultCategoryColor(slot));
                         cat.paletteRGBA[slot * 4] = rgba[0];
@@ -559,13 +580,19 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
 
         removePointCloud(id) {
             if (!this._pointLayers) return false;
-            const key = String(id || 'default');
+            const key = _normSlotKey(id);
             const existed = this._pointLayers.delete(key);
             if (!existed) return false;
             const layers = (typeof window !== 'undefined') ? window.py2dmolLayers : null;
             if (layers && typeof layers.releaseCloud === 'function') layers.releaseCloud(this, key);
-            if ((!this._surfaceLayer || !this._surfaceLayer.enabled) && this._pointLayers.size === 0 && layers && typeof layers.releaseOwner === 'function') {
-                layers.releaseOwner(this);
+            if (layers && typeof layers.releaseOwnerIfEmpty === 'function') {
+                layers.releaseOwnerIfEmpty(this);
+            } else {
+                const hasSurf = !!(this._surfaceLayers ? this._surfaceLayers.size > 0 : (this._surfaceLayer && this._surfaceLayer.enabled));
+                const hasShapes = !!(this._shapeLayers && this._shapeLayers.size > 0);
+                if (!hasSurf && !hasShapes && this._pointLayers.size === 0 && layers && typeof layers.releaseOwner === 'function') {
+                    layers.releaseOwner(this);
+                }
             }
             this.render('pointcloud-remove');
             return true;
@@ -578,7 +605,7 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
                 for (const [k] of this._pointLayers) all[k] = this.getPointCloudSummary(k);
                 return all;
             }
-            const rec = this._pointLayers.get(String(id));
+            const rec = this._pointLayers.get(_normSlotKey(id));
             if (!rec) return null;
             const chInfo = {};
             for (const cn of Object.keys(rec.channels)) {
@@ -614,22 +641,30 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
                 activeCategory: rec.activeCategory,
                 filterChannel: rec.filterChannel,
                 filterRange: rec.filterRange,
+                colormap: rec.colormap,
+                reverse: !!rec.reverse,
                 vmin: rec.vmin,
                 vmax: rec.vmax,
+                scalarOpacity: rec.scalarOpacity ? Object.assign({}, rec.scalarOpacity) : null,
                 channels: chInfo,
                 categories: catInfo,
             };
         },
 
         async projectPointCloudToSurface(id, channel, opts = {}) {
-            const surf = this._surfaceLayer;
-            const rec = this._pointLayers ? this._pointLayers.get(String(id || 'default')) : null;
+            const targetSurfId = (opts && opts.surfaceId !== undefined) ? String(opts.surfaceId) : 'default';
+            const surf = (this._surfaceLayers && (
+                this._surfaceLayers.get(targetSurfId)
+                || (opts.surfaceId === undefined && this._surfaceLayers.size === 1 ? this._surfaceLayers.values().next().value : null)
+            )) || this._surfaceLayer;
+            const rec = this._pointLayers ? this._pointLayers.get(_normSlotKey(id)) : null;
             if (!surf || !surf.enabled || !rec) return null;
             const chName = channel || rec.activeChannel || Object.keys(rec.channels)[0];
             const ch = chName ? rec.channels[chName] : null;
             if (!ch) return null;
 
-            const pGen = (this._projGen = (this._projGen || 0) + 1);
+            const surfKey = surf.id || 'default';
+            const pGen = (surf._projGen = (surf._projGen || 0) + 1);
             surf.projection = {
                 cloudId: rec.id,
                 channel: chName,
@@ -640,6 +675,14 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
                 vmax: typeof opts.vmax === 'number' ? opts.vmax : ch.max,
             };
             if (opts.colormap) surf.colormap = opts.colormap;
+            if (opts.reverse !== undefined) surf.reverse = !!opts.reverse;
+            const nextSo = opts.scalarOpacity !== undefined ? opts.scalarOpacity : opts.opacityByScalar;
+            if (nextSo !== undefined) {
+                const cm = (typeof window !== 'undefined') ? window.py2dmolColormaps : null;
+                if (cm && typeof cm.normScalarOpacity === 'function') {
+                    surf.scalarOpacity = cm.normScalarOpacity(nextSo, surf.scalarOpacity);
+                }
+            }
             surf.colorMode = 'scalar';
             surf.vmin = surf.projection.vmin;
             surf.vmax = surf.projection.vmax;
@@ -664,22 +707,23 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
             let vals = null;
             if (!(opts && opts.sync) && workers && typeof workers.projectToSurfaceAsync === 'function' && workers.isSupported()) {
                 const workerProjOpts = Object.assign({}, opts, {
-                    cancelKey: 'proj:' + (this.viewerId || 'default'),
+                    cancelKey: 'proj:' + (this.viewerId || 'default') + ':' + surfKey,
                 });
                 vals = await workers.projectToSurfaceAsync(projSpec, workerProjOpts);
             } else if (mesher && typeof mesher.projectPointsToSurface === 'function') {
                 const res = mesher.projectPointsToSurface(surf.mesh.positions, surf.mesh.centre, rec.positions, ch.values, opts);
                 vals = res ? res.values : null;
             }
-            if (this._disposed || pGen !== this._projGen || !this._surfaceLayer || !this._surfaceLayer.projection) return null;
+            const curSurf = (this._surfaceLayers && this._surfaceLayers.get(surfKey)) || (surfKey === 'default' ? this._surfaceLayer : null);
+            if (this._disposed || curSurf !== surf || pGen !== surf._projGen || !surf.projection) return null;
             if (!vals) return null;
             const valid = new Uint8Array(vals.length);
             for (let i = 0; i < vals.length; i++) valid[i] = Number.isFinite(vals[i]) ? 255 : 0;
-            this._surfaceLayer.projection.vals = vals;
-            this._surfaceLayer.projection.valid = valid;
-            this._surfaceLayer.version = (this._surfaceLayer.version || 0) + 1;
+            surf.projection.vals = vals;
+            surf.projection.valid = valid;
+            surf.version = (surf.version || 0) + 1;
             this.render('surface-projection');
-            return { values: vals, valid, vmin: this._surfaceLayer.vmin, vmax: this._surfaceLayer.vmax };
+            return { values: vals, valid, vmin: surf.vmin, vmax: surf.vmax };
         },
 
         /**
@@ -689,10 +733,28 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
          */
         pickPointCloud(xCss, yCss, opts = {}) {
             if (!this._pointLayers || this._pointLayers.size === 0) return null;
-            const targetId = opts && opts.cloudId !== undefined ? String(opts.cloudId) : null;
+            const targetId = opts && opts.cloudId !== undefined ? _normSlotKey(opts.cloudId) : null;
             const minPickPx = (opts && typeof opts.minPickPx === 'number' && Number.isFinite(opts.minPickPx)) ? opts.minPickPx : 3;
-            const ray = _unprojectRay(this, Number(xCss), Number(yCss));
+            const pickRadScale = (opts && typeof opts.pickRadiusScale === 'number' && Number.isFinite(opts.pickRadiusScale) && opts.pickRadiusScale > 0)
+                ? opts.pickRadiusScale : 1.0;
+            let maxCloudReach = 0;
+            for (const [cid, cloud] of this._pointLayers) {
+                if (!cloud.visible || (targetId && cid !== targetId) || cloud.space !== 'world') continue;
+                if (!cloud.bounds) cloud.bounds = _computeCloudBounds(cloud.positions, cloud.radii, cloud.radius, cloud.sizeScale);
+                const bnd = cloud.bounds;
+                if (!Number.isFinite(bnd.minX)) continue;
+                const d = Math.hypot(
+                    Math.max(Math.abs(bnd.minX), Math.abs(bnd.maxX)),
+                    Math.max(Math.abs(bnd.minY), Math.abs(bnd.maxY)),
+                    Math.max(Math.abs(bnd.minZ), Math.abs(bnd.maxZ))
+                ) + bnd.maxRad * pickRadScale;
+                if (d > maxCloudReach) maxCloudReach = d;
+            }
+            const ray = _unprojectRay(this, Number(xCss), Number(yCss), maxCloudReach * 2 + 100);
+            if (!ray) return null;
+            const hasClipAccepts = typeof this.clipAccepts === 'function';
             const clipOn = typeof this.clipSlabOn === 'function' ? this.clipSlabOn() : false;
+            const clipPlanesOn = typeof this.clipPlanesOn === 'function' ? this.clipPlanesOn() : false;
             const clipNear = this.clipNear, clipFar = this.clipFar;
             const ro = ray.worldOrigin, rd = ray.worldDir, R = ray.R, ctr = ray.center;
             let best = null;
@@ -700,23 +762,29 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
             let bestExact = false;
             let bestDist = Infinity;
 
-            const recordCandidate = (cid, cloud, pi, fCh, hasFilter, fLo, fHi, cat, isFront) => {
+            const recordCandidate = (cid, cloud, pi, fCh, hasFilter, fLo, fHi, vCh, soCut, cat, isFront) => {
                 if (hasFilter) {
                     const fv = fCh.values[pi];
                     if (!(fv >= fLo && fv <= fHi)) return;
                 }
+                if (soCut !== null) {
+                    const sv = vCh ? vCh.values[pi] : 0;
+                    if (!Number.isFinite(sv) || sv < soCut) return;
+                }
+                if (cloud.colorMode === 'colors' && cloud.colors && cloud.colors[pi * 4 + 3] <= 1) return;
                 if (cat) {
                     const slot = cat.pointSlots[pi] | 0;
                     if (!cat.visible[slot]) return;
                 }
                 const p3 = pi * 3;
                 const px = cloud.positions[p3], py = cloud.positions[p3 + 1], pz = cloud.positions[p3 + 2];
+                if (clipPlanesOn && !this.clipPlanesAccept(px, py, pz)) return;
                 const dxC = px - ctr.x, dyC = py - ctr.y, dzC = pz - ctr.z;
                 const vz = R[2][0] * dxC + R[2][1] * dyC + R[2][2] * dzC;
-                if (clipOn && (vz > clipNear || vz < clipFar)) return;
+                if (hasClipAccepts ? !this.clipAccepts(vz) : (clipOn && (vz > clipNear || vz < clipFar))) return;
                 if (ray.persp && (ray.fl - vz) <= 0.1) return;
                 const pe = ray.persp ? ray.fl / (ray.fl - vz) : 1.0;
-                const pr = (cloud.radii ? cloud.radii[pi] : cloud.radius) * cloud.sizeScale;
+                const pr = (cloud.radii ? cloud.radii[pi] : cloud.radius) * cloud.sizeScale * pickRadScale;
                 const rPick = Math.max(pr, minPickPx / Math.max(1e-4, ray.sc * pe));
                 const tHit = _raySphereHitViewT(ro[0], ro[1], ro[2], rd[0], rd[1], rd[2], px, py, pz, rPick);
                 if (tHit < 0) return;
@@ -776,7 +844,8 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
                     minPe = Math.max(0.15, Math.min(1.0, ray.fl / Math.max(0.1, ray.fl - minVz)));
                 }
                 const pxMargin = minPickPx / Math.max(1e-4, ray.sc * minPe);
-                const pad = bnd.maxRad + pxMargin + 1.0;
+                const scaledMaxRad = bnd.maxRad * pickRadScale;
+                const pad = scaledMaxRad + pxMargin + 1.0;
                 const hitRange = _rayAabbInterval(
                     ro[0], ro[1], ro[2], rd[0], rd[1], rd[2],
                     bnd.minX - pad, bnd.minY - pad, bnd.minZ - pad,
@@ -787,14 +856,22 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
                 const fCh = cloud.filterChannel ? cloud.channels[cloud.filterChannel] : null;
                 const hasFilter = !!(fCh && Array.isArray(cloud.filterRange) && cloud.filterRange.length >= 2);
                 const [fLo, fHi] = hasFilter ? _computeFilterBounds(cloud) : [-1e30, 1e30];
+                const soCut = (cloud.colorMode === 'scalar' && cloud.scalarOpacity && cloud.scalarOpacity.discardBelow != null)
+                    ? Number(cloud.scalarOpacity.discardBelow) : null;
+                const vCh = (soCut !== null && cloud.activeChannel) ? cloud.channels[cloud.activeChannel] : null;
                 const cat = cloud.activeCategory ? cloud.categories[cloud.activeCategory] : null;
                 const isFront = cloud.depthMode === 'front';
 
                 const grid = _ensureCloudSpatialGrid(cloud);
-                if (!grid) continue;
+                if (!grid) {
+                    for (let pi = 0; pi < cloud.count; pi++) {
+                        recordCandidate(cid, cloud, pi, fCh, hasFilter, fLo, fHi, vCh, soCut, cat, isFront);
+                    }
+                    continue;
+                }
                 const h = grid.cellSize;
                 const inv = grid.invCell;
-                const padCells = Math.max(1, Math.ceil((bnd.maxRad + pxMargin) * inv));
+                const padCells = Math.max(1, Math.ceil((scaledMaxRad + pxMargin) * inv));
                 const tStart = Math.max(0, hitRange[0]);
                 const tEnd = hitRange[1];
                 const span = Math.max(0, tEnd - tStart);
@@ -806,7 +883,7 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
                 if (padCells > 3 || estLookups > cloud.count * 2) {
                     const nPts = cloud.count;
                     for (let pi = 0; pi < nPts; pi++) {
-                        recordCandidate(cid, cloud, pi, fCh, hasFilter, fLo, fHi, cat, isFront);
+                        recordCandidate(cid, cloud, pi, fCh, hasFilter, fLo, fHi, vCh, soCut, cat, isFront);
                     }
                     continue;
                 }
@@ -844,7 +921,7 @@ function _raySphereHitViewT(ox, oy, oz, dx, dy, dz, px, py, pz, r) {
                                     const pi = list[m];
                                     if (testedPts.has(pi)) continue;
                                     testedPts.add(pi);
-                                    recordCandidate(cid, cloud, pi, fCh, hasFilter, fLo, fHi, cat, isFront);
+                                    recordCandidate(cid, cloud, pi, fCh, hasFilter, fLo, fHi, vCh, soCut, cat, isFront);
                                 }
                             }
                         }

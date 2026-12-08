@@ -48,14 +48,19 @@ vm.runInContext([
     L.topFunction('halfSpanOf'),
     L.topFunction('setViewSpan'),
 ].join('\n'), sandbox);
+vm.runInContext(fs.readFileSync('src/parts/colormaps.js', 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync('src/parts/pointcloud.js', 'utf8'), sandbox);
+vm.runInContext(fs.readFileSync('src/parts/clip.js', 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync('src/parts/orient.js', 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync('src/parts/camera.js', 'utf8'), sandbox);
+vm.runInContext(fs.readFileSync('src/parts/labels.js', 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync('src/parts/embed.js', 'utf8'), sandbox);
 
 function makeMockRenderer() {
     const camPart = sandbox.window.py2dmolMolParts.find((p) => p.name === 'camera');
     const pcPart = sandbox.window.py2dmolMolParts.find((p) => p.name === 'pointcloud');
+    const clipPart = sandbox.window.py2dmolMolParts.find((p) => p.name === 'clip');
+    const labelsPart = sandbox.window.py2dmolMolParts.find((p) => p.name === 'labels');
     const r = {
         viewerState: {
             rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
@@ -124,7 +129,9 @@ function makeMockRenderer() {
         },
     };
     Object.defineProperties(r, Object.getOwnPropertyDescriptors(pcPart.proto));
+    Object.defineProperties(r, Object.getOwnPropertyDescriptors(clipPart.proto));
     Object.defineProperties(r, Object.getOwnPropertyDescriptors(camPart.proto));
+    Object.defineProperties(r, Object.getOwnPropertyDescriptors(labelsPart.proto));
     return r;
 }
 
@@ -413,6 +420,147 @@ function makeMockRenderer() {
     assert.strictEqual(r3.restoreStoredCamera('test-cam-key'), true);
     assert.strictEqual(r3.getCamera().zoom, 3.5);
     unsubP();
-    console.log('PASS onCameraChange silent suppression, M6/H5/L6 checks & opt-in persistence');
+
+    // worldToScreen & setLabels 3D anchor projection tests (Item 2)
+    {
+        const rW = makeMockRenderer();
+        rW.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], center: [0, 0, 0], extent: 20, ortho: 1.0, zoom: 1.0 }, { animate: false });
+        const pCtr = rW.worldToScreen([0, 0, 0]);
+        assert(Math.abs(pCtr.x - 200) < 1e-6 && Math.abs(pCtr.y - 150) < 1e-6 && pCtr.visible, 'worldToScreen maps center to canvas center');
+        const pRight = rW.worldToScreen([5, 0, 0]);
+        assert(pRight.x > 200 && Math.abs(pRight.y - 150) < 1e-6, 'worldToScreen +X goes right on identity view');
+        // 90 deg Z rotation: R*p = [-y, x, z] => [5, 0, 0] -> view [0, 5, 0] (screen UP => smaller y)
+        rW.setCamera({ v: 1, rotation: [[0, -1, 0], [1, 0, 0], [0, 0, 1]], center: [0, 0, 0], extent: 20, ortho: 1.0, zoom: 1.0 }, { animate: false });
+        const pRot = rW.worldToScreen([5, 0, 0]);
+        assert(Math.abs(pRot.x - 200) < 1e-6 && pRot.y < 150, 'worldToScreen respects rotation matrix');
+
+        // Perspective behind camera check & model-space clip plane check
+        rW.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], center: [0, 0, 0], extent: 20, ortho: 0.0, focalLength: 50, zoom: 1.0 }, { animate: false });
+        const pBehind = rW.worldToScreen([0, 0, 60]);
+        assert.strictEqual(pBehind.behindCamera, true);
+        assert.strictEqual(pBehind.visible, false);
+
+        rW.setClipPlane({ normal: [1, 0, 0], point: [2, 0, 0] });
+        const pCut = rW.worldToScreen([1, 0, 0]);
+        const pUnclip = rW.worldToScreen([1, 0, 0], { respectClip: false });
+        assert.strictEqual(pCut.clipped, true);
+        assert.strictEqual(pCut.visible, false);
+        assert.strictEqual(pUnclip.clipped, false);
+        rW.clearClipPlanes();
+
+        const lbl = rW.setLabels('sites', [{ position: [5, 0, 0], text: 'P1', subtext: '0.92', color: '#dc2626' }]);
+        assert(lbl && lbl.count === 1 && lbl.items[0].screen && lbl.items[0].screen.visible);
+        rW.clearLabels();
+        assert.strictEqual(Object.keys(rW.getLabels()).length, 0);
+    }
+
+    // Colormap case-insensitivity/reverse, parseRgba255 NaN guard, clip validation, persistence dedupe & label export DPR/SVG safety
+    {
+        const cm = sandbox.window.py2dmolColormaps;
+        const rLower = cm.resolveColormap('rdbu', false);
+        const rMixed = cm.resolveColormap('RdBu', false);
+        assert.strictEqual(rMixed.name, rLower.name, 'resolveColormap case-insensitive base lookup');
+        assert.strictEqual(cm.resolveColormap('RdBu_r', false).reversed, true, 'resolveColormap handles _r suffix case-insensitively');
+        const gFwd = cm.getColormap('rdbu');
+        const gRev = cm.getColormap('rdbu_r');
+        assert.strictEqual(gRev.reversed, true, 'getColormap reports reversed metadata while reversing LUT bytes');
+        assert(Math.abs(gRev.lut[0] - gFwd.lut[255 * 4]) <= 1 && Math.abs(gRev.lut[2] - gFwd.lut[255 * 4 + 2]) <= 1,
+            'getColormap(_r) produces physically reversed LUT endpoints');
+
+        const safeRgba = cm.parseRgba255({ r: NaN, g: 128, b: Infinity, a: NaN });
+        for (let i = 0; i < 4; i++) assert(Number.isInteger(safeRgba[i]) && safeRgba[i] >= 0 && safeRgba[i] <= 255, 'parseRgba255 NaN/Inf safe');
+
+        const mergedSo = cm.normScalarOpacity({ min: 0.25, discardBelow: 0.4 }, { min: 0.1, max: 0.9, vmin: 0, vmax: 2, reverse: true });
+        assert.strictEqual(mergedSo.min, 0.25);
+        assert.strictEqual(mergedSo.max, 0.9);
+        assert.strictEqual(mergedSo.reverse, true);
+        assert.strictEqual(mergedSo.discardBelow, 0.4);
+
+        // Invalid clip normal rejected without wiping active planes; d + invert flips signed half-space
+        const rClip = makeMockRenderer();
+        const planes1 = rClip.setClipPlane({ normal: [1, 0, 0], d: -2, invert: true });
+        assert(Array.isArray(planes1) && planes1.length === 1 && planes1[0].d === 2);
+        assert.strictEqual(rClip.clipPlanesAccept(1.5, 0, 0), true, 'd + invert keeps negative side');
+        assert.strictEqual(rClip.clipPlanesAccept(2.5, 0, 0), false, 'd + invert clips positive side');
+        assert.strictEqual(rClip._normalizeClipPlaneSpec({ normal: 'not-valid-axis', point: [0, 0, 0] }), null, 'invalid normal returns null spec');
+        const afterBad = rClip.setClipPlane({ normal: 'not-valid-axis', point: [0, 0, 0] });
+        assert.strictEqual(afterBad.length, 1);
+        assert.strictEqual(afterBad[0].d, 2, 'rejected invalid plane leaves active clip plane intact');
+        assert.strictEqual(rClip.clipPlanesOn(), true);
+        rClip.clearClipPlanes();
+
+        // Duplicate enableCameraPersistence dedupes storage listener
+        let setCount = 0;
+        const origSetItem = sandbox.localStorage.setItem;
+        sandbox.localStorage.setItem = (k, v) => { if (k === 'dup-key') setCount++; origSetItem(k, v); };
+        const rDup = makeMockRenderer();
+        const u1 = rDup.enableCameraPersistence('dup-key');
+        const u2 = rDup.enableCameraPersistence('dup-key');
+        rDup.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 2.25 }, { animate: false });
+        await new Promise((res) => setTimeout(res, 350));
+        assert.strictEqual(setCount, 1, `duplicate enableCameraPersistence writes once (got ${setCount})`);
+        u1();
+        u2();
+        sandbox.localStorage.setItem = origSetItem;
+
+        // High-DPI _paintLabels projects into export ctx.canvas dimensions without double-scaling, and SVG ctx is safe no-op
+        const rLbl = makeMockRenderer();
+        rLbl.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], center: [0, 0, 0], extent: 20, ortho: 1.0, zoom: 1.0 }, { animate: false });
+        rLbl.setLabels('hi', [{ position: [5, 0, 0], text: 'P1', dot: false, offset: [0, 0] }]);
+        const textDraws = [];
+        const ctxHi = {
+            canvas: { width: 800, height: 600 },
+            font: '', fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1, textAlign: '', textBaseline: '',
+            save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, arcTo() {}, closePath() {}, stroke() {},
+            roundRect() {}, rect() {}, fill() {}, arc() {},
+            measureText: (s) => ({ width: String(s).length * 8 }),
+            fillText(t, x, y) { textDraws.push({ t, x, y }); },
+        };
+        rLbl._exportPxScale = 2;
+        rLbl._paintLabels(ctxHi, 2);
+        delete rLbl._exportPxScale;
+        const expectedAx = rLbl.worldToScreen([5, 0, 0], { width: 800, height: 600 }).x;
+        assert.strictEqual(textDraws.length, 1);
+        assert(Math.abs(textDraws[0].x - expectedAx) < 40 && textDraws[0].x < 800,
+            `high-DPI label projects into export canvas coords near ${expectedAx.toFixed(1)} (got ${textDraws[0].x})`);
+        rLbl._paintLabels({ getSerializedSvg: () => '<svg/>' }, 1);
+        rLbl.clearLabels();
+
+        // validCamera fallback rejects reflections & NaNs when orthonormalizeSO3 is absent
+        const origOrtho = sandbox.orthonormalizeSO3;
+        sandbox.orthonormalizeSO3 = undefined;
+        try {
+            assert.strictEqual(rLbl.validCamera({ v: 1, rotation: [[-1, 0, 0], [0, 1, 0], [0, 0, 1]] }), false, 'fallback rejects reflection det=-1');
+            assert.strictEqual(rLbl.validCamera({ v: 1, rotation: [[1, 0, NaN], [0, 1, 0], [0, 0, 1]] }), false, 'fallback rejects NaN rotation');
+            assert.strictEqual(rLbl.validCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]] }), true, 'fallback accepts valid identity rotation');
+        } finally {
+            sandbox.orthonormalizeSO3 = origOrtho;
+        }
+
+        // _packColorsRGBA full-array scan (>48 elements) & pickPointCloud pickRadiusScale / clipAccepts
+        const nColPts = 20;
+        const pos60 = new Float32Array(nColPts * 3);
+        const cols60 = new Float32Array(nColPts * 3);
+        for (let i = 0; i < 19; i++) {
+            pos60[i * 3] = 20 + i;
+            cols60[i * 3] = 1; cols60[i * 3 + 1] = 0; cols60[i * 3 + 2] = 0;
+        }
+        pos60[19 * 3] = 0;
+        cols60[19 * 3] = 255; cols60[19 * 3 + 1] = 128; cols60[19 * 3 + 2] = 0;
+        rLbl.setPointCloud('pcPack', { positions: pos60, colors: cols60, colorMode: 'colors', radius: 1.0 });
+        const cloudRec = rLbl._pointLayers.get('pcPack');
+        assert.strictEqual(cloudRec.colors[19 * 4 + 1], 128, `>48 color scan must preserve 255-scale green=128 (got ${cloudRec.colors[19 * 4 + 1]})`);
+        rLbl.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], center: [0, 0, 0], extent: 20, ortho: 1.0, zoom: 1.0 }, { animate: false });
+        const ctr = rLbl.worldToScreen([2.5, 0, 0]);
+        assert.strictEqual(rLbl.pickPointCloud(ctr.x, ctr.y, { cloudId: 'pcPack', minPickPx: 0, pickRadiusScale: 0.5 }), null, 'pickRadiusScale=0.5 misses 2.5A offset');
+        const hitScaled = rLbl.pickPointCloud(ctr.x, ctr.y, { cloudId: 'pcPack', minPickPx: 0, pickRadiusScale: 3.0 });
+        assert(hitScaled && hitScaled.index === 19, 'pickRadiusScale=3.0 hits point #19 at 2.5A offset');
+        rLbl.clipNear = -1; rLbl.clipFar = -5;
+        assert.strictEqual(rLbl.pickPointCloud(ctr.x, ctr.y, { cloudId: 'pcPack', minPickPx: 0, pickRadiusScale: 3.0 }), null, 'clipAccepts excludes z=0 outside slab');
+        rLbl.clipNear = null; rLbl.clipFar = null;
+        rLbl.removePointCloud('pcPack');
+    }
+
+    console.log('PASS onCameraChange silent suppression, M6/H5/L6 checks, worldToScreen & opt-in persistence');
     console.log('camera_state: ok');
 })();

@@ -288,7 +288,7 @@
                 const prev = this._exportPxScale;
                 this._exportPxScale = w / dispW;
                 try { this._renderToContext(octx, w, h); } finally {
-                    this._exportPxScale = prev || 1;
+                    this._exportPxScale = prev;
                     this.isTransparent = wasClear;
                 }
             };
@@ -636,11 +636,12 @@
                     // fade's screen-size test - keep the size they have on
                     // screen. Everything else is Angstroms and follows the
                     // resolution by itself.
+                    const prevExport = this._exportPxScale;
                     this._exportPxScale = k;
                     try {
                         this._renderToContext(octx, out.width, out.height);
                     } finally {
-                        this._exportPxScale = 1;
+                        this._exportPxScale = prevExport;
                     }
                     const objectName = this.currentObjectName;
                     out.toBlob((blob) => {

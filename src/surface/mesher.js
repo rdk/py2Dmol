@@ -176,7 +176,7 @@ function _py2dmolInitSurfaceMesher() {
         let scCoveredPoly = 0;
         for (let i = 0; i < n; i++) {
             const t = types ? types[i] : 'P';
-            const chName = chains ? String(chains[i] || 'A') : 'A';
+            const chName = (chains && chains[i] != null) ? String(chains[i]) : 'A';
             if (chainFilter && !chainFilter.has(chName)) continue;
             if (!_xyzAt(coords, i, tmp)) continue;
             const chId = chainIdOf(chName);
@@ -294,6 +294,431 @@ function _py2dmolInitSurfaceMesher() {
         };
     }
 
+    const _snCorner = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
+    const _snEdges = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
+    const _snVal = new Float64Array(8);
+    const _snQ = new Int32Array(8);
+    const _aoScratch = new Float64Array(3);
+
+    function _fillGaussianAxis1D(expOut, d2Out, coord, org, h, inv2s2, idx0, idx1) {
+        let len = 0;
+        for (let k = idx0; k <= idx1; k++, len++) {
+            const d = org + k * h - coord;
+            const d2 = d * d;
+            if (d2Out) d2Out[len] = d2;
+            expOut[len] = Math.exp(-d2 * inv2s2);
+        }
+    }
+
+    function _splatGaussianGrid(spec) {
+        const {
+            V, W, O, vals, coords, owners, indices, count,
+            orgX, orgY, orgZ, h, nx, ny, nz, padBound, sigma, cut, scratch,
+        } = spec;
+        const cut2 = cut * cut;
+        const invH = 1 / h;
+        const inv2s2 = 1 / (2 * sigma * sigma);
+        const rc = Math.ceil(cut * invH);
+        const need = rc * 2 + 3;
+        if (scratch.cap < need) {
+            let cap = scratch.cap || 32;
+            while (cap < need) cap *= 2;
+            scratch.cap = cap;
+            scratch.ex = new Float32Array(cap);
+            scratch.ey = new Float32Array(cap);
+            scratch.ez = new Float32Array(cap);
+            scratch.dy2 = new Float32Array(cap);
+            scratch.dz2 = new Float32Array(cap);
+        }
+        const { ex: exBuf, ey: eyBuf, ez: ezBuf, dy2: dy2Buf, dz2: dz2Buf } = scratch;
+        const nxy = nx * ny;
+        const iMax = nx - 1 - padBound, jMax = ny - 1 - padBound, kMax = nz - 1 - padBound;
+        const mode = (O && W) ? 1 : ((W && vals) ? 2 : 0);
+
+        for (let a = 0; a < count; a++) {
+            const srcIdx = indices ? indices[a] : a;
+            let val = 0;
+            if (mode === 2) {
+                val = Number(vals[srcIdx]);
+                if (!Number.isFinite(val)) continue;
+                val = Math.max(-1e30, Math.min(1e30, val));
+            }
+            const p3 = srcIdx * 3;
+            const x = coords[p3], y = coords[p3 + 1], z = coords[p3 + 2];
+            if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+            const own = (mode === 1 && owners) ? owners[srcIdx] : -1;
+            const ci = Math.round((x - orgX) * invH);
+            const cj = Math.round((y - orgY) * invH);
+            const ck = Math.round((z - orgZ) * invH);
+            const k0 = Math.max(padBound, ck - rc), k1 = Math.min(kMax, ck + rc);
+            const j0 = Math.max(padBound, cj - rc), j1 = Math.min(jMax, cj + rc);
+            const i0 = Math.max(padBound, ci - rc), i1 = Math.min(iMax, ci + rc);
+            _fillGaussianAxis1D(ezBuf, dz2Buf, z, orgZ, h, inv2s2, k0, k1);
+            _fillGaussianAxis1D(eyBuf, dy2Buf, y, orgY, h, inv2s2, j0, j1);
+            _fillGaussianAxis1D(exBuf, null, x, orgX, h, inv2s2, i0, i1);
+            for (let k = k0; k <= k1; k++) {
+                const dz2 = dz2Buf[k - k0];
+                if (dz2 >= cut2) continue;
+                const ez = ezBuf[k - k0];
+                const kOff = k * nxy;
+                for (let j = j0; j <= j1; j++) {
+                    const dyz2 = dy2Buf[j - j0] + dz2;
+                    if (dyz2 >= cut2) continue;
+                    const eyz = ez * eyBuf[j - j0];
+                    const rx = Math.sqrt(cut2 - dyz2);
+                    let iStart = Math.max(i0, Math.floor((x - rx - orgX) * invH));
+                    let iEnd = Math.min(i1, Math.ceil((x + rx - orgX) * invH));
+                    while (iStart <= iEnd) {
+                        const dx = orgX + iStart * h - x;
+                        if (dx * dx + dyz2 < cut2) break;
+                        iStart++;
+                    }
+                    while (iEnd >= iStart) {
+                        const dx = orgX + iEnd * h - x;
+                        if (dx * dx + dyz2 < cut2) break;
+                        iEnd--;
+                    }
+                    let q = iStart + nx * j + kOff;
+                    let eIdx = iStart - i0;
+                    if (mode === 1) {
+                        for (let i = iStart; i <= iEnd; i++, q++, eIdx++) {
+                            const w = exBuf[eIdx] * eyz;
+                            V[q] += w;
+                            if (w > W[q]) { W[q] = w; O[q] = own; }
+                        }
+                    } else if (mode === 2) {
+                        for (let i = iStart; i <= iEnd; i++, q++, eIdx++) {
+                            const w = exBuf[eIdx] * eyz;
+                            V[q] += w * val;
+                            W[q] += w;
+                        }
+                    } else {
+                        for (let i = iStart; i <= iEnd; i++, q++, eIdx++) {
+                            V[q] += exBuf[eIdx] * eyz;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    function _trilinearSample(arr, nx, nxy, maxX, maxY, maxZ, orgX, orgY, orgZ, invHx, invHy, invHz, x, y, z) {
+        let fx = (x - orgX) * invHx; if (fx < 0) fx = 0; else if (fx > maxX) fx = maxX;
+        let fy = (y - orgY) * invHy; if (fy < 0) fy = 0; else if (fy > maxY) fy = maxY;
+        let fz = (z - orgZ) * invHz; if (fz < 0) fz = 0; else if (fz > maxZ) fz = maxZ;
+        const ii = fx | 0, jj = fy | 0, kk = fz | 0;
+        const u = fx - ii, v = fy - jj, w = fz - kk;
+        const q = ii + nx * jj + kk * nxy;
+        const qn = q + nx, qz = q + nxy, qzn = qz + nx;
+        const v00 = arr[q], v10 = arr[qn], v01 = arr[qz], v11 = arr[qzn];
+        const c00 = v00 + (arr[q + 1] - v00) * u;
+        const c10 = v10 + (arr[qn + 1] - v10) * u;
+        const c01 = v01 + (arr[qz + 1] - v01) * u;
+        const c11 = v11 + (arr[qzn + 1] - v11) * u;
+        const c0 = c00 + (c10 - c00) * v;
+        return c0 + (c01 + (c11 - c01) * v - c0) * w;
+    }
+
+    function _finalizeIdwVertex(vi, kFound, maxK, topIdx, topD2, eps, power, cloudValues, nbrIdx, nbrW) {
+        let wSum = 0, valSum = 0;
+        const base = vi * maxK;
+        for (let k = 0; k < kFound; k++) {
+            const idx = topIdx[k];
+            const denom = topD2[k] + eps;
+            const w = power === 2 ? (1 / denom) : Math.pow(denom, -0.5 * power);
+            if (nbrIdx) { nbrIdx[base + k] = idx; nbrW[base + k] = w; }
+            const v = cloudValues[idx];
+            if (!Number.isFinite(v)) continue;
+            wSum += w;
+            valSum += w * v;
+        }
+        return wSum > 0 ? (valSum / wSum) : NaN;
+    }
+
+    function _makeConeSpec(dist, tilt, nPts, rot) {
+        const cc = Math.cos(tilt);
+        const sn = Math.sin(tilt);
+        const dirs = new Float64Array(nPts * 2);
+        for (let q = 0; q < nPts; q++) {
+            const a = rot + (q * 2 * Math.PI) / nPts;
+            dirs[q * 2] = Math.cos(a) * sn;
+            dirs[q * 2 + 1] = Math.sin(a) * sn;
+        }
+        return { dist, cc, nPts, invDen: 1 / (nPts + 1), dirs };
+    }
+    const _SOFT_NEAR_CONES = [
+        _makeConeSpec(1.2, 0.5, 5, 0),
+        _makeConeSpec(1.8, 0.7, 5, 0.6),
+    ];
+    const _SOFT_FAR_CONES = [
+        _makeConeSpec(2.6, 0.45, 5, 0.3),
+        _makeConeSpec(3.6, 0.6, 6, 0.9),
+        _makeConeSpec(4.8, 0.5, 6, 0.1),
+    ];
+
+    function _makeOutBuffers(initVCap) {
+        const vC = Math.max(256, initVCap | 0);
+        const b = {
+            vCap: vC,
+            vCount: 0,
+            pBuf: new Float32Array(vC * 3),
+            nBuf: new Float32Array(vC * 3),
+            encBuf: new Uint8Array(vC * 4),
+            resBuf: new Float32Array(vC),
+            iCap: vC * 6,
+            iCount: 0,
+            idxBuf: new Uint32Array(vC * 6),
+        };
+        b.ensureV = (need) => {
+            if (b.vCount + need <= b.vCap) return;
+            while (b.vCount + need > b.vCap) b.vCap *= 2;
+            const p2 = new Float32Array(b.vCap * 3); p2.set(b.pBuf); b.pBuf = p2;
+            const n2 = new Float32Array(b.vCap * 3); n2.set(b.nBuf); b.nBuf = n2;
+            const e2 = new Uint8Array(b.vCap * 4); e2.set(b.encBuf); b.encBuf = e2;
+            const r2 = new Float32Array(b.vCap); r2.set(b.resBuf); b.resBuf = r2;
+        };
+        b.ensureI = (need) => {
+            if (b.iCount + need <= b.iCap) return;
+            while (b.iCount + need > b.iCap) b.iCap *= 2;
+            const i2 = new Uint32Array(b.iCap); i2.set(b.idxBuf); b.idxBuf = i2;
+        };
+        return b;
+    }
+
+    /**
+     * Run one Surface Nets extraction pass over scalar field V and append vertices/triangles
+     * into shared growable buffers `ob`. signMul=+1 extracts V > iso; signMul=-1 extracts V < iso.
+     */
+    function _extractSurfaceNetsPass(V, nx, ny, nz, orgX, orgY, orgZ, hx, hy, hz, iso, signMul, passOpts, ob) {
+        if (nx < 3 || ny < 3 || nz < 3) return;
+        const nxy = nx * ny;
+        const W = passOpts.W || null;
+        const O = passOpts.O || null;
+        const fixedOwner = passOpts.fixedOwner !== undefined ? passOpts.fixedOwner : -1;
+        const gradEx = passOpts.gradEx !== undefined ? passOpts.gradEx : hx * 0.75;
+        const gradEy = passOpts.gradEy !== undefined ? passOpts.gradEy : hy * 0.75;
+        const gradEz = passOpts.gradEz !== undefined ? passOpts.gradEz : hz * 0.75;
+        const sampleAo = passOpts.sampleAo || null;
+        const invHx = 1 / hx, invHy = 1 / hy, invHz = 1 / hz;
+
+        const maxX = nx - 1.001, maxY = ny - 1.001, maxZ = nz - 1.001;
+        const sampleScalar = (x, y, z) => _trilinearSample(V, nx, nxy, maxX, maxY, maxZ, orgX, orgY, orgZ, invHx, invHy, invHz, x, y, z);
+
+        const cellVert = new Int32Array((nx - 1) * (ny - 1) * (nz - 1));
+        cellVert.fill(-1);
+        const cnx1 = nx - 1, cny1 = ny - 1;
+        const cnxy1 = cnx1 * cny1;
+        const passBase = ob.vCount;
+        let actCap = Math.max(256, (nx * ny + ny * nz + nx * nz));
+        let actN = 0;
+        let actI = new Int32Array(actCap);
+        let actJ = new Int32Array(actCap);
+        let actK = new Int32Array(actCap);
+        let actC = new Int32Array(actCap);
+        let actQ = new Int32Array(actCap);
+        const posSign = signMul > 0;
+
+        for (let k = 0; k < nz - 1; k++) {
+            const kOff = k * nxy;
+            const ckOff = k * cnxy1;
+            for (let j = 0; j < ny - 1; j++) {
+                const rowOff = j * nx + kOff;
+                const cjOff = j * cnx1 + ckOff;
+                for (let i = 0; i < nx - 1; i++) {
+                    const q0 = i + rowOff;
+                    const q1 = q0 + 1;
+                    const q2 = q0 + nx;
+                    const q3 = q2 + 1;
+                    const q4 = q0 + nxy;
+                    const q5 = q4 + 1;
+                    const q6 = q4 + nx;
+                    const q7 = q6 + 1;
+                    const s0 = V[q0], s1 = V[q1], s2 = V[q2], s3 = V[q3];
+                    const s4 = V[q4], s5 = V[q5], s6 = V[q6], s7 = V[q7];
+                    let mask;
+                    if (posSign) {
+                        mask = (s0 > iso ? 1 : 0) | (s1 > iso ? 2 : 0) | (s2 > iso ? 4 : 0) | (s3 > iso ? 8 : 0)
+                             | (s4 > iso ? 16 : 0) | (s5 > iso ? 32 : 0) | (s6 > iso ? 64 : 0) | (s7 > iso ? 128 : 0);
+                    } else {
+                        mask = (s0 < iso ? 1 : 0) | (s1 < iso ? 2 : 0) | (s2 < iso ? 4 : 0) | (s3 < iso ? 8 : 0)
+                             | (s4 < iso ? 16 : 0) | (s5 < iso ? 32 : 0) | (s6 < iso ? 64 : 0) | (s7 < iso ? 128 : 0);
+                    }
+                    if (mask === 0 || mask === 255) continue;
+
+                    _snVal[0] = (s0 - iso) * signMul; _snVal[1] = (s1 - iso) * signMul;
+                    _snVal[2] = (s2 - iso) * signMul; _snVal[3] = (s3 - iso) * signMul;
+                    _snVal[4] = (s4 - iso) * signMul; _snVal[5] = (s5 - iso) * signMul;
+                    _snVal[6] = (s6 - iso) * signMul; _snVal[7] = (s7 - iso) * signMul;
+
+                    let bestRes = fixedOwner;
+                    if (O && W) {
+                        _snQ[0] = q0; _snQ[1] = q1; _snQ[2] = q2; _snQ[3] = q3;
+                        _snQ[4] = q4; _snQ[5] = q5; _snQ[6] = q6; _snQ[7] = q7;
+                        let bestW = -1;
+                        for (let c = 0; c < 8; c++) {
+                            const qc = _snQ[c];
+                            const oc = O[qc];
+                            if (oc >= 0) {
+                                const wq = W[qc];
+                                if (wq > bestW) { bestW = wq; bestRes = oc; }
+                            }
+                        }
+                    }
+
+                    let sx = 0, sy = 0, sz = 0, en = 0;
+                    for (let ei = 0; ei < 12; ei++) {
+                        const ed = _snEdges[ei];
+                        const ea = ed[0], eb = ed[1];
+                        const va = _snVal[ea], vb = _snVal[eb];
+                        if ((va > 0) === (vb > 0)) continue;
+                        const t = va / (va - vb);
+                        const ca = _snCorner[ea], cb = _snCorner[eb];
+                        sx += ca[0] + (cb[0] - ca[0]) * t;
+                        sy += ca[1] + (cb[1] - ca[1]) * t;
+                        sz += ca[2] + (cb[2] - ca[2]) * t;
+                        en++;
+                    }
+                    if (!en) continue;
+                    const invEn = 1 / en;
+                    const vx = orgX + (i + sx * invEn) * hx;
+                    const vy = orgY + (j + sy * invEn) * hy;
+                    const vz = orgZ + (k + sz * invEn) * hz;
+
+                    let gx = (sampleScalar(vx - gradEx, vy, vz) - sampleScalar(vx + gradEx, vy, vz)) * signMul;
+                    let gy = (sampleScalar(vx, vy - gradEy, vz) - sampleScalar(vx, vy + gradEy, vz)) * signMul;
+                    let gz = (sampleScalar(vx, vy, vz - gradEz) - sampleScalar(vx, vy, vz + gradEz)) * signMul;
+                    const gl = Math.hypot(gx, gy, gz) || 1;
+                    const invGl = 1 / gl;
+                    gx *= invGl; gy *= invGl; gz *= invGl;
+
+                    let near = 0.30, far = 0.25, wide = 0.0;
+                    if (sampleAo) {
+                        sampleAo(vx, vy, vz, gx, gy, gz, sampleScalar, _aoScratch);
+                        near = _aoScratch[0]; far = _aoScratch[1]; wide = _aoScratch[2];
+                    }
+
+                    ob.ensureV(1);
+                    const vi = ob.vCount++;
+                    const cIdx = i + cjOff;
+                    cellVert[cIdx] = vi - passBase;
+                    if (actN >= actCap) {
+                        actCap *= 2;
+                        const aI = new Int32Array(actCap); aI.set(actI); actI = aI;
+                        const aJ = new Int32Array(actCap); aJ.set(actJ); actJ = aJ;
+                        const aK = new Int32Array(actCap); aK.set(actK); actK = aK;
+                        const aC = new Int32Array(actCap); aC.set(actC); actC = aC;
+                        const aQ = new Int32Array(actCap); aQ.set(actQ); actQ = aQ;
+                    }
+                    actI[actN] = i; actJ[actN] = j; actK[actN] = k; actC[actN] = cIdx; actQ[actN] = q0;
+                    actN++;
+
+                    const p3 = vi * 3;
+                    ob.pBuf[p3] = vx; ob.pBuf[p3 + 1] = vy; ob.pBuf[p3 + 2] = vz;
+                    ob.nBuf[p3] = gx; ob.nBuf[p3 + 1] = gy; ob.nBuf[p3 + 2] = gz;
+                    ob.resBuf[vi] = bestRes;
+                    const e4 = vi * 4;
+                    ob.encBuf[e4] = Math.min(255, Math.max(0, Math.round(Math.min(2, near) * 127.5)));
+                    ob.encBuf[e4 + 1] = Math.min(255, Math.max(0, Math.round(Math.min(2, far) * 127.5)));
+                    ob.encBuf[e4 + 2] = Math.min(255, Math.max(0, Math.round(Math.min(1, wide) * 255)));
+                    ob.encBuf[e4 + 3] = bestRes >= 0 ? 255 : 0;
+                }
+            }
+        }
+
+        const emitQuad = (a, b, c, d, flip) => {
+            if (a < 0 || b < 0 || c < 0 || d < 0) return;
+            a += passBase; b += passBase; c += passBase; d += passBase;
+            ob.ensureI(6);
+            if (flip) {
+                ob.idxBuf[ob.iCount++] = a; ob.idxBuf[ob.iCount++] = c; ob.idxBuf[ob.iCount++] = b;
+                ob.idxBuf[ob.iCount++] = a; ob.idxBuf[ob.iCount++] = d; ob.idxBuf[ob.iCount++] = c;
+            } else {
+                ob.idxBuf[ob.iCount++] = a; ob.idxBuf[ob.iCount++] = b; ob.idxBuf[ob.iCount++] = c;
+                ob.idxBuf[ob.iCount++] = a; ob.idxBuf[ob.iCount++] = c; ob.idxBuf[ob.iCount++] = d;
+            }
+        };
+        for (let ai = 0; ai < actN; ai++) {
+            const i = actI[ai], j = actJ[ai], k = actK[ai];
+            const q0 = actQ[ai];
+            const c0 = actC[ai];
+            const v0 = posSign ? (V[q0] > iso) : (V[q0] < iso);
+            const vX = posSign ? (V[q0 + 1] > iso) : (V[q0 + 1] < iso);
+            const vY = posSign ? (V[q0 + nx] > iso) : (V[q0 + nx] < iso);
+            const vZ = posSign ? (V[q0 + nxy] > iso) : (V[q0 + nxy] < iso);
+            const vSelf = cellVert[c0];
+            if (j > 0 && k > 0 && v0 !== vX) {
+                emitQuad(cellVert[c0 - cnx1 - cnxy1], cellVert[c0 - cnxy1], vSelf, cellVert[c0 - cnx1], !v0);
+            }
+            if (i > 0 && k > 0 && v0 !== vY) {
+                emitQuad(cellVert[c0 - 1 - cnxy1], cellVert[c0 - cnxy1], vSelf, cellVert[c0 - 1], v0);
+            }
+            if (i > 0 && j > 0 && v0 !== vZ) {
+                emitQuad(cellVert[c0 - 1 - cnx1], cellVert[c0 - cnx1], vSelf, cellVert[c0 - 1], !v0);
+            }
+        }
+    }
+
+    /** Recenter positions, octahedron-encode normals, and pack Uint16/32 indices. */
+    function _finalizeSurfaceNetsMesh(ob, caOnly, extra) {
+        const vCount = ob.vCount;
+        const iCount = ob.iCount;
+        if (!vCount || !iCount) return null;
+        const pBuf = ob.pBuf, nBuf = ob.nBuf, idxBuf = ob.idxBuf;
+        let minX = Infinity, minY = Infinity, minZ = Infinity;
+        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        for (let i = 0; i < vCount; i++) {
+            const o3 = i * 3;
+            const x = pBuf[o3], y = pBuf[o3 + 1], z = pBuf[o3 + 2];
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (y < minY) minY = y; if (y > maxY) maxY = y;
+            if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+        }
+        const cx = 0.5 * (minX + maxX), cy = 0.5 * (minY + maxY), cz = 0.5 * (minZ + maxZ);
+        let maxR2 = 0;
+        const positions = new Float32Array(vCount * 3);
+        const normalsOct = new Int16Array(vCount * 2);
+        for (let i = 0; i < vCount; i++) {
+            const o3 = i * 3, o2 = i * 2;
+            const x = pBuf[o3] - cx, y = pBuf[o3 + 1] - cy, z = pBuf[o3 + 2] - cz;
+            positions[o3] = x; positions[o3 + 1] = y; positions[o3 + 2] = z;
+            const d2 = x * x + y * y + z * z;
+            if (d2 > maxR2) maxR2 = d2;
+            const nx = nBuf[o3], ny = nBuf[o3 + 1], nz = nBuf[o3 + 2];
+            const invL1 = 1 / (Math.abs(nx) + Math.abs(ny) + Math.abs(nz) || 1);
+            let ox = nx * invL1, oy = ny * invL1;
+            if (nz < 0) {
+                const ax = ox, ay = oy;
+                ox = (1 - Math.abs(ay)) * (ax >= 0 ? 1 : -1);
+                oy = (1 - Math.abs(ax)) * (ay >= 0 ? 1 : -1);
+            }
+            normalsOct[o2] = Math.round(Math.max(-1, Math.min(1, ox)) * 32767);
+            normalsOct[o2 + 1] = Math.round(Math.max(-1, Math.min(1, oy)) * 32767);
+        }
+
+        // _extractSurfaceNetsPass already emits consistent outward CCW manifold quads.
+
+        // WebGL2 reserves 0xFFFF for mandatory primitive restart on UNSIGNED_SHORT
+        const indices = (vCount < 65535)
+            ? new Uint16Array(idxBuf.subarray(0, iCount))
+            : new Uint32Array(idxBuf.subarray(0, iCount));
+
+        const out = {
+            positions,
+            normalsOct,
+            enclosure: ob.encBuf.slice(0, vCount * 4),
+            resIds: ob.resBuf.slice(0, vCount),
+            indices,
+            indexBits: vCount < 65535 ? 16 : 32,
+            vertexCount: vCount,
+            triCount: (iCount / 3) | 0,
+            centre: [cx, cy, cz],
+            radius: Math.sqrt(maxR2),
+            caOnly: !!caOnly,
+        };
+        if (extra) Object.assign(out, extra);
+        return out;
+    }
+
     /**
      * Build Gaussian density Surface Nets mesh + 3-scale enclosure AO.
      * Adapted from molart/src/geometry/surface.ts (MIT License).
@@ -313,7 +738,8 @@ function _py2dmolInitSurfaceMesher() {
         o.sigma = Math.max(0.4, Number.isFinite(Number(o.sigma)) ? Number(o.sigma) : 1.9);
         o.iso = Math.max(0.05, Number.isFinite(Number(o.iso)) ? Number(o.iso) : 1.0);
         o.spacing = Math.max(0.25, Number.isFinite(Number(o.spacing)) ? Number(o.spacing) : 1.1);
-        o.maxPoints = Math.max(4096, Number.isFinite(Number(o.maxPoints)) ? (Number(o.maxPoints) | 0) : 800000);
+        const mpNum = Number(o.maxPoints);
+        o.maxPoints = Number.isFinite(mpNum) ? Math.min(20000000, Math.max(4096, Math.floor(mpNum))) : 800000;
 
         const rawCoords = atomData.coords;
         const rawOwners = atomData.owners;
@@ -322,7 +748,18 @@ function _py2dmolInitSurfaceMesher() {
         if (!totalAtoms) return null;
 
         const caOnly = !!(o.caOnly || atomData.caOnly);
-        const nRes = atomData.nResidues || (rawOwners ? rawOwners.length : 100);
+        let nRes = atomData.nResidues;
+        if (!(nRes > 0)) {
+            if (rawOwners && rawOwners.length) {
+                const uniqOwners = new Set();
+                for (let i = 0; i < rawOwners.length; i++) {
+                    if (rawOwners[i] >= 0) uniqOwners.add(rawOwners[i]);
+                }
+                nRes = uniqOwners.size || Math.max(1, Math.round(totalAtoms / 8));
+            } else {
+                nRes = 100;
+            }
+        }
         const small = (o.adaptSmall && !caOnly) ? Math.max(0, Math.min(1, (300 - nRes) / 200)) : 0;
         const shrink = 1 - 0.36 * small;
         const baseSigma = caOnly ? Math.max(o.sigma, 3.3) : o.sigma * shrink;
@@ -340,54 +777,8 @@ function _py2dmolInitSurfaceMesher() {
         }
         if (byChain.size === 0) return null;
 
-        // Growable output buffers (TypedArrays avoid huge GC'd number[])
-        let vCap = Math.max(4096, Math.min(262144, totalAtoms * 4));
-        let vCount = 0;
-        let pBuf = new Float32Array(vCap * 3);
-        let nBuf = new Float32Array(vCap * 3);
-        let encBuf = new Uint8Array(vCap * 4);
-        let resBuf = new Float32Array(vCap);
-
-        let iCap = vCap * 6;
-        let iCount = 0;
-        let idxBuf = new Uint32Array(iCap);
-
-        const ensureV = (need) => {
-            if (vCount + need <= vCap) return;
-            while (vCount + need > vCap) vCap *= 2;
-            const p2 = new Float32Array(vCap * 3); p2.set(pBuf); pBuf = p2;
-            const n2 = new Float32Array(vCap * 3); n2.set(nBuf); nBuf = n2;
-            const e2 = new Uint8Array(vCap * 4); e2.set(encBuf); encBuf = e2;
-            const r2 = new Float32Array(vCap); r2.set(resBuf); resBuf = r2;
-        };
-        const ensureI = (need) => {
-            if (iCount + need <= iCap) return;
-            while (iCount + need > iCap) iCap *= 2;
-            const i2 = new Uint32Array(iCap); i2.set(idxBuf); idxBuf = i2;
-        };
-
-        // Shared 1025-entry EXP_LUT cached across sigma values
-        const LUT_N = 1024;
-        const EXP_LUT = new Float32Array(LUT_N + 1);
-        let lutSigma = -1;
-        let lutInvCut2 = 1;
-        const prepLut = (sig) => {
-            if (lutSigma === sig) return;
-            lutSigma = sig;
-            const cut = 3.5 * sig;
-            const cut2 = cut * cut;
-            const inv = 1 / (2 * sig * sig);
-            lutInvCut2 = 1 / cut2;
-            for (let k = 0; k <= LUT_N; k++) {
-                const d2 = (k / LUT_N) * cut2;
-                EXP_LUT[k] = Math.exp(-d2 * inv);
-            }
-        };
-
-        const corner = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
-        const edges = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
-        const val = new Float64Array(8);
-        const cornerW = new Float32Array(8);
+        const ob = _makeOutBuffers(Math.max(4096, Math.min(262144, totalAtoms * 4)));
+        const splatScratch = { cap: 0, ex: null, ey: null, ez: null, dy2: null, dz2: null };
 
         for (const atomIndices of byChain.values()) {
             const nAtoms = atomIndices.length;
@@ -422,7 +813,6 @@ function _py2dmolInitSurfaceMesher() {
                 }
             }
             if (countPts(h, cut) > o.maxPoints) continue;
-            prepLut(sigma);
 
             const nx = Math.ceil((hiX - loX + 2 * (cut + 2 * h)) / h) + 1;
             const ny = Math.ceil((hiY - loY + 2 * (cut + 2 * h)) / h) + 1;
@@ -434,43 +824,15 @@ function _py2dmolInitSurfaceMesher() {
             const O = new Int32Array(totalGrid);
             O.fill(-1);
 
-            const cut2 = cut * cut;
-            const rc = Math.ceil(cut / h);
-            const nxy = nx * ny;
-            for (let a = 0; a < nAtoms; a++) {
-                const srcAtom = atomIndices[a];
-                const ao = srcAtom * 3;
-                const x = rawCoords[ao], y = rawCoords[ao + 1], z = rawCoords[ao + 2];
-                const own = rawOwners ? rawOwners[srcAtom] : -1;
-                const ci = Math.round((x - orgX) / h);
-                const cj = Math.round((y - orgY) / h);
-                const ck = Math.round((z - orgZ) / h);
-                const k0 = Math.max(0, ck - rc), k1 = Math.min(nz - 1, ck + rc);
-                const j0 = Math.max(0, cj - rc), j1 = Math.min(ny - 1, cj + rc);
-                const i0 = Math.max(0, ci - rc), i1 = Math.min(nx - 1, ci + rc);
-                for (let k = k0; k <= k1; k++) {
-                    const dz = orgZ + k * h - z;
-                    const dz2 = dz * dz;
-                    const kOff = k * nxy;
-                    for (let j = j0; j <= j1; j++) {
-                        const dy = orgY + j * h - y;
-                        const dyz2 = dy * dy + dz2;
-                        if (dyz2 >= cut2) continue;
-                        let q = i0 + nx * j + kOff;
-                        for (let i = i0; i <= i1; i++, q++) {
-                            const dx = orgX + i * h - x;
-                            const d2 = dx * dx + dyz2;
-                            if (d2 >= cut2) continue;
-                            const tf = d2 * lutInvCut2 * LUT_N;
-                            const li = tf < (LUT_N - 1) ? (tf | 0) : (LUT_N - 1);
-                            const frac = tf - li;
-                            const w = EXP_LUT[li] + (EXP_LUT[li + 1] - EXP_LUT[li]) * frac;
-                            V[q] += w;
-                            if (w > W[q]) { W[q] = w; O[q] = own; }
-                        }
-                    }
-                }
-            }
+            _splatGaussianGrid({
+                V, W, O,
+                coords: rawCoords,
+                owners: rawOwners,
+                indices: atomIndices,
+                count: nAtoms,
+                orgX, orgY, orgZ, h, nx, ny, nz, padBound: 0,
+                sigma, cut, scratch: splatScratch,
+            });
 
             // Coarse 4 A Gaussian field on 3 A grid for wide cleft AO (capped for outliers)
             let ch = 3, cs = 4, ccut = 2.5 * cs;
@@ -484,255 +846,314 @@ function _py2dmolInitSurfaceMesher() {
                 cs = Math.max(4, ch * 1.2);
                 ccut = 2.5 * cs;
             }
-            const ccut2 = ccut * ccut;
             const cnx = Math.ceil((hiX - loX + 2 * (ccut + ch)) / ch) + 2;
             const cny = Math.ceil((hiY - loY + 2 * (ccut + ch)) / ch) + 2;
             const cnz = Math.ceil((hiZ - loZ + 2 * (ccut + ch)) / ch) + 2;
             const corgX = loX - ccut - ch, corgY = loY - ccut - ch, corgZ = loZ - ccut - ch;
             const C = (cnx * cny * cnz <= coarseCap) ? new Float32Array(cnx * cny * cnz) : null;
-            const crc = Math.ceil(ccut / ch), cinv = 1 / (2 * cs * cs);
+            const invCh = 1 / ch;
             if (C) {
-                for (let a = 0; a < nAtoms; a++) {
-                    const ao = atomIndices[a] * 3;
-                    const x = rawCoords[ao], y = rawCoords[ao + 1], z = rawCoords[ao + 2];
-                    const ci = Math.round((x - corgX) / ch), cj = Math.round((y - corgY) / ch), ck = Math.round((z - corgZ) / ch);
-                    const k0 = Math.max(0, ck - crc), k1 = Math.min(cnz - 1, ck + crc);
-                    const j0 = Math.max(0, cj - crc), j1 = Math.min(cny - 1, cj + crc);
-                    const i0 = Math.max(0, ci - crc), i1 = Math.min(cnx - 1, ci + crc);
-                    for (let k = k0; k <= k1; k++) {
-                        const dz = corgZ + k * ch - z;
-                        for (let j = j0; j <= j1; j++) {
-                            const dy = corgY + j * ch - y;
-                            let cq = i0 + cnx * (j + cny * k);
-                            for (let i = i0; i <= i1; i++, cq++) {
-                                const dx = corgX + i * ch - x;
-                                const d2 = dx * dx + dy * dy + dz * dz;
-                                if (d2 < ccut2) C[cq] += Math.exp(-d2 * cinv);
-                            }
-                        }
-                    }
-                }
+                _splatGaussianGrid({
+                    V: C,
+                    coords: rawCoords,
+                    indices: atomIndices,
+                    count: nAtoms,
+                    orgX: corgX, orgY: corgY, orgZ: corgZ, h: ch,
+                    nx: cnx, ny: cny, nz: cnz, padBound: 0,
+                    sigma: cs, cut: ccut, scratch: splatScratch,
+                });
             }
             const cFull = 0.09 * Math.pow(2 * Math.PI * cs * cs, 1.5);
-            const sampleCoarse = (x, y, z) => {
-                if (!C) return 0;
-                const fx = Math.min(cnx - 1.001, Math.max(0, (x - corgX) / ch));
-                const fy = Math.min(cny - 1.001, Math.max(0, (y - corgY) / ch));
-                const fz = Math.min(cnz - 1.001, Math.max(0, (z - corgZ) / ch));
-                const ii = fx | 0, jj = fy | 0, kk = fz | 0;
-                const u = fx - ii, v = fy - jj, w = fz - kk;
-                const q = ii + cnx * (jj + cny * kk), sx = 1, sy = cnx, sz = cnx * cny;
-                const c00 = C[q] * (1 - u) + C[q + sx] * u, c10 = C[q + sy] * (1 - u) + C[q + sy + sx] * u;
-                const c01 = C[q + sz] * (1 - u) + C[q + sz + sx] * u, c11 = C[q + sz + sy] * (1 - u) + C[q + sz + sy + sx] * u;
-                return (c00 * (1 - v) + c10 * v) * (1 - w) + (c01 * (1 - v) + c11 * v) * w;
-            };
-            const sampleV = (x, y, z) => {
-                const fx = Math.min(nx - 1.001, Math.max(0, (x - orgX) / h));
-                const fy = Math.min(ny - 1.001, Math.max(0, (y - orgY) / h));
-                const fz = Math.min(nz - 1.001, Math.max(0, (z - orgZ) / h));
-                const ii = fx | 0, jj = fy | 0, kk = fz | 0;
-                const u = fx - ii, v = fy - jj, w = fz - kk;
-                const q = ii + nx * jj + kk * nxy;
-                const c00 = V[q] * (1 - u) + V[q + 1] * u, c10 = V[q + nx] * (1 - u) + V[q + nx + 1] * u;
-                const c01 = V[q + nxy] * (1 - u) + V[q + nxy + 1] * u, c11 = V[q + nxy + nx] * (1 - u) + V[q + nxy + nx + 1] * u;
-                return (c00 * (1 - v) + c10 * v) * (1 - w) + (c01 * (1 - v) + c11 * v) * w;
-            };
-
-            const cellVert = new Int32Array((nx - 1) * (ny - 1) * (nz - 1));
-            cellVert.fill(-1);
-            const cnx1 = nx - 1, cny1 = ny - 1;
-            const cat = (i, j, k) => i + cnx1 * (j + cny1 * k);
-            const chainBase = vCount;
+            const invCFull = 1 / cFull;
+            const cMaxX = cnx - 1.001, cMaxY = cny - 1.001, cMaxZ = cnz - 1.001;
+            const cnxy = cnx * cny;
+            const sampleCoarse = (x, y, z) => (C ? _trilinearSample(C, cnx, cnxy, cMaxX, cMaxY, cMaxZ, corgX, corgY, corgZ, invCh, invCh, invCh, x, y, z) : 0);
             const gradE = Math.min(h * 0.75, sigma * 0.65);
             const d1 = Math.max(1.3, 1.257 * sigma), d2 = Math.max(3.0, 2.571 * sigma);
-
-            for (let k = 0; k < nz - 1; k++) {
-                const kOff = k * nxy;
-                for (let j = 0; j < ny - 1; j++) {
-                    const rowOff = j * nx + kOff;
-                    for (let i = 0; i < nx - 1; i++) {
-                        const q0 = i + rowOff;
-                        let inside = 0;
-                        let bestW = -1, bestRes = -1;
-                        for (let c = 0; c < 8; c++) {
-                            const cc = corner[c];
-                            const qc = q0 + cc[0] + cc[1] * nx + cc[2] * nxy;
-                            const vv = V[qc] - iso;
-                            val[c] = vv;
-                            if (vv > 0) inside++;
-                            const wq = W[qc];
-                            if (O[qc] >= 0 && wq > bestW) {
-                                bestW = wq;
-                                bestRes = O[qc];
-                            }
-                            cornerW[c] = wq;
-                        }
-                        if (inside === 0 || inside === 8) continue;
-
-                        let sx = 0, sy = 0, sz = 0, en = 0;
-                        for (let ei = 0; ei < 12; ei++) {
-                            const ed = edges[ei];
-                            const ea = ed[0], eb = ed[1];
-                            const va = val[ea], vb = val[eb];
-                            if ((va > 0) === (vb > 0)) continue;
-                            const t = va / (va - vb);
-                            const ca = corner[ea], cb = corner[eb];
-                            sx += ca[0] + (cb[0] - ca[0]) * t;
-                            sy += ca[1] + (cb[1] - ca[1]) * t;
-                            sz += ca[2] + (cb[2] - ca[2]) * t;
-                            en++;
-                        }
-                        const vx = orgX + (i + sx / en) * h;
-                        const vy = orgY + (j + sy / en) * h;
-                        const vz = orgZ + (k + sz / en) * h;
-
-                        let gx = sampleV(vx - gradE, vy, vz) - sampleV(vx + gradE, vy, vz);
-                        let gy = sampleV(vx, vy - gradE, vz) - sampleV(vx, vy + gradE, vz);
-                        let gz = sampleV(vx, vy, vz - gradE) - sampleV(vx, vy, vz + gradE);
-                        const gl = Math.hypot(gx, gy, gz) || 1;
-                        gx /= gl; gy /= gl; gz /= gl;
-
-                        let near = sampleV(vx + gx * d1, vy + gy * d1, vz + gz * d1) / iso;
-                        let far = sampleV(vx + gx * d2, vy + gy * d2, vz + gz * d2) / iso;
-                        if (o.softProbe) {
-                            let ux = gy, uy = -gx, uz = 0;
-                            if (Math.abs(gz) > 0.9) { ux = 0; uy = gz; uz = -gy; }
-                            const ul = Math.hypot(ux, uy, uz) || 1;
-                            ux /= ul; uy /= ul; uz /= ul;
-                            const wx = gy * uz - gz * uy, wy = gz * ux - gx * uz, wz = gx * uy - gy * ux;
-                            const cone = (dist, tilt, nPts, rot) => {
-                                let acc = Math.min(1, sampleV(vx + gx * dist, vy + gy * dist, vz + gz * dist) / iso);
-                                const cc = Math.cos(tilt), sn = Math.sin(tilt);
-                                for (let q = 0; q < nPts; q++) {
-                                    const a = rot + (q * 2 * Math.PI) / nPts;
-                                    const ca = Math.cos(a) * sn, sa = Math.sin(a) * sn;
-                                    const dx = gx * cc + ux * ca + wx * sa;
-                                    const dy = gy * cc + uy * ca + wy * sa;
-                                    const dz = gz * cc + uz * ca + wz * sa;
-                                    acc += Math.min(1, sampleV(vx + dx * dist, vy + dy * dist, vz + dz * dist) / iso);
-                                }
-                                return acc / (nPts + 1);
-                            };
-                            near = 0.5 * (cone(1.2, 0.5, 5, 0) + cone(1.8, 0.7, 5, 0.6));
-                            far = (cone(2.6, 0.45, 5, 0.3) + cone(3.6, 0.6, 6, 0.9) + cone(4.8, 0.5, 6, 0.1)) / 3;
-                        }
-                        const wide = Math.min(1, sampleCoarse(vx + gx * 5, vy + gy * 5, vz + gz * 5) / cFull);
-
-                        ensureV(1);
-                        const vi = vCount++;
-                        cellVert[cat(i, j, k)] = vi - chainBase;
-                        const p3 = vi * 3;
-                        pBuf[p3] = vx; pBuf[p3 + 1] = vy; pBuf[p3 + 2] = vz;
-                        nBuf[p3] = gx; nBuf[p3 + 1] = gy; nBuf[p3 + 2] = gz;
-                        resBuf[vi] = bestRes;
-                        const e4 = vi * 4;
-                        encBuf[e4] = Math.min(255, Math.max(0, Math.round(Math.min(2, near) * 127.5)));
-                        encBuf[e4 + 1] = Math.min(255, Math.max(0, Math.round(Math.min(2, far) * 127.5)));
-                        encBuf[e4 + 2] = Math.min(255, Math.max(0, Math.round(Math.min(1, wide) * 255)));
-                        encBuf[e4 + 3] = bestRes >= 0 ? 255 : 0;
-                    }
+            const invIso = 1 / iso;
+            const evalCone = (cone, vx, vy, vz, gx, gy, gz, ux, uy, uz, wx, wy, wz, sampleScalar) => {
+                const d = cone.dist, cc = cone.cc, dirs = cone.dirs, nPts = cone.nPts;
+                let acc = sampleScalar(vx + gx * d, vy + gy * d, vz + gz * d) * invIso;
+                if (acc > 1) acc = 1;
+                const gxC = gx * cc, gyC = gy * cc, gzC = gz * cc;
+                for (let q = 0; q < nPts; q++) {
+                    const ca = dirs[q * 2], sa = dirs[q * 2 + 1];
+                    const dx = gxC + ux * ca + wx * sa;
+                    const dy = gyC + uy * ca + wy * sa;
+                    const dz = gzC + uz * ca + wz * sa;
+                    let s = sampleScalar(vx + dx * d, vy + dy * d, vz + dz * d) * invIso;
+                    if (s > 1) s = 1;
+                    acc += s;
                 }
-            }
-
-            const emitQuad = (a, b, c, d, flip) => {
-                if (a < 0 || b < 0 || c < 0 || d < 0) return;
-                a += chainBase; b += chainBase; c += chainBase; d += chainBase;
-                ensureI(6);
-                if (flip) {
-                    idxBuf[iCount++] = a; idxBuf[iCount++] = c; idxBuf[iCount++] = b;
-                    idxBuf[iCount++] = a; idxBuf[iCount++] = d; idxBuf[iCount++] = c;
-                } else {
-                    idxBuf[iCount++] = a; idxBuf[iCount++] = b; idxBuf[iCount++] = c;
-                    idxBuf[iCount++] = a; idxBuf[iCount++] = c; idxBuf[iCount++] = d;
-                }
+                return acc * cone.invDen;
             };
-            for (let k = 1; k < nz - 1; k++) {
-                for (let j = 1; j < ny - 1; j++) {
-                    for (let i = 1; i < nx - 1; i++) {
-                        const q0 = i + nx * j + k * nxy;
-                        const v0 = V[q0] > iso;
-                        if (v0 !== (V[q0 + 1] > iso)) {
-                            emitQuad(cellVert[cat(i, j - 1, k - 1)], cellVert[cat(i, j, k - 1)], cellVert[cat(i, j, k)], cellVert[cat(i, j - 1, k)], !v0);
-                        }
-                        if (v0 !== (V[q0 + nx] > iso)) {
-                            emitQuad(cellVert[cat(i - 1, j, k - 1)], cellVert[cat(i, j, k - 1)], cellVert[cat(i, j, k)], cellVert[cat(i - 1, j, k)], v0);
-                        }
-                        if (v0 !== (V[q0 + nxy] > iso)) {
-                            emitQuad(cellVert[cat(i - 1, j - 1, k)], cellVert[cat(i, j - 1, k)], cellVert[cat(i, j, k)], cellVert[cat(i - 1, j, k)], !v0);
-                        }
+            const sampleAo = (vx, vy, vz, gx, gy, gz, sampleScalar, outAo) => {
+                let near, far;
+                if (o.softProbe) {
+                    let ux = gy, uy = -gx, uz = 0;
+                    if (Math.abs(gz) > 0.9) { ux = 0; uy = gz; uz = -gy; }
+                    const ul = Math.hypot(ux, uy, uz) || 1;
+                    const invUl = 1 / ul;
+                    ux *= invUl; uy *= invUl; uz *= invUl;
+                    const wx = gy * uz - gz * uy, wy = gz * ux - gx * uz, wz = gx * uy - gy * ux;
+                    near = 0.5 * (
+                        evalCone(_SOFT_NEAR_CONES[0], vx, vy, vz, gx, gy, gz, ux, uy, uz, wx, wy, wz, sampleScalar)
+                        + evalCone(_SOFT_NEAR_CONES[1], vx, vy, vz, gx, gy, gz, ux, uy, uz, wx, wy, wz, sampleScalar)
+                    );
+                    far = (
+                        evalCone(_SOFT_FAR_CONES[0], vx, vy, vz, gx, gy, gz, ux, uy, uz, wx, wy, wz, sampleScalar)
+                        + evalCone(_SOFT_FAR_CONES[1], vx, vy, vz, gx, gy, gz, ux, uy, uz, wx, wy, wz, sampleScalar)
+                        + evalCone(_SOFT_FAR_CONES[2], vx, vy, vz, gx, gy, gz, ux, uy, uz, wx, wy, wz, sampleScalar)
+                    ) * (1 / 3);
+                } else {
+                    near = sampleScalar(vx + gx * d1, vy + gy * d1, vz + gz * d1) * invIso;
+                    far = sampleScalar(vx + gx * d2, vy + gy * d2, vz + gz * d2) * invIso;
+                }
+                const wide = C ? Math.min(1, sampleCoarse(vx + gx * 5, vy + gy * 5, vz + gz * 5) * invCFull) : 0;
+                outAo[0] = near;
+                outAo[1] = far;
+                outAo[2] = wide;
+            };
+
+            _extractSurfaceNetsPass(V, nx, ny, nz, orgX, orgY, orgZ, h, h, h, iso, 1, {
+                W, O, gradEx: gradE, gradEy: gradE, gradEz: gradE, sampleAo,
+            }, ob);
+        }
+
+        return _finalizeSurfaceNetsMesh(ob, caOnly, { closed: true });
+    }
+
+    function _estimatePointLatticeSpacing(pts, nPts) {
+        const sample = Math.min(nPts, 600);
+        const step = Math.max(1, Math.floor(nPts / sample));
+        const hist = new Map();
+        let prevX = NaN, prevY = NaN, prevZ = NaN;
+        for (let i = 0; i < nPts; i += step) {
+            const p = i * 3;
+            const x = pts[p], y = pts[p + 1], z = pts[p + 2];
+            if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+            if (Number.isFinite(prevX)) {
+                const diffs = [Math.abs(x - prevX), Math.abs(y - prevY), Math.abs(z - prevZ)];
+                for (let k = 0; k < 3; k++) {
+                    const d = diffs[k];
+                    if (d >= 0.3 && d <= 3.5) {
+                        const q = Math.round(d * 20) / 20;
+                        hist.set(q, (hist.get(q) || 0) + 1);
                     }
                 }
             }
+            prevX = x; prevY = y; prevZ = z;
         }
-
-        if (!vCount || !iCount) return null;
-
-        // Recenter positions around bounding center & verify CCW triangle winding
-        let minX = Infinity, minY = Infinity, minZ = Infinity;
-        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-        for (let i = 0; i < vCount; i++) {
-            const o3 = i * 3;
-            const x = pBuf[o3], y = pBuf[o3 + 1], z = pBuf[o3 + 2];
-            if (x < minX) minX = x; if (x > maxX) maxX = x;
-            if (y < minY) minY = y; if (y > maxY) maxY = y;
-            if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+        let bestQ = 1.2, bestC = 0;
+        for (const [q, c] of hist) {
+            if (c > bestC) { bestC = c; bestQ = q; }
         }
-        const cx = 0.5 * (minX + maxX), cy = 0.5 * (minY + maxY), cz = 0.5 * (minZ + maxZ);
-        let maxR2 = 0;
-        const positions = new Float32Array(vCount * 3);
-        const normalsOct = new Int16Array(vCount * 2);
-        for (let i = 0; i < vCount; i++) {
-            const o3 = i * 3, o2 = i * 2;
-            const x = pBuf[o3] - cx, y = pBuf[o3 + 1] - cy, z = pBuf[o3 + 2] - cz;
-            positions[o3] = x; positions[o3 + 1] = y; positions[o3 + 2] = z;
-            const d2 = x * x + y * y + z * z;
-            if (d2 > maxR2) maxR2 = d2;
-            const nx = nBuf[o3], ny = nBuf[o3 + 1], nz = nBuf[o3 + 2];
-            const invL1 = 1 / (Math.abs(nx) + Math.abs(ny) + Math.abs(nz) || 1);
-            let ox = nx * invL1, oy = ny * invL1;
-            if (nz < 0) {
-                const ax = ox, ay = oy;
-                ox = (1 - Math.abs(ay)) * (ax >= 0 ? 1 : -1);
-                oy = (1 - Math.abs(ax)) * (ay >= 0 ? 1 : -1);
+        return bestQ;
+    }
+
+    function _smoothField3D(src, nx, ny, nz, passes) {
+        let a = src;
+        let b = new Float32Array(src.length);
+        const nxy = nx * ny;
+        for (let p = 0; p < passes; p++) {
+            b.set(a);
+            for (let k = 1; k < nz - 1; k++) {
+                const kOff = k * nxy;
+                for (let j = 1; j < ny - 1; j++) {
+                    const jOff = j * nx + kOff;
+                    for (let i = 1; i < nx - 1; i++) {
+                        const q = i + jOff;
+                        const s = a[q] * 6 + a[q - 1] + a[q + 1] + a[q - nx] + a[q + nx] + a[q - nxy] + a[q + nxy];
+                        b[q] = s * (1 / 12);
+                    }
+                }
             }
-            normalsOct[o2] = Math.round(Math.max(-1, Math.min(1, ox)) * 32767);
-            normalsOct[o2 + 1] = Math.round(Math.max(-1, Math.min(1, oy)) * 32767);
+            const tmp = a; a = b; b = tmp;
         }
+        return a;
+    }
 
-        // Verify CCW triangle winding against outward gradient normals
-        for (let t = 0; t < iCount; t += 3) {
-            const a = idxBuf[t], b = idxBuf[t + 1], c = idxBuf[t + 2];
-            const a3 = a * 3, b3 = b * 3, c3 = c * 3;
-            const ux = positions[b3] - positions[a3], uy = positions[b3 + 1] - positions[a3 + 1], uz = positions[b3 + 2] - positions[a3 + 2];
-            const vx = positions[c3] - positions[a3], vy = positions[c3 + 1] - positions[a3 + 1], vz = positions[c3 + 2] - positions[a3 + 2];
-            const fx = uy * vz - uz * vy, fy = uz * vx - ux * vz, fz = ux * vy - uy * vx;
-            const nx = nBuf[a3] + nBuf[b3] + nBuf[c3];
-            const ny = nBuf[a3 + 1] + nBuf[b3 + 1] + nBuf[c3 + 1];
-            const nz = nBuf[a3 + 2] + nBuf[b3 + 2] + nBuf[c3 + 2];
-            if (fx * nx + fy * ny + fz * nz < 0) {
-                idxBuf[t + 1] = c;
-                idxBuf[t + 2] = b;
-            }
-        }
+    /**
+     * Extract watertight scalar-field isosurface contours via Surface Nets from either:
+     * 1) Regular 3D grid `{ values, dims:[nx,ny,nz], origin?, spacing? }`, or
+     * 2) Scattered lattice points `{ points, values, spacing?, splatRadius?, smoothPasses? }`.
+     * Supports `sign: 'positive' | 'negative' | 'both'`, encoding positive (1) / negative (2)
+     * lobe ids into vertex `resIds` for multi-lobe coloring and interactive toggling.
+     */
+    function buildScalarFieldIsosurface(fieldSpec, options) {
+        if (!fieldSpec) return null;
+        const o = Object.assign({
+            iso: 0.25,
+            sign: null,
+            spacing: null,
+            smoothPasses: null,
+            splatRadius: null,
+            maxPoints: 1400000,
+            posOwner: 1,
+            negOwner: 2,
+        }, options || {});
+        const isoRaw = Number(fieldSpec.iso !== undefined ? fieldSpec.iso : o.iso);
+        if (!Number.isFinite(isoRaw)) return null;
+        const mpRaw = Number(fieldSpec.maxPoints !== undefined ? fieldSpec.maxPoints : o.maxPoints);
+        if (Number.isFinite(mpRaw) && mpRaw <= 0) return null;
+        const maxPoints = Number.isFinite(mpRaw) ? Math.min(20000000, Math.max(4096, Math.floor(mpRaw))) : 1400000;
 
-        // WebGL2 reserves 0xFFFF for mandatory primitive restart on UNSIGNED_SHORT
-        const indices = (vCount < 65535)
-            ? new Uint16Array(idxBuf.subarray(0, iCount))
-            : new Uint32Array(idxBuf.subarray(0, iCount));
-
-        return {
-            positions,
-            normalsOct,
-            enclosure: encBuf.slice(0, vCount * 4),
-            resIds: resBuf.slice(0, vCount),
-            indices,
-            indexBits: vCount < 65535 ? 16 : 32,
-            vertexCount: vCount,
-            triCount: (iCount / 3) | 0,
-            centre: [cx, cy, cz],
-            radius: Math.sqrt(maxR2),
-            caOnly,
+        let V = null;
+        let nx = 0, ny = 0, nz = 0;
+        let orgX = 0, orgY = 0, orgZ = 0;
+        let hx = 1, hy = 1, hz = 1;
+        const isArrOrView = (x) => Array.isArray(x) || ArrayBuffer.isView(x);
+        const finitePos = (v, fb) => {
+            const n = Number(v);
+            return (Number.isFinite(n) && n > 0) ? Math.max(0.1, n) : fb;
         };
+
+        if (fieldSpec.dims && isArrOrView(fieldSpec.dims) && fieldSpec.dims.length >= 3 && fieldSpec.values) {
+            const gnx = Math.floor(Number(fieldSpec.dims[0])), gny = Math.floor(Number(fieldSpec.dims[1])), gnz = Math.floor(Number(fieldSpec.dims[2]));
+            if (!Number.isFinite(gnx) || !Number.isFinite(gny) || !Number.isFinite(gnz)
+                || gnx < 2 || gny < 2 || gnz < 2 || fieldSpec.values.length < gnx * gny * gnz) {
+                return null;
+            }
+            const sp = fieldSpec.spacing ?? o.spacing ?? 1.0;
+            if (isArrOrView(sp)) {
+                hx = finitePos(sp[0], 1.0);
+                hy = finitePos(sp[1], hx);
+                hz = finitePos(sp[2], hx);
+            } else {
+                hx = hy = hz = finitePos(sp, 1.0);
+            }
+            const gOrg = (isArrOrView(fieldSpec.origin) && fieldSpec.origin.length >= 3) ? fieldSpec.origin : [0, 0, 0];
+            // Pad by 1 zero shell on all 6 sides so lobes touching grid faces stay closed/watertight
+            nx = gnx + 2; ny = gny + 2; nz = gnz + 2;
+            if (nx * ny * nz > maxPoints) return null;
+            const o0 = Number(gOrg[0]), o1 = Number(gOrg[1]), o2 = Number(gOrg[2]);
+            orgX = (Number.isFinite(o0) ? o0 : 0) - hx;
+            orgY = (Number.isFinite(o1) ? o1 : 0) - hy;
+            orgZ = (Number.isFinite(o2) ? o2 : 0) - hz;
+            V = new Float32Array(nx * ny * nz);
+            const src = fieldSpec.values;
+            for (let k = 0; k < gnz; k++) {
+                for (let j = 0; j < gny; j++) {
+                    const sBase = j * gnx + k * gnx * gny;
+                    const dBase = 1 + (j + 1) * nx + (k + 1) * nx * ny;
+                    for (let i = 0; i < gnx; i++) {
+                        const vv = Number(src[sBase + i]);
+                        if (Number.isFinite(vv)) V[dBase + i] = Math.max(-1e30, Math.min(1e30, vv));
+                    }
+                }
+            }
+            const sm = fieldSpec.smoothPasses !== undefined ? (fieldSpec.smoothPasses | 0)
+                : (o.smoothPasses !== null ? (o.smoothPasses | 0) : 0);
+            if (sm > 0) V = _smoothField3D(V, nx, ny, nz, Math.min(4, sm));
+        } else if (fieldSpec.points && fieldSpec.values) {
+            const rawPts = fieldSpec.points;
+            let pts;
+            if (rawPts instanceof Float32Array) pts = rawPts;
+            else if (ArrayBuffer.isView(rawPts)) pts = Float32Array.from(rawPts);
+            else if (Array.isArray(rawPts) && rawPts.length && typeof rawPts[0] === 'number') pts = Float32Array.from(rawPts);
+            else if (Array.isArray(rawPts)) {
+                pts = new Float32Array(rawPts.length * 3);
+                for (let i = 0; i < rawPts.length; i++) {
+                    const p = rawPts[i];
+                    if (!p) {
+                        pts[i * 3] = NaN; pts[i * 3 + 1] = NaN; pts[i * 3 + 2] = NaN;
+                        continue;
+                    }
+                    pts[i * 3] = Array.isArray(p) ? Number(p[0]) : Number(p.x);
+                    pts[i * 3 + 1] = Array.isArray(p) ? Number(p[1]) : Number(p.y);
+                    pts[i * 3 + 2] = Array.isArray(p) ? Number(p[2]) : Number(p.z);
+                }
+            } else {
+                return null;
+            }
+            const rawVals = fieldSpec.values;
+            const nPts = Math.min((pts.length / 3) | 0, rawVals.length | 0);
+            if (!nPts) return null;
+
+            let loX = Infinity, loY = Infinity, loZ = Infinity;
+            let hiX = -Infinity, hiY = -Infinity, hiZ = -Infinity;
+            let finiteN = 0;
+            for (let i = 0; i < nPts; i++) {
+                const v = Number(rawVals[i]);
+                const p3 = i * 3;
+                const x = pts[p3], y = pts[p3 + 1], z = pts[p3 + 2];
+                if (!Number.isFinite(v) || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+                finiteN++;
+                if (x < loX) loX = x; if (x > hiX) hiX = x;
+                if (y < loY) loY = y; if (y > hiY) hiY = y;
+                if (z < loZ) loZ = z; if (z > hiZ) hiZ = z;
+            }
+            if (!finiteN) return null;
+
+            const spRaw = fieldSpec.spacing ?? o.spacing;
+            let h = (typeof spRaw === 'number' && spRaw > 0.1) ? spRaw : _estimatePointLatticeSpacing(pts, nPts);
+            h = Math.max(0.3, Math.min(4.0, h));
+            let sigma = (typeof (fieldSpec.splatRadius ?? o.splatRadius) === 'number' && (fieldSpec.splatRadius ?? o.splatRadius) > 0.1)
+                ? Number(fieldSpec.splatRadius ?? o.splatRadius)
+                : Math.max(0.55, 0.88 * h);
+            let cut = 2.4 * sigma;
+            const countPts = (hh, pad) =>
+                (Math.ceil((hiX - loX + 2 * (pad + 2 * hh)) / hh) + 2)
+                * (Math.ceil((hiY - loY + 2 * (pad + 2 * hh)) / hh) + 2)
+                * (Math.ceil((hiZ - loZ + 2 * (pad + 2 * hh)) / hh) + 2);
+            for (let iter = 0; iter < 64 && countPts(h, cut) > maxPoints; iter++) {
+                h *= 1.15;
+                sigma = Math.max(sigma, 0.88 * h);
+                cut = 2.4 * sigma;
+            }
+            if (countPts(h, cut) > maxPoints) return null;
+            hx = hy = hz = h;
+            orgX = loX - cut - 2 * h;
+            orgY = loY - cut - 2 * h;
+            orgZ = loZ - cut - 2 * h;
+            nx = Math.ceil((hiX - loX + 2 * (cut + 2 * h)) / h) + 2;
+            ny = Math.ceil((hiY - loY + 2 * (cut + 2 * h)) / h) + 2;
+            nz = Math.ceil((hiZ - loZ + 2 * (cut + 2 * h)) / h) + 2;
+
+            const nxy = nx * ny;
+            const total = nxy * nz;
+            V = new Float32Array(total);
+            const W = new Float32Array(total);
+            _splatGaussianGrid({
+                V, W,
+                vals: rawVals,
+                coords: pts,
+                count: nPts,
+                orgX, orgY, orgZ, h, nx, ny, nz, padBound: 1,
+                sigma, cut,
+                scratch: { cap: 0, ex: null, ey: null, ez: null, dy2: null, dz2: null },
+            });
+            for (let q = 0; q < total; q++) {
+                const w = W[q];
+                if (w > 1e-4) {
+                    const env = w < 0.45 ? (w / 0.45) : 1.0;
+                    V[q] = (V[q] / w) * env;
+                }
+            }
+            const sm = fieldSpec.smoothPasses !== undefined ? (fieldSpec.smoothPasses | 0)
+                : (o.smoothPasses !== null ? (o.smoothPasses | 0) : 1);
+            if (sm > 0) V = _smoothField3D(V, nx, ny, nz, Math.min(4, sm));
+        } else {
+            return null;
+        }
+
+        const signMode = String(fieldSpec.sign || o.sign || (isoRaw < 0 ? 'negative' : 'positive')).toLowerCase();
+        const ob = _makeOutBuffers(8192);
+        const absIso = Math.abs(isoRaw) > 0 ? Math.abs(isoRaw) : 1e-5;
+        if (signMode === 'both') {
+            _extractSurfaceNetsPass(V, nx, ny, nz, orgX, orgY, orgZ, hx, hy, hz, absIso, 1, { fixedOwner: o.posOwner }, ob);
+            _extractSurfaceNetsPass(V, nx, ny, nz, orgX, orgY, orgZ, hx, hy, hz, -absIso, -1, { fixedOwner: o.negOwner }, ob);
+        } else if (signMode === 'negative') {
+            const negIso = isoRaw < 0 ? isoRaw : -absIso;
+            _extractSurfaceNetsPass(V, nx, ny, nz, orgX, orgY, orgZ, hx, hy, hz, negIso, -1, { fixedOwner: o.negOwner }, ob);
+        } else {
+            const posIso = isoRaw > 0 ? isoRaw : absIso;
+            _extractSurfaceNetsPass(V, nx, ny, nz, orgX, orgY, orgZ, hx, hy, hz, posIso, 1, { fixedOwner: o.posOwner }, ob);
+        }
+        return _finalizeSurfaceNetsMesh(ob, false, {
+            isIsosurface: true,
+            closed: !!(fieldSpec.points || fieldSpec.dims),
+        });
     }
 
     function _spatialCellKey(ix, iy, iz) {
@@ -760,6 +1181,104 @@ function _py2dmolInitSurfaceMesher() {
         return { cellSize: h, invCell: inv, cells, count: n, keyOf: _spatialCellKey };
     }
 
+    function _buildFlatPointGrid(positions, cellSize) {
+        const h = (cellSize > 0) ? cellSize : 4.0;
+        const inv = 1 / h;
+        const n = (positions.length / 3) | 0;
+        let minX = Infinity, minY = Infinity, minZ = Infinity;
+        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        let validCount = 0;
+        for (let i = 0; i < n; i++) {
+            const o = i * 3;
+            const x = positions[o], y = positions[o + 1], z = positions[o + 2];
+            if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+            validCount++;
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (y < minY) minY = y; if (y > maxY) maxY = y;
+            if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+        }
+        if (!validCount) return null;
+        const ox = Math.floor(minX * inv) * h;
+        const oy = Math.floor(minY * inv) * h;
+        const oz = Math.floor(minZ * inv) * h;
+        const gx = Math.floor((maxX - ox) * inv) + 1;
+        const gy = Math.floor((maxY - oy) * inv) + 1;
+        const gz = Math.floor((maxZ - oz) * inv) + 1;
+        const gridN = gx * gy * gz;
+        if (!(gridN > 0 && gridN <= 500000)) return null;
+
+        const counts = new Int32Array(gridN);
+        const ptCell = new Int32Array(n);
+        const gxy = gx * gy;
+        for (let i = 0; i < n; i++) {
+            const o = i * 3;
+            const x = positions[o], y = positions[o + 1], z = positions[o + 2];
+            if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+                ptCell[i] = -1;
+                continue;
+            }
+            let ix = Math.floor((x - ox) * inv); if (ix < 0) ix = 0; else if (ix >= gx) ix = gx - 1;
+            let iy = Math.floor((y - oy) * inv); if (iy < 0) iy = 0; else if (iy >= gy) iy = gy - 1;
+            let iz = Math.floor((z - oz) * inv); if (iz < 0) iz = 0; else if (iz >= gz) iz = gz - 1;
+            const c = ix + gx * iy + iz * gxy;
+            ptCell[i] = c;
+            counts[c]++;
+        }
+        const cellStart = new Int32Array(gridN + 1);
+        let acc = 0;
+        for (let c = 0; c < gridN; c++) {
+            const k = counts[c];
+            cellStart[c] = acc;
+            counts[c] = acc;
+            acc += k;
+        }
+        cellStart[gridN] = acc;
+        const cellPts = new Int32Array(validCount);
+        const cellPos = new Float32Array(validCount * 3);
+        for (let i = 0; i < n; i++) {
+            const c = ptCell[i];
+            if (c < 0) continue;
+            const slot = counts[c]++;
+            cellPts[slot] = i;
+            const o3 = i * 3, s3 = slot * 3;
+            cellPos[s3] = positions[o3];
+            cellPos[s3 + 1] = positions[o3 + 1];
+            cellPos[s3 + 2] = positions[o3 + 2];
+        }
+        return { h, inv, ox, oy, oz, gx, gy, gz, gxy, minX, minY, minZ, maxX, maxY, maxZ, cellStart, cellPts, cellPos };
+    }
+
+    function _buildShellOffsets(rc, cellH) {
+        const side = 2 * rc + 1;
+        const arr = [];
+        const h2 = cellH * cellH;
+        for (let dz = -rc; dz <= rc; dz++) {
+            const mz = dz === 0 ? 0 : (Math.abs(dz) - 1);
+            for (let dy = -rc; dy <= rc; dy++) {
+                const my = dy === 0 ? 0 : (Math.abs(dy) - 1);
+                for (let dx = -rc; dx <= rc; dx++) {
+                    const mx = dx === 0 ? 0 : (Math.abs(dx) - 1);
+                    const minD2 = (mx * mx + my * my + mz * mz) * h2;
+                    const ctrD2 = dx * dx + dy * dy + dz * dz;
+                    arr.push({ dx, dy, dz, minD2, ctrD2 });
+                }
+            }
+        }
+        arr.sort((a, b) => (a.minD2 - b.minD2) || (a.ctrD2 - b.ctrD2));
+        const len = side * side * side;
+        const dx = new Int16Array(len);
+        const dy = new Int16Array(len);
+        const dz = new Int16Array(len);
+        const minD2 = new Float64Array(len);
+        for (let i = 0; i < len; i++) {
+            dx[i] = arr[i].dx;
+            dy[i] = arr[i].dy;
+            dz[i] = arr[i].dz;
+            minD2[i] = arr[i].minD2;
+        }
+        return { len, dx, dy, dz, minD2 };
+    }
+
     /**
      * Softened IDW projection of point-cloud channel values onto surface vertices.
      * Supports reusing precomputed sparse neighbor weights across multiple channels.
@@ -771,13 +1290,14 @@ function _py2dmolInitSurfaceMesher() {
         const cutoff = (o.cutoff > 0) ? o.cutoff : 6.5;
         const eps = (o.eps > 0) ? o.eps : 0.25;
         const power = (o.power > 0) ? o.power : 2;
-        const maxK = (o.maxNeighbors > 0) ? (o.maxNeighbors | 0) : 12;
+        const rawMaxK = o.maxNeighbors !== undefined ? o.maxNeighbors : o.maxK;
+        const maxK = (rawMaxK > 0) ? (rawMaxK | 0) : 12;
         const cell = (o.cellSize > 0) ? o.cellSize : 4.0;
 
         // Reuse precomputed sparse weight table only when caller does not specify mismatched IDW parameters
         const w0 = o.weights;
         if (w0 && w0.vCount === vCount && (w0.maxK > 0)
-            && (o.maxNeighbors === undefined || w0.maxK === maxK)
+            && ((o.maxNeighbors === undefined && o.maxK === undefined) || w0.maxK === maxK)
             && (o.cutoff === undefined || w0.cutoff === undefined || Math.abs(w0.cutoff - cutoff) < 1e-9)
             && (o.eps === undefined || w0.eps === undefined || Math.abs(w0.eps - eps) < 1e-9)
             && (o.power === undefined || w0.power === undefined || Math.abs(w0.power - power) < 1e-9)
@@ -804,17 +1324,109 @@ function _py2dmolInitSurfaceMesher() {
 
         if (!cloudPositions || !cloudPositions.length) return null;
         const sc = surfCentre || [0, 0, 0];
+        const nbrIdx = o.returnWeights ? new Int32Array(vCount * maxK) : null;
+        if (nbrIdx) nbrIdx.fill(-1);
+        const nbrW = o.returnWeights ? new Float32Array(vCount * maxK) : null;
+        const values = new Float32Array(vCount);
+        const maxSearchR = cutoff * 2;
+        const scx = sc[0], scy = sc[1], scz = sc[2];
+        const topIdx = new Int32Array(maxK);
+        const topD2 = new Float64Array(maxK);
+
+        const flat = !o.grid ? _buildFlatPointGrid(cloudPositions, cell) : null;
+        if (flat) {
+            const { h, inv, ox, oy, oz, gx, gy, gz, gxy, minX, minY, minZ, maxX, maxY, maxZ, cellStart, cellPts, cellPos } = flat;
+            const rc1 = Math.ceil(cutoff * inv);
+            const rc2 = Math.ceil(maxSearchR * inv);
+            const sh1 = _buildShellOffsets(rc1, h);
+            const sh2 = (rc2 === rc1) ? sh1 : _buildShellOffsets(rc2, h);
+
+            const queryFlat = (vx, vy, vz, rad, sh) => {
+                let curRad2 = rad * rad;
+                const ci = Math.floor((vx - ox) * inv);
+                const cj = Math.floor((vy - oy) * inv);
+                const ck = Math.floor((vz - oz) * inv);
+                const sLen = sh.len, sdx = sh.dx, sdy = sh.dy, sdz = sh.dz, sMin = sh.minD2;
+                let kFound = 0;
+                let worstD2 = -1, worstSlot = 0;
+                for (let m = 0; m < sLen; m++) {
+                    if (kFound === maxK && sMin[m] > curRad2 + 1e-7) break;
+                    const ix = ci + sdx[m];
+                    if (ix < 0 || ix >= gx) continue;
+                    const iy = cj + sdy[m];
+                    if (iy < 0 || iy >= gy) continue;
+                    const iz = ck + sdz[m];
+                    if (iz < 0 || iz >= gz) continue;
+                    const c = ix + gx * iy + iz * gxy;
+                    const start = cellStart[c];
+                    const end = cellStart[c + 1];
+                    if (start === end) continue;
+                    const bx0 = ox + ix * h, by0 = oy + iy * h, bz0 = oz + iz * h;
+                    const ex = vx < bx0 ? (bx0 - vx) : (vx > bx0 + h ? (vx - bx0 - h) : 0);
+                    const ey = vy < by0 ? (by0 - vy) : (vy > by0 + h ? (vy - by0 - h) : 0);
+                    const ez = vz < bz0 ? (bz0 - vz) : (vz > bz0 + h ? (vz - bz0 - h) : 0);
+                    if (ex * ex + ey * ey + ez * ez > curRad2 + 1e-7) continue;
+
+                    for (let p = start; p < end; p++) {
+                        const p3 = p * 3;
+                        const rx = cellPos[p3] - vx;
+                        const ry = cellPos[p3 + 1] - vy;
+                        const rz = cellPos[p3 + 2] - vz;
+                        const d2 = rx * rx + ry * ry + rz * rz;
+                        if (d2 > curRad2) continue;
+                        const origIdx = cellPts[p];
+                        if (kFound < maxK) {
+                            topIdx[kFound] = origIdx;
+                            topD2[kFound] = d2;
+                            if (d2 > worstD2) { worstD2 = d2; worstSlot = kFound; }
+                            kFound++;
+                            if (kFound === maxK) curRad2 = worstD2;
+                        } else if (d2 < worstD2) {
+                            topIdx[worstSlot] = origIdx;
+                            topD2[worstSlot] = d2;
+                            worstD2 = topD2[0]; worstSlot = 0;
+                            for (let q = 1; q < maxK; q++) {
+                                if (topD2[q] > worstD2) { worstD2 = topD2[q]; worstSlot = q; }
+                            }
+                            curRad2 = worstD2;
+                        }
+                    }
+                }
+                return kFound;
+            };
+
+            const aabbLoX = minX - maxSearchR, aabbHiX = maxX + maxSearchR;
+            const aabbLoY = minY - maxSearchR, aabbHiY = maxY + maxSearchR;
+            const aabbLoZ = minZ - maxSearchR, aabbHiZ = maxZ + maxSearchR;
+            for (let vi = 0; vi < vCount; vi++) {
+                const v3 = vi * 3;
+                const vx = surfPositions[v3] + scx;
+                const vy = surfPositions[v3 + 1] + scy;
+                const vz = surfPositions[v3 + 2] + scz;
+                if (!Number.isFinite(vx) || !Number.isFinite(vy) || !Number.isFinite(vz)
+                    || vx < aabbLoX || vx > aabbHiX || vy < aabbLoY || vy > aabbHiY || vz < aabbLoZ || vz > aabbHiZ) {
+                    values[vi] = NaN;
+                    continue;
+                }
+                let kFound = queryFlat(vx, vy, vz, cutoff, sh1);
+                if (kFound === 0) kFound = queryFlat(vx, vy, vz, maxSearchR, sh2);
+                if (kFound === 0) {
+                    values[vi] = NaN;
+                    continue;
+                }
+                values[vi] = _finalizeIdwVertex(vi, kFound, maxK, topIdx, topD2, eps, power, cloudValues, nbrIdx, nbrW);
+            }
+            return {
+                values,
+                weights: nbrIdx ? { vCount, maxK, cutoff, eps, power, cellSize: cell, nbrIdx, nbrW } : null,
+            };
+        }
+
         const grid = o.grid || buildSpatialHash(cloudPositions, cell);
         const inv = grid.invCell;
         const cells = grid.cells;
         const keyOf = grid.keyOf || _spatialCellKey;
 
-        const nbrIdx = o.returnWeights ? new Int32Array(vCount * maxK) : null;
-        if (nbrIdx) nbrIdx.fill(-1);
-        const nbrW = o.returnWeights ? new Float32Array(vCount * maxK) : null;
-        const values = new Float32Array(vCount);
-
-        const maxSearchR = cutoff * 2;
         const coarseH = Math.max(maxSearchR, cell * 2);
         const coarseInv = 1 / coarseH;
         const coarseCells = new Set();
@@ -845,15 +1457,12 @@ function _py2dmolInitSurfaceMesher() {
             return false;
         };
 
-        const topIdx = new Int32Array(maxK);
-        const topW = new Float64Array(maxK);
-
         const queryRadius = (vx, vy, vz, rad) => {
             const rad2 = rad * rad;
             const rc = Math.ceil(rad * inv);
             const ci = Math.floor(vx * inv), cj = Math.floor(vy * inv), ck = Math.floor(vz * inv);
             let kFound = 0;
-            let minTopW = Infinity, minSlot = 0;
+            let worstD2 = -1, worstSlot = 0;
             for (let dz = -rc; dz <= rc; dz++) {
                 for (let dy = -rc; dy <= rc; dy++) {
                     for (let dx = -rc; dx <= rc; dx++) {
@@ -867,17 +1476,15 @@ function _py2dmolInitSurfaceMesher() {
                             const rz = cloudPositions[po + 2] - vz;
                             const d2 = rx * rx + ry * ry + rz * rz;
                             if (d2 > rad2) continue;
-                            const denom = d2 + eps;
-                            const w = power === 2 ? (1 / denom) : Math.pow(denom, -0.5 * power);
                             if (kFound < maxK) {
-                                topIdx[kFound] = pi; topW[kFound] = w;
-                                if (w < minTopW) { minTopW = w; minSlot = kFound; }
+                                topIdx[kFound] = pi; topD2[kFound] = d2;
+                                if (d2 > worstD2) { worstD2 = d2; worstSlot = kFound; }
                                 kFound++;
-                            } else if (w > minTopW) {
-                                topIdx[minSlot] = pi; topW[minSlot] = w;
-                                minTopW = topW[0]; minSlot = 0;
+                            } else if (d2 < worstD2) {
+                                topIdx[worstSlot] = pi; topD2[worstSlot] = d2;
+                                worstD2 = topD2[0]; worstSlot = 0;
                                 for (let q = 1; q < maxK; q++) {
-                                    if (topW[q] < minTopW) { minTopW = topW[q]; minSlot = q; }
+                                    if (topD2[q] > worstD2) { worstD2 = topD2[q]; worstSlot = q; }
                                 }
                             }
                         }
@@ -889,32 +1496,20 @@ function _py2dmolInitSurfaceMesher() {
 
         for (let vi = 0; vi < vCount; vi++) {
             const v3 = vi * 3;
-            const vx = surfPositions[v3] + sc[0];
-            const vy = surfPositions[v3 + 1] + sc[1];
-            const vz = surfPositions[v3 + 2] + sc[2];
+            const vx = surfPositions[v3] + scx;
+            const vy = surfPositions[v3 + 1] + scy;
+            const vz = surfPositions[v3 + 2] + scz;
             if (!hasAnyNearbyCoarse(vx, vy, vz)) {
                 values[vi] = NaN;
                 continue;
             }
             let kFound = queryRadius(vx, vy, vz, cutoff);
-            if (kFound === 0 && cutoff * 2 > cutoff) {
-                kFound = queryRadius(vx, vy, vz, cutoff * 2);
-            }
+            if (kFound === 0) kFound = queryRadius(vx, vy, vz, maxSearchR);
             if (kFound === 0) {
                 values[vi] = NaN;
                 continue;
             }
-            let wSum = 0, valSum = 0;
-            const base = vi * maxK;
-            for (let k = 0; k < kFound; k++) {
-                const idx = topIdx[k], w = topW[k];
-                if (nbrIdx) { nbrIdx[base + k] = idx; nbrW[base + k] = w; }
-                const v = cloudValues[idx];
-                if (!Number.isFinite(v)) continue;
-                wSum += w;
-                valSum += w * v;
-            }
-            values[vi] = wSum > 0 ? (valSum / wSum) : NaN;
+            values[vi] = _finalizeIdwVertex(vi, kFound, maxK, topIdx, topD2, eps, power, cloudValues, nbrIdx, nbrW);
         }
 
         return {
@@ -923,7 +1518,7 @@ function _py2dmolInitSurfaceMesher() {
         };
     }
 
-    return { collectModeAAtoms, buildGaussianSurface, buildSpatialHash, projectPointsToSurface };
+    return { collectModeAAtoms, buildGaussianSurface, buildScalarFieldIsosurface, buildSpatialHash, projectPointsToSurface };
 }
 
 if (typeof window !== 'undefined') {
