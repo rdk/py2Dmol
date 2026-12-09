@@ -20,6 +20,7 @@ import json
 import os
 import socket
 import socketserver
+import sys
 import threading
 import time
 from playwright.sync_api import sync_playwright
@@ -429,11 +430,17 @@ def main():
         )
         hw = None
         if not args.no_hw:
+            hw_label = "Hardware Metal GPU (DPR=2)" if sys.platform == "darwin" else "Hardware EGL GPU (DPR=2)"
+            hw_args = (
+                ["--enable-webgl", "--ignore-gpu-blocklist", "--use-gl=angle", "--use-angle=metal"]
+                if sys.platform == "darwin"
+                else ["--enable-webgl", "--ignore-gpu-blocklist", "--use-gl=angle", "--use-angle=gl-egl"]
+            )
             try:
                 hw = bench_backend(
                     base_url,
-                    "Hardware EGL GPU (DPR=2)",
-                    ["--enable-webgl", "--ignore-gpu-blocklist", "--use-gl=angle", "--use-angle=gl-egl"],
+                    hw_label,
+                    hw_args,
                     dpr=2,
                     n_frames=30,
                     is_hw=True,

@@ -21,7 +21,7 @@ Options:
   --compare <ref|latest|file>  Compare against ledger ref (smoke/quick/full, default 'latest') or release JSON
   --no-compare                 Skip ledger comparison on smoke/quick/full
   --max-regression-pct <pct>   Max allowed regression % vs baseline (default: 20 smoke, 15 quick/full)
-  --gpu <auto|egl|vulkan|swiftshader>  GPU backend (default: auto)
+  --gpu <auto|metal|egl|vulkan|swiftshader>  GPU backend (default: auto)
   --repeats <N>                Cold-process repeats for release tier (default: 5)
   --record                     Append quick/full bench_suite run to ledger and update REPORT.md
   --out-json <path>            Explicit JSON output path for release tier
