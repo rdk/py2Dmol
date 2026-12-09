@@ -190,6 +190,7 @@
     display: grid;
     grid-template-columns: repeat(3, minmax(230px, 1fr));
     gap: 12px;
+    position: relative;
   }
   @media (max-width: 1020px) {
     .tri-viewers { grid-template-columns: 1fr; }
@@ -208,7 +209,8 @@
   }
   body.light .viewer-box { background: #fff; }
   .viewer-box.tall { height: 455px; }
-  .viewer-box.cmp { height: 350px; }
+  .viewer-box.cmp { height: 350px; background: transparent; border-radius: 2px; }
+  body.light .viewer-box.cmp { background: transparent; }
   .viewer-cap {
     font-size: 11px;
     color: var(--muted);
@@ -1283,7 +1285,7 @@
   <section class="card" id="sec-compare">
     <h2>5. Synchronized 3-Up Multi-View Feature Comparison <span class="badge">Linked Camera JSON</span></h2>
     <p class="lead">
-      Three independent viewers linked bidirectionally via <code>onCameraChange</code> and silent <code>setCamera(..., { syncReason: 'camera-sync' })</code>. Compare predicted pockets + bound <code>HTA</code> inhibitor (left) side by side with any two surface-projected physicochemical properties (middle &amp; right). Unloaded feature packs auto-fetch when selected or scrolled into view.
+      Three independent viewers linked bidirectionally via <code>py2Dmol.syncCameras</code> (shared <code>gpuDirectGroup</code> WebGL2 canvas, leading-edge <code>requestAnimationFrame</code> coalescing, and fast motion-tier shading during drag/zoom). Compare predicted pockets + bound <code>HTA</code> inhibitor (left) side by side with any two surface-projected physicochemical properties (middle &amp; right). All 6 feature packs (including <code>propensity</code>) preload on startup for instant switching.
     </p>
     <div class="tri-viewers">
       <div>
@@ -1317,7 +1319,7 @@
         <button type="button" class="btn" data-cmp-fly="3">Pocket 3 (Hemopexin)</button>
         <button type="button" class="btn" data-cmp-fly="4">Pocket 4</button>
         <button type="button" class="btn" data-cmp-fly="5">Pocket 5</button>
-        <button type="button" class="btn small" id="btnCmpLoadPair" style="margin-left:auto;">Load Hydropathy + Protrusion</button>
+        <button type="button" class="btn small" id="btnCmpLoadPair" style="margin-left:auto;">Reset Hydropathy + Protrusion Pair</button>
         <label class="chk"><input type="checkbox" id="cmpSyncChk" checked> Sync Viewports</label>
         <button type="button" class="btn small" id="btnCmpCopyJson">Copy Camera JSON</button>
       </div>
@@ -1847,10 +1849,6 @@
 <script>
 (function () {
   'use strict';
-
-  if (window.py2Dmol && typeof window.py2Dmol.configure === 'function') {
-    window.py2Dmol.configure({ gpuDirect: false });
-  }
 
   let isDarkTheme = false;
 
@@ -2657,7 +2655,7 @@
   // =========================================================================
   const packPromises = new Map();
 
-  async function ensurePackLoaded(packId) {
+  async function ensurePackLoaded(packId, prefetched = null) {
     const existing = state.packState.get(packId);
     if (existing && existing.loaded) return existing;
     if (packPromises.has(packId)) return await packPromises.get(packId);
@@ -2666,7 +2664,7 @@
     if (!meta) throw new Error(`Unknown pack: ${packId}`);
 
     const p = (async () => {
-      const { text, bytes, fetchMs, decodeMs } = await fetchGzipText(DATA_BASE + meta.url);
+      const { text, bytes, fetchMs, decodeMs } = prefetched || await fetchGzipText(DATA_BASE + meta.url);
       const tParse = performance.now();
       const parsed = parseCsvColumns(text);
       const parseMs = performance.now() - tParse;
@@ -3681,6 +3679,7 @@
               display: { background: bg },
               biounit: false,
               select: false,
+              gpuDirectMode: 'scratch',
               keepHeavyAtoms: r.keepHeavyAtoms !== false,
             });
             if (myGen !== recipeGeneration) {
@@ -3725,6 +3724,7 @@
       background: bg,
       display: { background: bg },
       biounit: false,
+      gpuDirectMode: 'scratch',
       keepHeavyAtoms: true,
     }, extra || {});
   }
@@ -5216,13 +5216,15 @@
   // SECTION 5: SYNCHRONIZED 3-UP MULTI-VIEW COMPARISON
   // =========================================================================
   let vCmpA = null, vCmpB = null, vCmpC = null;
-  let cmpInSync = false;
+  let cmpSyncHandle = null;
   let cmpAutoUpgraded = false;
 
   const CMP_FEATURES = [
     { key: 'score', label: 'Ligandability Score (core)' },
     { key: 'chem.hydrophatyIndex', label: 'Hydropathy Index (hydrophobicity)' },
     { key: 'protrusion.protrusion', label: 'Cavity Buriedness (geometry)' },
+    { key: 'atom_table.apRawValids', label: 'Ligand-Binding Propensity (propensity)' },
+    { key: 'derived.apValidRatio', label: 'Binding Propensity Ratio (propensity)' },
     { key: 'derived.netCharge', label: 'Net Charge Pos-Neg (electrostatics)' },
     { key: 'volsite.vsHydrophobic', label: 'VolSite Hydrophobic (volsite)' },
     { key: 'volsite.vsAromatic', label: 'VolSite Aromatic (volsite)' },
@@ -5241,7 +5243,7 @@
         sel.appendChild(opt);
       }
     }
-    // Start Pane B & C using score / SAS surfels until user scrolls Section 5 into view or loads packs
+    // Default Pane B & C to Hydropathy Index & Cavity Buriedness
     document.getElementById('cmpSelectB').value = 'chem.hydrophatyIndex';
     document.getElementById('cmpSelectC').value = 'protrusion.protrusion';
   }
@@ -5312,12 +5314,19 @@
   }
 
   async function mountCompareViewers() {
+    const triEl = document.querySelector('#sec-compare .tri-viewers');
+    const cmpScratchMinH = Math.ceil(480 * Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1));
+    const cmpOpts = (w) => showOpts(w, {
+      gpuDirectGroup: triEl,
+      gpuDirectMode: 'auto',
+      scratchMinH: cmpScratchMinH,
+    });
     const wA = document.getElementById('v-cmp-a');
     const wB = document.getElementById('v-cmp-b');
     const wC = document.getElementById('v-cmp-c');
-    vCmpA = py2Dmol.show(wA, state.cifText, showOpts(wA));
-    vCmpB = py2Dmol.show(wB, state.cifText, showOpts(wB));
-    vCmpC = py2Dmol.show(wC, state.cifText, showOpts(wC));
+    vCmpA = py2Dmol.show(wA, state.cifText, cmpOpts(wA));
+    vCmpB = py2Dmol.show(wB, state.cifText, cmpOpts(wB));
+    vCmpC = py2Dmol.show(wC, state.cifText, cmpOpts(wC));
     allViewers.push(vCmpA, vCmpB, vCmpC);
     ensureCartoonGpuStyle(vCmpA);
     ensureCartoonGpuStyle(vCmpB);
@@ -5341,13 +5350,10 @@
     });
     await vCmpA.setSurface({ style: 'fresnel', opacity: 0.48, preset: 'standard', colorMode: 'residue' });
 
-    // Start B (projected score) and C (SAS pocket/score surfels) immediately from core pack without triggering unloaded packs
-    vCmpB.setPointCloud('cmp-cloud', makeCloudSpec({ visible: false }));
-    await vCmpB.setSurface({ style: 'shaded', opacity: 1.0, preset: 'standard', hideCartoon: true });
-    await vCmpB.projectPointCloudToSurface('cmp-cloud', 'score', { colormap: 'reds', vmin: 0.02, vmax: 0.26 });
-
-    vCmpC.setPointCloud('cmp-cloud', makeCloudSpec({ shape: 'surfel', radius: 0.42, colorMode: 'scalar', activeChannel: 'score', colormap: 'reds', vmin: 0.02, vmax: 0.36 }));
-    setStructureGhostOpacity(vCmpC, 0);
+    const selBKey = document.getElementById('cmpSelectB').value;
+    const selCKey = document.getElementById('cmpSelectC').value;
+    await renderCmpPane(vCmpB, selBKey);
+    await renderCmpPane(vCmpC, selCKey);
 
     applyHeroView(vCmpA);
     const cam0 = vCmpA.getCamera();
@@ -5356,26 +5362,20 @@
       vCmpC.setCamera(cam0, { animate: false, silent: true, syncReason: 'camera-sync' });
     }
 
-    const trio = [vCmpA, vCmpB, vCmpC];
-    for (const src of trio) {
-      src.onCameraChange((cam, reason) => {
-        if (reason === 'camera-sync') return;
-        refreshCompareStatus();
-        if (!document.getElementById('cmpSyncChk').checked || cmpInSync) return;
-        cmpInSync = true;
-        try {
-          for (const dst of trio) {
-            if (dst !== src) dst.setCamera(cam, { animate: false, silent: true, syncReason: 'camera-sync' });
-          }
-        } finally {
-          cmpInSync = false;
-        }
-      }, { debounceMs: 12 });
-    }
+    if (cmpSyncHandle) { cmpSyncHandle(); cmpSyncHandle = null; }
+    cmpSyncHandle = py2Dmol.syncCameras([vCmpA, vCmpB, vCmpC], {
+      isEnabled: () => document.getElementById('cmpSyncChk').checked,
+      motionMs: 160,
+      statusThrottleMs: 120,
+      onSync: () => { refreshCompareStatus(); },
+    });
     refreshCompareStatus();
 
-    // Auto-upgrade Panes B & C to Hydropathy Index & Protrusion when Section 5 scrolls into view
-    if (typeof IntersectionObserver === 'function') {
+    const bPackReady = !!(state.packState.get((FEATURE_META[selBKey] || {}).pack || 'core')?.loaded);
+    const cPackReady = !!(state.packState.get((FEATURE_META[selCKey] || {}).pack || 'core')?.loaded);
+    if (bPackReady && cPackReady) {
+      cmpAutoUpgraded = true;
+    } else if (typeof IntersectionObserver === 'function') {
       const obs = new IntersectionObserver((entries) => {
         for (const e of entries) {
           if (e.isIntersecting) {
@@ -7880,6 +7880,10 @@
 
   function resetAllViewersDOM() {
     disposeRecipeGalleries();
+    if (cmpSyncHandle) {
+      cmpSyncHandle();
+      cmpSyncHandle = null;
+    }
     if (blobRemeshTimer) {
       clearTimeout(blobRemeshTimer);
       blobRemeshTimer = null;
@@ -9184,12 +9188,13 @@
 
   async function bootBundledDemo() {
     state.isBundled1fbl = true;
-    const [cifRes, predRes, resRes, descRes, gridRes] = await Promise.all([
+    const [cifRes, predRes, resRes, descRes, gridRes, ...packResList] = await Promise.all([
       fetchGzipText(DATA_BASE + '1fbl.cif.gz'),
       fetchText(DATA_BASE + '1fbl.cif_predictions.csv'),
       fetchText(DATA_BASE + '1fbl.cif_residues.csv'),
       fetchGzipText(DATA_BASE + '1fbl.cif_pocket_descriptors.csv.gz').catch(() => null),
       fetchGzipText(DATA_BASE + '1fbl.cif_pocket_grid.csv.gz').catch(() => null),
+      ...FEATURE_PACKS.map((p) => fetchGzipText(DATA_BASE + p.url).then((res) => ({ id: p.id, res }))),
     ]);
     await ingestLoadedBundle(
       cifRes.text,
@@ -9200,7 +9205,11 @@
       descRes ? descRes.text : null,
       gridRes ? gridRes.text : null
     );
-    await ensurePackLoaded('core');
+    const coreEntry = packResList.find((x) => x.id === 'core');
+    if (coreEntry) await ensurePackLoaded('core', coreEntry.res);
+    for (const entry of packResList) {
+      if (entry.id !== 'core') await ensurePackLoaded(entry.id, entry.res);
+    }
     await mountAllViewers();
   }
 
@@ -9484,8 +9493,8 @@
         }
         const target = vCmpA.getCamera();
         if (target && document.getElementById('cmpSyncChk').checked) {
-          vCmpB.setCamera(target, { animate: true, durationMs: 360, silent: true, syncReason: 'camera-sync' });
-          vCmpC.setCamera(target, { animate: true, durationMs: 360, silent: true, syncReason: 'camera-sync' });
+          vCmpB.setCamera(target, { animate: true, durationMs: 360, motion: true, motionMs: 380, silent: true, syncReason: 'camera-sync' });
+          vCmpC.setCamera(target, { animate: true, durationMs: 360, motion: true, motionMs: 380, silent: true, syncReason: 'camera-sync' });
         }
         refreshCompareStatus();
       });

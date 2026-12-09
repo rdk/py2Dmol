@@ -9,6 +9,7 @@ const vm = require('vm');
 const L = require('./lift.js');
 
 const rafQueue = [];
+let nextRafId = 1;
 let nowMs = 100;
 const storageMap = new Map();
 
@@ -17,7 +18,16 @@ const sandbox = {
     Math, Number, Array, Object, Set, Map, JSON, Float32Array, Int32Array, Uint16Array, Uint8Array, ArrayBuffer,
     Error, TypeError, Event: function Event() {},
     setTimeout, clearTimeout,
-    requestAnimationFrame(fn) { rafQueue.push(fn); return rafQueue.length; },
+    requestAnimationFrame(fn) {
+        const id = ++nextRafId;
+        fn.__rafId = id;
+        rafQueue.push(fn);
+        return id;
+    },
+    cancelAnimationFrame(id) {
+        const idx = rafQueue.findIndex((fn) => fn && fn.__rafId === id);
+        if (idx >= 0) rafQueue.splice(idx, 1);
+    },
     performance: { now: () => nowMs },
     localStorage: {
         getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
@@ -76,8 +86,31 @@ function makeMockRenderer() {
         orthoSlider: { value: '0.5' },
         currentObjectName: 'prot',
         currentFrame: 0,
-        canvas: { width: 400, height: 300, style: { width: '400px', height: '300px' } },
+        canvas: (() => {
+            const listeners = new Map();
+            return {
+                width: 400, height: 300, style: { width: '400px', height: '300px' },
+                addEventListener(t, fn) {
+                    if (!listeners.has(t)) listeners.set(t, new Set());
+                    listeners.get(t).add(fn);
+                },
+                removeEventListener(t, fn) {
+                    const s = listeners.get(t);
+                    if (s) s.delete(fn);
+                },
+                dispatchEvent(ev) {
+                    const t = typeof ev === 'string' ? ev : (ev && ev.type);
+                    const s = listeners.get(t);
+                    if (s) for (const fn of Array.from(s)) fn(ev);
+                },
+            };
+        })(),
         displayWidth: 400, displayHeight: 300,
+        motionCalls: [],
+        noteMotion(ms) {
+            this.motionCalls.push(ms);
+            this._motionCoarseUntil = nowMs + ms;
+        },
         coords: [[0, 0, 0], [10, 0, 0], [0, 10, 0], [-10, -10, 0]],
         objectsData: {
             prot: {
@@ -559,6 +592,76 @@ function makeMockRenderer() {
         assert.strictEqual(rLbl.pickPointCloud(ctr.x, ctr.y, { cloudId: 'pcPack', minPickPx: 0, pickRadiusScale: 3.0 }), null, 'clipAccepts excludes z=0 outside slab');
         rLbl.clipNear = null; rLbl.clipFar = null;
         rLbl.removePointCloud('pcPack');
+    }
+
+    // py2Dmol.syncCameras: leading-edge rAF coalescing, peer noteMotion, momentum handoff & cleanup
+    {
+        assert.strictEqual(typeof sandbox.window.py2Dmol.syncCameras, 'function', 'py2Dmol.syncCameras exposed');
+        assert.strictEqual(sandbox.window.py2DmolUW.syncCameras, sandbox.window.py2Dmol.syncCameras, 'py2DmolUW inherits syncCameras');
+
+        const sA = makeMockRenderer();
+        const sB = makeMockRenderer();
+        const sC = makeMockRenderer();
+
+        // Direct setCamera with motion: true triggers noteMotion on renderer
+        sB.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 1.5 }, { animate: false, motion: true, motionMs: 140 });
+        assert.deepStrictEqual(sB.motionCalls, [140], 'setCamera({ motion: true }) invokes noteMotion(motionMs)');
+        sB.motionCalls.length = 0;
+        sB.renders.length = 0;
+
+        rafQueue.length = 0;
+        let enabled = true;
+        const syncEvents = [];
+        const stopSync = sandbox.window.py2Dmol.syncCameras([sA, sB, sC], {
+            isEnabled: () => enabled,
+            motionMs: 160,
+            statusThrottleMs: 0,
+            onSync: (info) => syncEvents.push(info),
+        });
+
+        // Leading-edge broadcast from sA pushes immediately to sB & sC with motion + silent reason
+        sA.setCamera({ v: 1, rotation: [[0, -1, 0], [1, 0, 0], [0, 0, 1]], zoom: 2.2 }, { animate: false });
+        assert.strictEqual(syncEvents.length, 1, 'leading-edge broadcast fires onSync once without echo');
+        assert.strictEqual(syncEvents[0].reason, 'camera-set', 'syncCameras forwards string render reason from onCameraChange');
+        assert(Math.abs(sB.getCamera().zoom - 2.2) < 1e-6 && Math.abs(sC.getCamera().zoom - 2.2) < 1e-6);
+        assert.deepStrictEqual(sB.motionCalls, [160], 'peer B receives noteMotion(160)');
+        assert.deepStrictEqual(sC.motionCalls, [160], 'peer C receives noteMotion(160)');
+        assert.strictEqual(sA.motionCalls.length, 0, 'source A does not receive synced noteMotion');
+        assert.strictEqual(sB.renders[sB.renders.length - 1].reason, 'camera-sync');
+        assert.strictEqual(rafQueue.length, 1, 'cooldown rAF armed after leading broadcast');
+
+        // Burst of 3 camera updates before vsync coalesces into 1 trailing broadcast on rAF flush
+        sA.setCamera({ v: 1, rotation: [[0, -1, 0], [1, 0, 0], [0, 0, 1]], zoom: 2.4 }, { animate: false });
+        sA.setCamera({ v: 1, rotation: [[0, -1, 0], [1, 0, 0], [0, 0, 1]], zoom: 2.6 }, { animate: false });
+        sA.setCamera({ v: 1, rotation: [[0, -1, 0], [1, 0, 0], [0, 0, 1]], zoom: 2.8 }, { animate: false });
+        assert.strictEqual(syncEvents.length, 1, 'burst within same frame coalesces cleanly');
+        rafQueue.shift()(); // flushes 2.8 + arms trailing cooldown rAF
+        assert.strictEqual(syncEvents.length, 2, 'coalesced trailing update broadcasts once on rAF');
+        assert(Math.abs(sB.getCamera().zoom - 2.8) < 1e-6 && Math.abs(sC.getCamera().zoom - 2.8) < 1e-6);
+
+        // Pointer interaction on sB stops peer spin/orient momentum on sA & sC
+        sA.spinVelocityX = 1.5; sA.spinVelocityY = -0.8; sA.isOrientAnimating = true; sA._orientAnim = { active: true };
+        sC.spinVelocityX = 2.0; sC.isOrientAnimating = true;
+        sB.canvas.dispatchEvent('mousedown');
+        assert.strictEqual(sA.spinVelocityX, 0);
+        assert.strictEqual(sA.isOrientAnimating, false);
+        assert.strictEqual(sA._orientAnim.active, false);
+        assert.strictEqual(sC.spinVelocityX, 0);
+
+        // Paused sync ignores changes
+        enabled = false;
+        while (rafQueue.length) rafQueue.shift()();
+        const beforePause = syncEvents.length;
+        sA.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 3.1 }, { animate: false });
+        assert.strictEqual(syncEvents.length, beforePause, 'paused sync does not broadcast');
+        assert(Math.abs(sB.getCamera().zoom - 2.8) < 1e-6, 'peer unchanged while sync paused');
+
+        // Dispose unsubscribes & cancels queued rAF
+        enabled = true;
+        stopSync.dispose();
+        assert.strictEqual(rafQueue.length, 0, 'dispose cancels pending rAF');
+        sA.setCamera({ v: 1, rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], zoom: 3.4 }, { animate: false });
+        assert.strictEqual(syncEvents.length, beforePause, 'disposed sync does not broadcast');
     }
 
     console.log('PASS onCameraChange silent suppression, M6/H5/L6 checks, worldToScreen & opt-in persistence');

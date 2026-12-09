@@ -2166,9 +2166,56 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             }
         }
 
+        _cancelDragRender() {
+            if (this._dragRenderRaf && typeof cancelAnimationFrame === 'function') {
+                cancelAnimationFrame(this._dragRenderRaf);
+            }
+            this._dragRenderRaf = 0;
+            this._dragNeedsFlush = false;
+        }
+
+        _flushDragRender() {
+            const flushFinal = !!this._dragNeedsFlush;
+            this._cancelDragRender();
+            if (flushFinal && !this._disposed) {
+                this.render();
+            }
+        }
+
+        _scheduleDragRender() {
+            if (this._disposed) return;
+            if (typeof requestAnimationFrame !== 'function') {
+                this.render();
+                return;
+            }
+            if (this._dragRenderRaf) {
+                this._dragNeedsFlush = true;
+                return;
+            }
+            const flush = () => {
+                if (this._disposed) {
+                    this._dragRenderRaf = 0;
+                    this._dragNeedsFlush = false;
+                    return;
+                }
+                this._dragNeedsFlush = false;
+                this.render();
+                this._dragRenderRaf = requestAnimationFrame(() => {
+                    this._dragRenderRaf = 0;
+                    if (this._disposed) {
+                        this._dragNeedsFlush = false;
+                        return;
+                    }
+                    if (this._dragNeedsFlush) flush();
+                });
+            };
+            flush();
+        }
+
         dispose() {
             this._disposed = true;
             this._pendingSoon = false;
+            this._cancelDragRender();
             this.stopAnimation();
             if (this._aoSettleTimer) { clearTimeout(this._aoSettleTimer); this._aoSettleTimer = null; }
             if (this._unseenRO) { this._unseenRO.disconnect(); this._unseenRO = null; }
@@ -2692,6 +2739,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                     window.py2dmolOrient.cancelOrient(this);
                 }
 
+                this._cancelDragRender();
                 this.isDragging = true;
                 this.spinVelocityX = 0;
                 this.spinVelocityY = 0;
@@ -2764,7 +2812,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                         // sliding is a nuisance to place precisely
                         this.spinVelocityX = 0;
                         this.spinVelocityY = 0;
-                        this.render();
+                        this._scheduleDragRender();
                         return;
                     }
 
@@ -2799,11 +2847,12 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                     this.lastDragY = e.clientY;
                     this.lastDragTime = now;
 
-                    this.render();
+                    this._scheduleDragRender();
                 };
 
                 const handleUp = () => {
                     if (!this.isDragging) return;
+                    this._flushDragRender();
                     this.isDragging = false;
                     // cleared AFTER the canvas mouseup has run, which reads it to
                     // tell a pan from a selection click
@@ -2955,6 +3004,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
 
                 if (e.touches.length === 1) {
                     // Start of a drag
+                    this._cancelDragRender();
                     this.isDragging = true;
                     this.spinVelocityX = 0;
                     this.spinVelocityY = 0;
@@ -2971,6 +3021,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 if (this.autoRotate && !this._uiPaused) this._setAutoRotate(false);
                 } else if (e.touches.length === 2) {
                     // Start of a pinch-zoom
+                    this._flushDragRender();
                     this.isDragging = false; // Stop dragging
                     this.initialPinchDistance = this.getTouchDistance(e.touches[0], e.touches[1]);
                 }
@@ -3007,7 +3058,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                     this.lastDragY = touch.clientY;
                     this.lastDragTime = now;
 
-                    this.render();
+                    this._scheduleDragRender();
                 } else if (e.touches.length === 2) {
                     // Zoom/Pinch
                     if (this.initialPinchDistance <= 0) return; // Not initialized
@@ -3018,7 +3069,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
 
                     this.viewerState.zoom *= scale;
                     this.viewerState.zoom = Math.max(0.1, Math.min(5, this.viewerState.zoom));
-                    this.render();
+                    this._scheduleDragRender();
 
                     // Reset for next move event
                     this.initialPinchDistance = currentPinchDistance;
@@ -3037,6 +3088,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             this.canvas.addEventListener('touchend', (e) => {
                 // Handle inertia for drag
                 if (e.touches.length === 0 && this.isDragging) {
+                    this._flushDragRender();
                     this.isDragging = false;
 
                     // Clear shadow cache when dragging ends (shadows need recalculation)

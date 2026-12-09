@@ -1342,8 +1342,20 @@ function listColormaps() {
     return (cm && typeof cm.listColormaps === 'function') ? cm.listColormaps() : [];
 }
 
+/**
+ * Synchronize cameras across 2+ py2Dmol viewer instances via leading-edge rAF
+ * coalescing and motion-tier rendering. Returns a cleanup function (`.dispose`).
+ */
+function syncCameras(viewers, opts) {
+    const camApi = (typeof window !== 'undefined') ? window.py2dmolCamera : null;
+    if (!camApi || typeof camApi.syncCameras !== 'function') {
+        throw new Error('py2Dmol.syncCameras: parts/camera.js is not loaded');
+    }
+    return camApi.syncCameras(viewers, opts);
+}
+
 window.py2Dmol = {
-    show, showAsync, mountGridAsync, configure,
+    show, showAsync, mountGridAsync, configure, syncCameras,
     registerColormap, getColormap, listColormaps,
     fetch: fetchStructure, fetchBinary: fetchBinaryStructure,
     frameFromText, framesFromText, framesFromTextAsync,

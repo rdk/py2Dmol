@@ -337,6 +337,9 @@ function _syncApplyCamera(renderer, cam, opts) {
         renderer._focusAnim = null;
         renderer.isOrientAnimating = false;
         if (renderer._orientAnim) renderer._orientAnim.active = false;
+        if (opts.motion && typeof renderer.noteMotion === 'function') {
+            renderer.noteMotion(typeof opts.motionMs === 'number' ? opts.motionMs : 160);
+        }
         if (opts.silent) {
             renderer._suppressCameraChange = true;
             _syncListenerKeys(renderer);
@@ -392,7 +395,200 @@ function computeProjectionBasis(renderer, opts) {
     return { dw, dh, R, center: c, sc: sc || 1, ext: Math.max(ext, 40), persp, fl };
 }
 
-window.py2dmolCamera = { validCamera, computeProjectionBasis };
+/**
+ * Synchronize cameras bidirectionally across 2+ viewer instances.
+ * Uses leading-edge requestAnimationFrame coalescing, motion-tier rendering
+ * on peer updates, passive interaction handoff (canceling peer spin/orient
+ * inertia), and optional throttled status callback (`onSync`).
+ * Returns an unsubscribe / cleanup function (also exposed as `.dispose`).
+ */
+function syncCameras(viewers, opts = {}) {
+    const list = [];
+    if (Array.isArray(viewers)) {
+        for (let i = 0; i < viewers.length; i++) {
+            const raw = viewers[i];
+            const r = raw && typeof raw === 'object' ? (raw.renderer || raw._renderer || raw) : null;
+            if (r && typeof r.onCameraChange === 'function' && typeof r.setCamera === 'function' && !r._disposed) {
+                if (list.indexOf(r) < 0) list.push(r);
+            }
+        }
+    }
+    if (list.length < 2) {
+        const noop = () => {};
+        noop.dispose = noop;
+        return noop;
+    }
+
+    const isEnabled = typeof opts.isEnabled === 'function' ? opts.isEnabled : null;
+    const useMotion = opts.motion !== false;
+    const motionMs = (typeof opts.motionMs === 'number' && opts.motionMs >= 0) ? opts.motionMs : 160;
+    const syncReason = opts.syncReason || 'camera-sync';
+    const onSync = typeof opts.onSync === 'function' ? opts.onSync : null;
+    const statusThrottleMs = (typeof opts.statusThrottleMs === 'number' && opts.statusThrottleMs >= 0)
+        ? opts.statusThrottleMs : 120;
+    const stopPeerMomentum = opts.stopPeerMomentum !== false;
+    const stopAutoRotate = opts.stopAutoRotate !== false;
+
+    let disposed = false;
+    let syncing = false;
+    let rafId = 0;
+    let pendingPush = null;
+    let lastStatusTime = 0;
+    let statusTimer = null;
+    let pendingStatusPayload = null;
+    const unsubs = [];
+
+    const emitSync = (payload) => {
+        if (!onSync || disposed) return;
+        if (statusThrottleMs <= 0) {
+            onSync(payload);
+            return;
+        }
+        const now = (typeof performance !== 'undefined' && performance && typeof performance.now === 'function')
+            ? performance.now() : Date.now();
+        const elapsed = now - lastStatusTime;
+        if (elapsed >= statusThrottleMs && !statusTimer) {
+            lastStatusTime = now;
+            onSync(payload);
+            return;
+        }
+        pendingStatusPayload = payload;
+        if (!statusTimer) {
+            const wait = Math.max(8, statusThrottleMs - Math.max(0, elapsed));
+            statusTimer = setTimeout(() => {
+                statusTimer = null;
+                if (disposed || !pendingStatusPayload) return;
+                const last = pendingStatusPayload;
+                pendingStatusPayload = null;
+                lastStatusTime = (typeof performance !== 'undefined' && performance && typeof performance.now === 'function')
+                    ? performance.now() : Date.now();
+                onSync(last);
+            }, wait);
+        }
+    };
+
+    const pushNow = (source, cam, reason) => {
+        if (disposed || syncing) return;
+        if (isEnabled && !isEnabled()) return;
+        const snapshot = cam || (typeof source.getCamera === 'function' ? source.getCamera() : null);
+        if (!snapshot) return;
+        syncing = true;
+        try {
+            for (let i = 0; i < list.length; i++) {
+                const dst = list[i];
+                if (dst === source || dst._disposed) continue;
+                dst.setCamera(snapshot, {
+                    animate: false,
+                    silent: true,
+                    motion: useMotion,
+                    motionMs,
+                    syncReason,
+                });
+            }
+            emitSync({ source, camera: snapshot, reason });
+        } finally {
+            syncing = false;
+        }
+    };
+
+    const scheduleBroadcast = (source, cam, reason) => {
+        if (disposed || syncing) return;
+        if (isEnabled && !isEnabled()) return;
+        if (typeof requestAnimationFrame !== 'function') {
+            pushNow(source, cam, reason);
+            return;
+        }
+        if (rafId) {
+            pendingPush = { source, cam, reason };
+            return;
+        }
+        const flush = (s, c, rsn) => {
+            pushNow(s, c, rsn);
+            rafId = requestAnimationFrame(() => {
+                rafId = 0;
+                if (disposed) { pendingPush = null; return; }
+                if (pendingPush) {
+                    const next = pendingPush;
+                    pendingPush = null;
+                    flush(next.source, next.cam, next.reason);
+                }
+            });
+        };
+        flush(source, cam, reason);
+    };
+
+    for (let i = 0; i < list.length; i++) {
+        const src = list[i];
+        const unsubCam = src.onCameraChange((cam, reason) => {
+            scheduleBroadcast(src, cam, typeof reason === 'string' ? reason : (reason && reason.reason));
+        }, { debounceMs: 0 });
+        if (typeof unsubCam === 'function') unsubs.push(unsubCam);
+
+        if (stopPeerMomentum && src.canvas && typeof src.canvas.addEventListener === 'function') {
+            const canvas = src.canvas;
+            const onInteract = () => {
+                if (disposed || (isEnabled && !isEnabled())) return;
+                if (pendingPush && pendingPush.source !== src) {
+                    pendingPush = null;
+                }
+                for (let j = 0; j < list.length; j++) {
+                    const peer = list[j];
+                    if (peer === src || peer._disposed) continue;
+                    peer.spinVelocityX = 0;
+                    peer.spinVelocityY = 0;
+                    peer._focusAnim = null;
+                    peer.isOrientAnimating = false;
+                    if (peer._orientAnim) peer._orientAnim.active = false;
+                    if (stopAutoRotate && peer.autoRotate && typeof peer._setAutoRotate === 'function') {
+                        peer._setAutoRotate(false);
+                    }
+                }
+            };
+            const evs = ['pointerdown', 'mousedown', 'touchstart', 'wheel'];
+            for (let k = 0; k < evs.length; k++) {
+                canvas.addEventListener(evs[k], onInteract, { capture: true, passive: true });
+            }
+            unsubs.push(() => {
+                if (typeof canvas.removeEventListener === 'function') {
+                    for (let k = 0; k < evs.length; k++) {
+                        canvas.removeEventListener(evs[k], onInteract, { capture: true });
+                    }
+                }
+            });
+        }
+    }
+
+    if (opts.initialSync) {
+        const leader = list[0];
+        if (leader && typeof leader.getCamera === 'function') {
+            const cam0 = leader.getCamera();
+            if (cam0) pushNow(leader, cam0, 'initial-sync');
+        }
+    }
+
+    const dispose = () => {
+        if (disposed) return;
+        disposed = true;
+        if (rafId && typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(rafId);
+        }
+        rafId = 0;
+        pendingPush = null;
+        if (statusTimer) {
+            clearTimeout(statusTimer);
+            statusTimer = null;
+        }
+        pendingStatusPayload = null;
+        for (let i = 0; i < unsubs.length; i++) {
+            try { unsubs[i](); } catch (_) {}
+        }
+        unsubs.length = 0;
+    };
+    dispose.dispose = dispose;
+    return dispose;
+}
+
+window.py2dmolCamera = { validCamera, computeProjectionBasis, syncCameras };
 
 (window.py2dmolMolParts = window.py2dmolMolParts || []).push({
     name: 'camera',

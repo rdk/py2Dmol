@@ -144,6 +144,7 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(260px, 1fr));
     gap: 14px;
+    position: relative;
   }
   @media (max-width: 900px) {
     .split, .dual-viewers { grid-template-columns: 1fr; }
@@ -158,6 +159,8 @@
     position: relative;
   }
   body.light .viewer-box { background: #fff; }
+  .dual-viewers .viewer-box { background: transparent; border-radius: 2px; }
+  body.light .dual-viewers .viewer-box { background: transparent; }
   .viewer-box.tall { height: 430px; }
   .viewer-cap {
     font-size: 11.5px;
@@ -721,7 +724,7 @@
   <section class="card" id="sec-cam">
     <h2>3. Portable Camera JSON (v1), Dual Viewport Sync &amp; Animated SLERP Bookmarks <span class="badge">Camera API</span></h2>
     <p class="lead">
-      Two independent viewers linked via <code>onCameraChange</code> + silent <code>setCamera(..., { syncReason: 'camera-sync' })</code>,
+      Two independent viewers linked bidirectionally via <code>py2Dmol.syncCameras</code> (shared <code>gpuDirectGroup</code> WebGL2 canvas, leading-edge <code>requestAnimationFrame</code> coalescing, and fast motion-tier shading during drag/zoom),
       with animated quaternion SLERP bookmark flights, orthogonal rotation validation (<code>validCamera</code>), and localStorage persistence.
     </p>
     <div class="dual-viewers">
@@ -827,9 +830,6 @@
 <script>
 (function () {
   'use strict';
-  if (window.py2Dmol && typeof window.py2Dmol.configure === 'function') {
-    window.py2Dmol.configure({ gpuDirect: false });
-  }
 
   let isDarkTheme = false;
 
@@ -1004,6 +1004,7 @@
       height: wrap.clientHeight || 410,
       background: bg,
       display: { background: bg },
+      gpuDirectMode: 'scratch',
     }, extra || {});
   }
 
@@ -1181,6 +1182,7 @@
             background: bg,
             display: { background: bg },
             select: false,
+            gpuDirectMode: 'scratch',
             keepHeavyAtoms: !!r.keepHeavyAtoms,
           });
           entry.viewer = mv;
@@ -2350,7 +2352,7 @@
   // Example 3: Portable Camera JSON, Dual Sync & Bookmarks
   // ========================================================================
   let vCamA = null, vCamB = null;
-  let camInSync = false;
+  let camSyncHandle = null;
   const CAM_SLOT_KEY = 'py2dmol.showcase.cameraSlot.v1';
   const camJsonBox = document.getElementById('camJsonBox');
   const sCam = document.getElementById('s-cam');
@@ -2363,10 +2365,17 @@
   }
 
   async function mountCameraDualViewers() {
+    const dualEl = document.querySelector('#sec-cam .dual-viewers');
+    const dualScratchMinH = Math.ceil(460 * Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1));
+    const dualOpts = (w) => showOpts(w, {
+      gpuDirectGroup: dualEl,
+      gpuDirectMode: 'auto',
+      scratchMinH: dualScratchMinH,
+    });
     const wA = document.getElementById('v-cam-a');
     const wB = document.getElementById('v-cam-b');
-    vCamA = py2Dmol.show(wA, DEMO_CIF, showOpts(wA));
-    vCamB = py2Dmol.show(wB, DEMO_CIF, showOpts(wB));
+    vCamA = py2Dmol.show(wA, DEMO_CIF, dualOpts(wA));
+    vCamB = py2Dmol.show(wB, DEMO_CIF, dualOpts(wB));
     allViewers.push(vCamA, vCamB);
     applyCartoonStyleColor(vCamA, 'steel');
     applyCartoonStyleColor(vCamB, 'steel');
@@ -2388,21 +2397,15 @@
     const initialCam = vCamA.getCamera();
     if (initialCam) vCamB.setCamera(initialCam, { animate: false, silent: true, syncReason: 'camera-sync' });
 
-    const syncPair = (src, dst) => {
-      src.onCameraChange((cam, reason) => {
-        if (reason === 'camera-sync') return;
+    if (camSyncHandle) { camSyncHandle(); camSyncHandle = null; }
+    camSyncHandle = py2Dmol.syncCameras([vCamA, vCamB], {
+      isEnabled: () => document.getElementById('camSyncChk').checked,
+      motionMs: 160,
+      statusThrottleMs: 120,
+      onSync: () => {
         if (document.activeElement !== camJsonBox) refreshCamJsonBox();
-        if (!document.getElementById('camSyncChk').checked || camInSync) return;
-        camInSync = true;
-        try {
-          dst.setCamera(cam, { animate: false, silent: true, syncReason: 'camera-sync' });
-        } finally {
-          camInSync = false;
-        }
-      }, { debounceMs: 16 });
-    };
-    syncPair(vCamA, vCamB);
-    syncPair(vCamB, vCamA);
+      },
+    });
     refreshCamJsonBox();
   }
 
@@ -2410,7 +2413,7 @@
     if (!vCamA) return;
     vCamA.setCamera(camSpec, { animate: true, durationMs: 400, keepSpin: false });
     if (vCamB && document.getElementById('camSyncChk').checked) {
-      vCamB.setCamera(camSpec, { animate: true, durationMs: 400, silent: true, keepSpin: false });
+      vCamB.setCamera(camSpec, { animate: true, durationMs: 400, motion: true, motionMs: 420, silent: true, keepSpin: false });
     }
     setTimeout(refreshCamJsonBox, 430);
   }
@@ -2628,11 +2631,8 @@
       `vCamB.setPointCloud('p2rank', { positions: pos, channels: { prob }, visible: false });`,
       `await vCamB.projectPointCloudToSurface('p2rank', 'prob', { colormap: 'reds', vmin: 0.02, vmax: 0.90, cutoff: 8.5 });`,
       '',
-      `// 2. Link viewports with loop-free syncReason + animate validated v1 Camera JSON`,
-      `vCamA.onCameraChange((cam, reason) => {`,
-      `  if (reason === 'camera-sync') return;`,
-      `  vCamB.setCamera(cam, { animate: false, silent: true, syncReason: 'camera-sync' });`,
-      `}, { debounceMs: 16 });`,
+      `// 2. Link viewports with leading-edge rAF camera sync + animate validated v1 Camera JSON`,
+      `py2Dmol.syncCameras([vCamA, vCamB], { motionMs: 160 });`,
       `const json = vCamA.exportCameraJSON(true);`,
       `if (vCamA.validCamera(JSON.parse(json))) {`,
       `  vCamA.importCameraJSON(json, { animate: true, durationMs: 360 });`,
