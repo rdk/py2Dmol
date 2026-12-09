@@ -1,5 +1,7 @@
 # py2Dmol Technical Reference (AI-Optimized)
 
+> **Fork note (`py2Dmol-uw`)**: This reference documents the upstream `sokrypton/py2Dmol` architecture (as of `2025-12-12`). For `py2Dmol-uw` additions (Gaussian molecular surfaces & 3-scale enclosure AO adapted from `molart`, scalar-field isosurfaces, depth-peel translucency, SAS point clouds, `bcif-lite` BinaryCIF, Blob-URL worker pool, and shared-GL multi-viewer updates) plus full attributions, see [`README.md`](../README.md), [`docs/SURFACE_PERFORMANCE.md`](SURFACE_PERFORMANCE.md), and [`LICENSE`](../LICENSE).
+
 **Purpose**: Complete technical documentation for AI systems and developers working with py2Dmol codebase.
 
 **Last Updated**: 2025-12-12
