@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>py2Dmol embed</title>
+<title>py2Dmol-uw embed</title>
 <style>
   :root { --line: #e3e3e3; --muted: #5d5d5d; --code-bg: #f6f6f6; }
   body { font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -60,7 +60,7 @@
 </head>
 <body>
 
-<h1>py2Dmol, embedded</h1>
+<h1>py2Dmol-uw, embedded</h1>
 <p class="lede">One script tag and one call. Each section below is a complete
 program &mdash; the code shown is the code that made the viewer beside it, run
 once when the page loaded &mdash; and each introduces exactly one thing the one
@@ -593,6 +593,24 @@ different structure. Such a contact belongs to the viewer rather than to either
 object, so pass no name:</p>
 <pre>v.setContacts([[{ object: 'ubiquitin', residues: [10] },
                 { object: 'copy', residues: [40] }, 1.0]]);</pre>
+
+<footer style="margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--line);color:var(--muted);font-size:13px;">
+  <p style="margin:0 0 .4rem;">
+    <strong>py2Dmol-uw</strong> (<a href="https://github.com/rdk/py2Dmol-uw" target="_blank" rel="noopener noreferrer">GitHub</a>)
+    is the UniWeave fork of <a href="https://github.com/sokrypton/py2Dmol" target="_blank" rel="noopener noreferrer">sokrypton/py2Dmol</a>
+    by Sergey Ovchinnikov (BEER-WARE License).
+  </p>
+  <p style="margin:0 0 .4rem;">
+    Gaussian density Surface Nets iso-meshing &amp; 3-scale volumetric enclosure AO adapted from
+    <a href="https://github.com/martin-steinegger/molart" target="_blank" rel="noopener noreferrer">molart</a>
+    (Martin Steinegger, MIT License).
+  </p>
+  <p style="margin:0;">
+    Showcases:
+    <a href="examples/p2rank-visualization-examples.html">P2Rank 1FBL Examples</a> &middot;
+    <a href="examples/surface-pointcloud-camera.html">Gaussian Surface, Point Clouds &amp; Camera Showcase</a>
+  </p>
+</footer>
 
 <script id="d-ubq" type="text/plain">
 ATOM      1  CA  MET A   1      26.266  25.413   2.842  1.00 10.38           C

@@ -9,6 +9,9 @@
 //   + 'pockets' colored cavity blobs + 'electro' scalar-field isosurfaces).
 // - Preserves 100% backward compatibility with single-surface setSurface(opts)
 //   and clearSurface() calling patterns ('default' slot).
+// - Gaussian molecular surface preset/meshing and adaptive scaling lineage
+//   adapted from molart (https://github.com/martin-steinegger/molart,
+//   src/geometry/surface.ts, MIT License) by Martin Steinegger.
 // ============================================================================
 (function () {
 'use strict';

@@ -9,15 +9,21 @@ _init = Path(__file__).parent.joinpath('py2Dmol', '__init__.py').read_text()
 VERSION = re.search(r'^__version__ = "([^"]+)"', _init, re.M).group(1)
 
 setup(
-    name='py2Dmol',
+    name='py2Dmol-uw',
     version=VERSION,
-    author='sokrypton',
+    author='Sergey Ovchinnikov (upstream py2Dmol); rdk / UniWeave contributors (py2Dmol-uw)',
     author_email='so3@mit.edu',
-    description='A Python library for visualizing protein structures in 2D.',
+    description='UniWeave fork of sokrypton/py2Dmol with WebGL2 Gaussian surfaces (molart-inspired), depth-peel translucency, point clouds, BinaryCIF, and shared-GL multi-viewer support.',
     # The PyPI page. Every link in it is absolute, so it renders off GitHub.
     long_description=Path(__file__).parent.joinpath('README.md').read_text(encoding='utf-8'),
     long_description_content_type='text/markdown',
-    url='https://github.com/sokrypton/py2Dmol',
+    url='https://github.com/rdk/py2Dmol-uw',
+    project_urls={
+        'Source': 'https://github.com/rdk/py2Dmol-uw',
+        'Showcase': 'https://rdk.github.io/py2Dmol-uw/examples/p2rank-visualization-examples.html',
+        'Upstream': 'https://github.com/sokrypton/py2Dmol',
+        'molart': 'https://github.com/martin-steinegger/molart',
+    },
     packages=find_packages(),
     include_package_data=True,
     # EVERY RESOURCE viewer.py OPENS. It reads these by name through

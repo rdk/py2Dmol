@@ -1,6 +1,6 @@
 # Surface Rendering Performance Analysis, Benchmarks & Lessons Learned
 
-Recorded `2026-12-08` from systematic profiling and hillclimbing on `py2Dmol` (`develop`, base `b130fd3`), with reproducible CPU (`tests/surface_bench.js`) and WebGL2 GPU (`tests/surface_gpu_bench.py`) parity harnesses.
+Recorded `2026-12-08` from systematic profiling and hillclimbing on `py2Dmol-uw` (`develop`, fork of `sokrypton/py2Dmol`, base `b130fd3`), with reproducible CPU (`tests/surface_bench.js`) and WebGL2 GPU (`tests/surface_gpu_bench.py`) parity harnesses.
 
 > **Verification note**: All before/after timings and `PARITY OK` / `glErr === 0` assertions below were measured after final optimization edits (`2026-12-08 10:37-10:39` CET). Following the subsequent `paintgl_layers_*` modular split, `_finalizeSurfaceNetsMesh` preserves strict oriented closed 2-manifold topology (`openEdges === 0`, positive signed volume), and the bundle, CPU mesher/IDW, worker pool, camera, and WebGL2 browser suites all pass on the committed tree.
 

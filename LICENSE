@@ -5,10 +5,70 @@
  * can do whatever you want with this stuff. If we meet some day, and you think
  * this stuff is worth it, you can buy me a beer in return.  Sergey Ovchinnikov
  * ----------------------------------------------------------------------------
+ * Original upstream repository: https://github.com/sokrypton/py2Dmol
  */
 
-Third-party attributions:
-- Portions of the Gaussian molecular surface mesher and 3-scale enclosure AO
-  (src/surface/mesher.js, src/parts/surface.js) are adapted from molart
-  (https://github.com/martin-steinegger/molart, src/geometry/surface.ts)
-  Copyright (c) Martin Steinegger, licensed under the MIT License.
+py2Dmol-uw fork additions and modifications:
+- Repository: https://github.com/rdk/py2Dmol-uw
+- Authors: rdk / UniWeave contributors
+- Contributions in the py2Dmol-uw fork beyond upstream sokrypton/py2Dmol (Gaussian
+  molecular surfaces, 3-scale volumetric enclosure AO, scalar-field isosurfaces,
+  multi-surface slots, two-pass Beer-Lambert/Fresnel depth-peel translucency,
+  planar clip caps, SAS point clouds + IDW surface projection, 3D shapes and
+  labels, BinaryCIF integration, Blob-URL worker pool, shared-GL multi-viewer
+  architecture, and v1 Camera JSON API) are licensed under the MIT License
+  below.
+
+================================================================================
+Third-Party Attributions & Licenses
+================================================================================
+
+1. molart (Gaussian Molecular Surface Mesher & Enclosure AO)
+   - Source: https://github.com/martin-steinegger/molart (src/geometry/surface.ts)
+   - Copyright (c) Martin Steinegger
+   - Licensed under the MIT License (full license text below).
+   - Adapted / inspired components in py2Dmol-uw:
+     * Gaussian density Surface Nets iso-meshing, adaptive small-protein
+       sigma/iso scaling (adaptSmall), softProbe surface refinement, and
+       per-vertex owning-residue weighting (src/surface/mesher.js, src/parts/surface.js)
+     * 3-scale volumetric enclosure ambient occlusion (near, far, wide shell
+       sampling and encoding in src/surface/mesher.js, shaded in
+       src/cartoon/paintgl_layers_shaders.js)
+     * Molecular surface presets and rendering design (src/parts/surface.js,
+       src/cartoon/paintgl_layers_surface.js)
+
+2. bcif-lite (Columnar BinaryCIF Decoder)
+   - Source: https://github.com/rdk/bcif-lite
+   - Licensed under the MIT License; derived in part from Mol* / CIFTools.js (MIT)
+   - Vendored in src/io/bcif.js (with bridge in src/io/parse_bcif.js)
+
+3. TM-align / foldjs (In-Browser Structural Superposition)
+   - Generated from foldjs/lib/tmalign.js in src/align/align.js
+   - TM-align algorithm by Yang Zhang and Jeffrey Skolnick
+
+4. P2Rank Sample Data (Showcase Dataset)
+   - Bundled 1FBL pocket prediction showcase files in examples/data/p2rank-1fbl/
+   - Generated using P2Rank (Krivak & Hoksza, https://github.com/rdk/p2rank)
+
+--------------------------------------------------------------------------------
+MIT License (applies to py2Dmol-uw fork additions, molart-adapted surface code,
+and bcif-lite)
+--------------------------------------------------------------------------------
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

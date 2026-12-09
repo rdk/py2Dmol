@@ -1,21 +1,30 @@
-# py2Dmol
+# py2Dmol-uw
 
-A Python library for visualizing protein, DNA, and RNA structures in 2D, designed for Google Colab and Jupyter.
+> **UniWeave fork of [`sokrypton/py2Dmol`](https://github.com/sokrypton/py2Dmol)** by **Sergey Ovchinnikov** (extended with analytical Gaussian surfaces & 3-scale volumetric enclosure AO adapted from [**`molart`**](https://github.com/martin-steinegger/molart) by **Martin Steinegger**, MIT License).
+
+A WebGL2 + Python molecular visualization library for illustrated cartoons, analytical molecular surfaces, pocket point clouds, and multi-viewer web embeds. Built on [`sokrypton/py2Dmol`](https://github.com/sokrypton/py2Dmol) and expanded for interactive browser/notebook workflows (`import py2Dmol`, `window.py2Dmol`, and `window.py2DmolUW` stay 100% drop-in compatible).
 
 <img width="905" height="391" alt="image" src="https://github.com/user-attachments/assets/9eaf329f-e8ab-4338-be62-f5878aa25f96" />
 
+- **Live `py2Dmol-uw` Showcases**: [P2Rank 1FBL Explorer](https://rdk.github.io/py2Dmol-uw/examples/p2rank-visualization-examples.html) · [Gaussian Surface, Point Cloud & Camera Showcase](https://rdk.github.io/py2Dmol-uw/examples/surface-pointcloud-camera.html) · [Core Embed API](https://rdk.github.io/py2Dmol-uw/embed.html) · [Standalone Web Viewer](https://rdk.github.io/py2Dmol-uw/)
+- **Original Upstream `py2Dmol`**: [`sokrypton/py2Dmol`](https://github.com/sokrypton/py2Dmol) · [Upstream interactive site (`py2dmol.solab.org`)](http://py2dmol.solab.org/) · <a href="https://colab.research.google.com/github/sokrypton/py2Dmol/blob/main/py2Dmol_demo.ipynb" target="_parent"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab"/></a>
 
-
-Bonus: [online interactive version](http://py2dmol.solab.org/)  
-<a href="https://colab.research.google.com/github/sokrypton/py2Dmol/blob/main/py2Dmol_demo.ipynb" target="_parent"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab"/></a>
+### What `py2Dmol-uw` adds beyond upstream `py2Dmol`
+- **Analytical Molecular Surfaces & Volumetric Isosurfaces (`molart`-inspired)**: Gaussian density Surface Nets meshing (`coarse` / `standard` / `detailed` / `sas`), 3-scale volumetric enclosure ambient occlusion, scalar-field isosurfaces (`setIsosurface`), multi-surface named slots, two-pass Beer-Lambert / Fresnel depth-peel translucency, and planar cutaway clip caps.
+- **Point Clouds, IDW Projection & 3D Overlays**: GPU sphere/glow SAS point clouds with spatial-hash 3D-DDA picking, IDW point-to-surface projection (`projectPointsToSurface`), 3D geometric shapes (`setShapes`), and anchored 3D labels.
+- **High-Throughput Web Engine**: Shared-GL multi-viewer composition, Blob-URL worker pool with transferable geometry & slot pinning, `bcif-lite` columnar BinaryCIF decoding, and deterministic v1 Camera JSON (`getCameraState` / `setCameraState`).
 
 ## Installation
+
+Install `py2Dmol-uw` from the `develop` branch (the Python import name remains `import py2Dmol` for drop-in compatibility):
+```bash
+pip install git+https://github.com/rdk/py2Dmol-uw.git@develop
+```
+
+Upstream `sokrypton/py2Dmol` (unmodified release):
 ```bash
 pip install py2Dmol
-```
-### latest experimental
-```bash
-pip install git+https://github.com/sokrypton/py2Dmol.git
+# or: pip install git+https://github.com/sokrypton/py2Dmol.git
 ```
 
 ### Requirements
@@ -596,3 +605,19 @@ Control output cell behavior with the `persistence` parameter:
 - [examples/surface-pointcloud-camera.html](examples/surface-pointcloud-camera.html) - standalone embed showcase covering Gaussian molecular surfaces (`molart` inspired), Beer-Lambert / Fresnel two-pass translucency, P2Rank-style SAS point clouds & IDW surface projection, portable v1 Camera JSON + synchronized viewports, and `superposeFrame`.
 - [dev_layers_p2rank.html](dev_layers_p2rank.html) - Mode A vs Mode B (`keepHeavyAtoms`) surface/point-cloud verification harness.
 - [examples/plugins.html](examples/plugins.html) & [examples/two-heatmaps.html](examples/two-heatmaps.html) - custom geometry plugin and dual-heatmap examples.
+- [docs/SURFACE_PERFORMANCE.md](docs/SURFACE_PERFORMANCE.md) - CPU meshing, IDW projection, and WebGL2 surface rendering benchmarks and lessons learned.
+
+## Credits, Upstream Lineage & License
+
+`py2Dmol-uw` builds directly on the work of several projects and authors:
+
+| Project / Author | Role & Attributed Components | License |
+| --- | --- | --- |
+| [**`sokrypton/py2Dmol`**](https://github.com/sokrypton/py2Dmol) (Sergey Ovchinnikov) | Original `py2Dmol` Python/Colab wrapper, standalone web app, `tube`/`richardson`/`ribbon`/`3d` cartoon shaders, paper-grain illustration rendering, secondary-structure reconstruction, heatmap panels, SVG export, and core embed architecture. | BEER-WARE (Rev. 42) |
+| [**`martin-steinegger/molart`**](https://github.com/martin-steinegger/molart) (Martin Steinegger) | Gaussian density Surface Nets iso-meshing, adaptive small-protein sigma/iso scaling (`adaptSmall`), `softProbe` refinement, per-vertex owning-residue weighting, and 3-scale volumetric enclosure ambient occlusion (`src/surface/mesher.js`, `src/parts/surface.js`, `src/cartoon/paintgl_layers_shaders.js`). | MIT License |
+| [**`rdk/bcif-lite`**](https://github.com/rdk/bcif-lite) / Mol\* (`CIFTools.js`) | Zero-dependency columnar BinaryCIF decoder (`src/io/bcif.js`, bridged in `src/io/parse_bcif.js`). | MIT License |
+| **TM-align / `foldjs`** (Y. Zhang & J. Skolnick) | In-browser structural alignment & superposition (`src/align/align.js`). | Algorithmic lineage / MIT |
+| **Jane Richardson** | Ribbon/hand-drawn cartoon illustration conventions for helices and beta strands. | Inspiration |
+| **P2Rank** (Krivak & Hoksza) | Bundled `1FBL` pocket prediction dataset (`examples/data/p2rank-1fbl/`) used in the browser showcase. | Showcase sample data |
+
+Fork additions in `py2Dmol-uw` (`https://github.com/rdk/py2Dmol-uw`) are licensed under the MIT License alongside the original upstream BEER-WARE notice; see [`LICENSE`](LICENSE) for full license texts and notices.

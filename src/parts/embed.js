@@ -1365,4 +1365,5 @@ Object.defineProperty(window.py2Dmol, 'hydrophobicityBands', {
     enumerable: true,
     get() { return HYDROPHOBICITY_BANDS.map((b) => Object.assign({}, b)); },
 });
+window.py2DmolUW = window.py2Dmol;
 }());

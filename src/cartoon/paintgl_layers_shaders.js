@@ -6,6 +6,9 @@
 //   and paintgl_layers_points.js.
 // - Preserves invariant gl_Position across main, Z-prepass, and depth-peel
 //   vertex shaders so depth equality / offset comparisons stay bitwise exact.
+// - 3-scale volumetric enclosure ambient occlusion shading model
+//   (nearOcc/farOcc/wideOcc) adapted from molart
+//   (https://github.com/martin-steinegger/molart, MIT License) by Martin Steinegger.
 // ============================================================================
 (function () {
 'use strict';
