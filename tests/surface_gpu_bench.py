@@ -381,17 +381,48 @@ def bench_backend(base_url, label, browser_args, dpr, n_frames, snap_dir=None, c
             for c in res["cases"].values():
                 c.pop("snapB64", None)
 
-        # Measure cold load of examples/p2rank-visualization-examples.html
-        p2_page = ctx.new_page()
+        # Close the heavy micro-benchmark tab and context before cold-loading the 17-viewer showcase
+        page.close()
+        ctx.close()
+
+        # Measure cold load of examples/p2rank-visualization-examples.html in a fresh context
+        p2_ctx = browser.new_context(viewport={"width": 1100, "height": 820}, device_scale_factor=dpr)
+        p2_page = p2_ctx.new_page()
+        p2_errors = []
+        p2_page.on("pageerror", lambda err: p2_errors.append(f"pageerror: {err}"))
+        p2_page.on(
+            "requestfailed",
+            lambda req: p2_errors.append(f"requestfailed: {req.url} ({req.failure})"),
+        )
         t_p2_0 = time.perf_counter()
         p2_page.goto(f"{base_url}/examples/p2rank-visualization-examples.html", wait_until="domcontentloaded")
-        p2_page.wait_for_function("() => window.py2dmolLayers && window.py2dmolLayers.stats().ownerCount >= 17 && window.py2dmolWorkers && window.py2dmolWorkers.getStats().activeWorkers === 0", timeout=90000)
+        try:
+            p2_page.wait_for_function(
+                "() => window.py2dmolLayers && window.py2dmolLayers.stats().ownerCount >= 17 && window.py2dmolWorkers && window.py2dmolWorkers.getStats().activeWorkers === 0",
+                timeout=90000,
+            )
+        except Exception as wait_exc:
+            diag = None
+            try:
+                diag = p2_page.evaluate("""() => ({
+                    readyState: document.readyState,
+                    showcaseReady: !!window.__p2rankShowcaseReady,
+                    layers: window.py2dmolLayers ? window.py2dmolLayers.stats() : null,
+                    workers: window.py2dmolWorkers ? window.py2dmolWorkers.getStats() : null,
+                    canvases: document.querySelectorAll('canvas').length,
+                })""")
+            except Exception as diag_exc:
+                diag = {"diag_error": str(diag_exc)}
+            raise RuntimeError(
+                f"p2rank showcase wait_for_function failed ({wait_exc}); diag={diag}; errors={p2_errors[:5]}"
+            ) from wait_exc
         p2_load_ms = (time.perf_counter() - t_p2_0) * 1000.0
         p2_stats = p2_page.evaluate("""() => ({
             workers: window.py2dmolWorkers ? window.py2dmolWorkers.getStats() : null,
             layers: window.py2dmolLayers ? window.py2dmolLayers.stats() : null,
         })""")
         p2_page.close()
+        p2_ctx.close()
         browser.close()
 
         return {
