@@ -1,0 +1,259 @@
+{
+  "version": 1,
+  "kind": "summary",
+  "cases": {
+    "1fbl_coarse": {
+      "medianMs": 17.47,
+      "vertexCount": 9213,
+      "triCount": 18428,
+      "centre": [
+        72.967287,
+        96.187572,
+        6.409626
+      ],
+      "radius": 47.192304,
+      "bbox": [
+        41.626,
+        57.6934,
+        -27.7254,
+        104.3086,
+        134.6817,
+        40.5446
+      ],
+      "aoMean": [
+        8.004,
+        1.568,
+        2.482
+      ],
+      "aoStd": [
+        8.7,
+        14.242,
+        2.849
+      ],
+      "validResPct": 100,
+      "openEdges": 0,
+      "signedVolume": 86012.1,
+      "ccwPct": 99.995
+    },
+    "1fbl_standard": {
+      "medianMs": 22.71,
+      "vertexCount": 15285,
+      "triCount": 30576,
+      "centre": [
+        73.017111,
+        96.175388,
+        6.452281
+      ],
+      "radius": 46.409435,
+      "bbox": [
+        42.6291,
+        58.5783,
+        -26.7322,
+        103.4051,
+        133.7725,
+        39.6368
+      ],
+      "aoMean": [
+        11.637,
+        3.52,
+        7.647
+      ],
+      "aoStd": [
+        10.577,
+        20.652,
+        7.265
+      ],
+      "validResPct": 100,
+      "openEdges": 0,
+      "signedVolume": 69754.1,
+      "ccwPct": 99.984
+    },
+    "1fbl_detailed": {
+      "medianMs": 31.33,
+      "vertexCount": 26498,
+      "triCount": 52992,
+      "centre": [
+        73.037184,
+        96.166933,
+        6.48204
+      ],
+      "radius": 45.702541,
+      "bbox": [
+        43.4269,
+        59.1844,
+        -25.9857,
+        102.6475,
+        133.1494,
+        38.9498
+      ],
+      "aoMean": [
+        19.881,
+        13.937,
+        20.495
+      ],
+      "aoStd": [
+        20.905,
+        45.794,
+        21.37
+      ],
+      "validResPct": 100,
+      "openEdges": 0,
+      "signedVolume": 56224.6,
+      "ccwPct": 99.97
+    },
+    "1fbl_sas_softprobe": {
+      "medianMs": 42.78,
+      "vertexCount": 19278,
+      "triCount": 38552,
+      "centre": [
+        73.021244,
+        96.16637,
+        6.482995
+      ],
+      "radius": 47.069776,
+      "bbox": [
+        41.9317,
+        57.8185,
+        -27.4114,
+        104.1108,
+        134.5143,
+        40.3774
+      ],
+      "aoMean": [
+        38.226,
+        6.823,
+        4.093
+      ],
+      "aoStd": [
+        6.395,
+        9.826,
+        4.56
+      ],
+      "validResPct": 100,
+      "openEdges": 0,
+      "signedVolume": 79976.1,
+      "ccwPct": 100
+    },
+    "large12k_1chain_std": {
+      "medianMs": 60.48,
+      "vertexCount": 35122,
+      "triCount": 70292,
+      "centre": [
+        91.050333,
+        114.190836,
+        6.452686
+      ],
+      "radius": 69.698539,
+      "bbox": [
+        42.6841,
+        58.5362,
+        -26.7712,
+        139.4166,
+        169.8455,
+        39.6765
+      ],
+      "aoMean": [
+        15.037,
+        11.408,
+        12.377
+      ],
+      "aoStd": [
+        17.323,
+        39.088,
+        14.109
+      ],
+      "validResPct": 100,
+      "openEdges": 0,
+      "signedVolume": 260391.7,
+      "ccwPct": 99.97
+    },
+    "large12k_4chain_std": {
+      "medianMs": 89.37,
+      "vertexCount": 61140,
+      "triCount": 122304,
+      "centre": [
+        91.017115,
+        114.175388,
+        6.452281
+      ],
+      "radius": 69.788923,
+      "bbox": [
+        42.6291,
+        58.5783,
+        -26.7322,
+        139.4052,
+        169.7725,
+        39.6368
+      ],
+      "aoMean": [
+        11.637,
+        3.52,
+        7.647
+      ],
+      "aoStd": [
+        10.577,
+        20.652,
+        7.265
+      ],
+      "validResPct": 100,
+      "openEdges": 0,
+      "signedVolume": 279016.4,
+      "ccwPct": 99.984
+    },
+    "isosurface_1fbl_sas": {
+      "medianMs": 13.6,
+      "vertexCount": 975,
+      "triCount": 1920,
+      "centre": [
+        76.726112,
+        93.924683,
+        5.8634
+      ],
+      "radius": 36.825609,
+      "bbox": [
+        58.1023,
+        68.4589,
+        -17.2212,
+        95.3499,
+        119.3905,
+        28.948
+      ],
+      "aoMean": [
+        38,
+        32,
+        0
+      ],
+      "aoStd": [
+        0,
+        0,
+        0
+      ],
+      "validResPct": 100,
+      "openEdges": 0,
+      "signedVolume": 633.6,
+      "ccwPct": 99.583
+    }
+  },
+  "idw": {
+    "cold": {
+      "medianMs": 15.15,
+      "length": 15285,
+      "finiteCount": 15285,
+      "nanCount": 0,
+      "mean": 0.0215135,
+      "std": 0.0461019,
+      "min": 0,
+      "max": 0.7727116
+    },
+    "warm": {
+      "medianMs": 0.29,
+      "length": 15285,
+      "finiteCount": 15285,
+      "nanCount": 0,
+      "mean": 0.0215135,
+      "std": 0.0461019,
+      "min": 0,
+      "max": 0.7727116
+    }
+  }
+}

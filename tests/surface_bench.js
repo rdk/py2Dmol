@@ -18,10 +18,11 @@ const { performance } = require('perf_hooks');
 const ROOT = path.dirname(__dirname);
 
 function parseArgs(argv) {
-    const out = { saveRef: null, checkRef: null, json: false, iters: 5, maxRegressionPct: null };
+    const out = { saveRef: null, saveSummary: null, checkRef: null, json: false, iters: 5, maxRegressionPct: null };
     for (let i = 2; i < argv.length; i++) {
         const a = argv[i];
         if (a === '--save-ref' && i + 1 < argv.length) out.saveRef = argv[++i];
+        else if (a === '--save-summary' && i + 1 < argv.length) out.saveSummary = argv[++i];
         else if (a === '--check-ref' && i + 1 < argv.length) out.checkRef = argv[++i];
         else if (a === '--max-regression-pct' && i + 1 < argv.length) out.maxRegressionPct = parseFloat(argv[++i]);
         else if (a === '--json') out.json = true;
@@ -284,19 +285,51 @@ function measureMeshSurfaceDistance(curMesh, refMeshSum) {
 
 function summarizeIdw(values) {
     let finite = 0, nanCount = 0;
+    let sum = 0, sum2 = 0, min = Infinity, max = -Infinity;
     for (let i = 0; i < values.length; i++) {
-        if (Number.isFinite(values[i])) finite++;
-        else nanCount++;
+        const v = values[i];
+        if (Number.isFinite(v)) {
+            finite++;
+            sum += v;
+            sum2 += v * v;
+            if (v < min) min = v;
+            if (v > max) max = v;
+        } else {
+            nanCount++;
+        }
     }
+    const mean = finite ? sum / finite : 0;
+    const variance = finite ? Math.max(0, sum2 / finite - mean * mean) : 0;
+    const std = Math.sqrt(variance);
     return {
         length: values.length,
         finiteCount: finite,
         nanCount,
+        mean: +mean.toFixed(7),
+        std: +std.toFixed(7),
+        min: finite ? +min.toFixed(7) : 0,
+        max: finite ? +max.toFixed(7) : 0,
         valuesB64: Buffer.from(values.buffer, values.byteOffset, values.byteLength).toString('base64'),
     };
 }
 
 function compareIdw(curValues, refSum) {
+    if (!refSum.valuesB64) {
+        const curSum = summarizeIdw(curValues);
+        const meanDiff = Math.abs(curSum.mean - (refSum.mean || 0));
+        const maxDiff = Math.max(
+            meanDiff,
+            Math.abs(curSum.std - (refSum.std || 0)),
+            Math.abs(curSum.min - (refSum.min || 0)),
+            Math.abs(curSum.max - (refSum.max || 0))
+        );
+        return {
+            lenDiff: Math.abs(curValues.length - (refSum.length || 0)),
+            nanMismatch: Math.abs(curSum.nanCount - (refSum.nanCount || 0)),
+            maxDiff,
+            meanDiff,
+        };
+    }
     const buf = Buffer.from(refSum.valuesB64, 'base64');
     const refVals = new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4);
     const n = Math.min(curValues.length, refVals.length);
@@ -387,7 +420,7 @@ function main() {
         };
         if (refData && refData.cases && refData.cases[name]) {
             const ref = refData.cases[name];
-            const dist = measureMeshSurfaceDistance(mesh, ref);
+            const dist = ref.samplePosB64 ? measureMeshSurfaceDistance(mesh, ref) : { meanDistA: 0, maxDistA: 0 };
             const vDriftPct = (100 * Math.abs(summary.vertexCount - ref.vertexCount)) / Math.max(1, ref.vertexCount);
             const tDriftPct = (100 * Math.abs(summary.triCount - ref.triCount)) / Math.max(1, ref.triCount);
             const ctrDrift = Math.hypot(
@@ -415,7 +448,7 @@ function main() {
             };
         }
         cases[name] = entry;
-        if (args.saveRef) {
+        if (args.saveRef || args.saveSummary) {
             refOut.cases[name] = Object.assign({ medianMs: b.medianMs }, summary);
         }
     }
@@ -491,6 +524,30 @@ function main() {
         fs.mkdirSync(path.dirname(args.saveRef), { recursive: true });
         fs.writeFileSync(args.saveRef, JSON.stringify(refOut));
     }
+    if (args.saveSummary) {
+        const stripMesh = (m) => {
+            const copy = Object.assign({}, m);
+            delete copy.samplePosB64;
+            delete copy.samples;
+            return copy;
+        };
+        const stripIdw = (x) => {
+            const copy = Object.assign({}, x);
+            delete copy.valuesB64;
+            return copy;
+        };
+        const sumOut = {
+            version: 1,
+            kind: 'summary',
+            cases: Object.fromEntries(Object.entries(refOut.cases).map(([k, v]) => [k, stripMesh(v)])),
+            idw: {
+                cold: stripIdw(Object.assign({ medianMs: bCold.medianMs }, coldSum)),
+                warm: stripIdw(Object.assign({ medianMs: bWarm.medianMs }, warmSum)),
+            },
+        };
+        fs.mkdirSync(path.dirname(args.saveSummary), { recursive: true });
+        fs.writeFileSync(args.saveSummary, JSON.stringify(sumOut, null, 2) + '\n');
+    }
 
     let parityFailed = false;
     const failures = [];
@@ -548,6 +605,7 @@ function main() {
             }
         }
         if (args.saveRef) console.log(`Saved reference snapshot to ${args.saveRef}`);
+        if (args.saveSummary) console.log(`Saved summary baseline to ${args.saveSummary}`);
         if (args.checkRef) console.log(parityFailed ? `PARITY FAILED:\n  ${failures.join('\n  ')}` : 'PARITY OK');
     }
 

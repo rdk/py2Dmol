@@ -30,6 +30,8 @@ em_targets = [
     *sorted((root / "examples").glob("*.html")),
     root / "src/parts/camera.js",
     root / "src/parts/embed.js",
+    root / "tools/bench.sh",
+    root / "tools/check.sh",
     root / "tests/camera_state.js",
     root / "tests/showcase_sync_browser.py",
 ]
@@ -73,7 +75,11 @@ fi
 
 if [ "$BENCH" -eq 1 ]; then
   echo "[bench] Surface CPU benchmark"
-  node tests/surface_bench.js
+  if [ -f "$ROOT/tests/baselines/surface_cpu_baseline.json" ]; then
+    node tests/surface_bench.js --check-ref tests/baselines/surface_cpu_baseline.json
+  else
+    node tests/surface_bench.js
+  fi
   BENCH_SUITE="$ROOT/../py2Dmol_bench/bench_suite.py"
   if [ -f "$BENCH_SUITE" ]; then
     PY_PLAYWRIGHT=""
@@ -83,8 +89,8 @@ if [ "$BENCH" -eq 1 ]; then
       PY_PLAYWRIGHT="python3"
     fi
     if [ -n "$PY_PLAYWRIGHT" ]; then
-      echo "[bench] py2Dmol_bench synced_3up_surface_drag invariant gate"
-      "$PY_PLAYWRIGHT" "$BENCH_SUITE" --versions worktree --only synced_3up_surface_drag --gpu auto --assert-invariants
+      echo "[bench] py2Dmol_bench synced_3up_surface_drag + surface_lifecycle_churn invariant gate"
+      "$PY_PLAYWRIGHT" "$BENCH_SUITE" --versions worktree --only synced_3up_surface_drag,surface_lifecycle_churn --gpu auto --assert-invariants
     fi
   fi
 fi

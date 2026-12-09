@@ -25,54 +25,38 @@ A single change in `src/` ships into five bundles (`notebook`, `web`, `embed`, `
 
 ## 2. Day-to-Day Verification & Benchmark Ladder
 
-Pick the lightest level that covers your edits, and always run `./tools/check.sh` before committing.
+Pick the tier that covers your edits via [`tools/bench.sh`](../tools/bench.sh) or [`tools/check.sh`](../tools/check.sh), and always run `./tools/check.sh` before committing.
 
-| What you changed | Required verification commands |
-| --- | --- |
-| Any file under `src/` | `python3 tools/bundle.py build && python3 tools/bundle.py check` |
-| Docs, copy, examples, or quick inner loop | `./tools/check.sh --fast` (hygiene, bundles, packaging, 6 Node suites) |
-| Any code before commit (default gate) | `./tools/check.sh` (adds `tests/layers_browser.py` + `tests/showcase_sync_browser.py`; also enforced by CI & `pages.yml`) |
-| Camera sync, `mol.js` drag/wheel, or `examples/*.html` synced views | `./tools/check.sh` plus hardware GPU verification: `python3 tests/showcase_sync_browser.py --hw` |
-| `src/surface/mesher.js` or IDW projection (`src/parts/surface.js`, `src/io/worker_pool.js`) | `node tests/surface_bench.js --save-ref <ref.json>` before edit, then `--check-ref <ref.json> --max-regression-pct 15` after edit |
-| `src/cartoon/paintgl*.js` shaders, FBO passes, or multi-surface blending | `/mnt/ssd2/uniweave/uniweave-web/.venv/bin/python tests/surface_gpu_bench.py --save-ref <dir>` before edit, then `--check-ref <dir> --max-regression-pct 15` |
-| Shared WebGL2, `directGroup`, `scratch`, scheduler, hover `stateTex`, or pre-vendor check | `/mnt/ssd2/uniweave/uniweave-web/.venv/bin/python ../py2Dmol_bench/bench_suite.py --versions worktree --gpu auto --assert-invariants --compare <baseline_sha> --max-regression-pct 15` |
-| Multi-viewer scaling (`N = 1..9` simultaneous spinners) | `/mnt/ssd2/uniweave/uniweave-web/.venv/bin/python ../py2Dmol_bench/bench_suite.py --only split_2x_direct_group,mixed_4x_scratch_deck,synced_3up_surface_drag --assert-invariants` or `../py2Dmol_bench/bench_scaling.py` |
-| Low-level WebGL2 pass GPU breakdown (real GPU hardware) | `python3 tests/gpu_bench.py <structure.cif>` (uses `EXT_disjoint_timer_query_webgl2`) |
+| Tier / Scenario | Measured runtime | What to run |
+| --- | --- | --- |
+| Quick smoke benchmark (~6 s) | ~6 s | `./tools/bench.sh smoke` (CPU surface parity/timing vs [`tests/baselines/surface_cpu_baseline.json`](../tests/baselines/surface_cpu_baseline.json) + 4 hot WebGL2 scenarios) |
+| **Ultra-quick full gate (< 20 s)** | **~15 s** | `./tools/bench.sh quick` (`./tools/check.sh --fast` + CPU surface parity + all 11 WebGL2 scenarios vs `--compare latest --max-regression-pct 15`) |
+| Pre-commit correctness & showcase CI gate | ~2.5 s fast / ~68 s full | `./tools/check.sh --fast` (Node/bundles/hygiene) or `./tools/check.sh` (adds `layers_browser.py` + `showcase_sync_browser.py`) |
+| Full pre-vendor / hot-path gate | ~1-2 min | `./tools/bench.sh full` (full CI + `showcase_sync_browser.py --hw` + 16-case `surface_gpu_bench.py` + 11 scenarios + 7-mode parity + `N=1,4,9` scaling) |
+| **Statistical release suite (cold cache, N repeats)** | configurable (`~3-5 min` at N=5) | `./tools/bench.sh release --repeats 5` (`bench_release.py`: fresh subprocesses & temp Chromium profiles per repeat, `p50`, `mean +/- 95% CI`, `CV%`, cross-repeat GPU determinism) |
 
-### Key Commands & Outputs
+### Individual Tools & Commands
+
+- Rebuild bundles after editing `src/`: `python3 tools/bundle.py build && python3 tools/bundle.py check`
+- Hardware GPU showcase sync test: `python3 tests/showcase_sync_browser.py --hw`
+- Committed CPU surface baseline check/update: `node tests/surface_bench.js --check-ref tests/baselines/surface_cpu_baseline.json --max-regression-pct 15` (refresh intentionally via `node tests/surface_bench.js --save-summary tests/baselines/surface_cpu_baseline.json`)
+- WebGL2 surface parity + timing gate: `/mnt/ssd2/uniweave/uniweave-web/.venv/bin/python tests/surface_gpu_bench.py --save-ref <dir>` and `--check-ref <dir> --max-regression-pct 15`
+- Standardized 11-scenario suite (includes `surface_lifecycle_churn` and `--compare latest`):
+  `/mnt/ssd2/uniweave/uniweave-web/.venv/bin/python ../py2Dmol_bench/bench_suite.py --versions worktree --gpu auto --parity-baseline 2328361 --compare latest --max-regression-pct 15 --assert-invariants`
+- Multi-repeat cold-cache release report comparison:
+  `/mnt/ssd2/uniweave/uniweave-web/.venv/bin/python ../py2Dmol_bench/bench_release.py --repeats 5 --compare ../py2Dmol_bench/results/<prev_release>.json --max-regression-pct 15`
+- Low-level GPU pass timer profiling: `python3 tests/gpu_bench.py <structure.cif>` (`EXT_disjoint_timer_query_webgl2`)
 
 ```bash
-# 1. Standard local pre-commit gate (mirrors .github/workflows/ci.yml & pages.yml verify)
-./tools/check.sh
+# Quick sub-30s end-to-end check during development
+./tools/bench.sh quick
 
-# 2. Include CPU mesher + py2Dmol_bench synced_3up_surface_drag invariant check
-./tools/check.sh --bench
+# Before bigger releases or vendoring into uniweave-web
+./tools/bench.sh release --repeats 5
 
-# 3. CPU surface mesher & IDW parity + 15% regression guard
-node tests/surface_bench.js --save-ref /tmp/py2dmol_ref/cpu.json
-# ... edit src/surface/mesher.js ...
-python3 tools/bundle.py build
-node tests/surface_bench.js --check-ref /tmp/py2dmol_ref/cpu.json --max-regression-pct 15
-
-# 4. WebGL2 GPU surface parity + 15% SwiftShader timing guard (plus HW EGL metrics)
-/mnt/ssd2/uniweave/uniweave-web/.venv/bin/python tests/surface_gpu_bench.py --save-ref /tmp/py2dmol_ref/gpu
-# ... edit & rebuild ...
-/mnt/ssd2/uniweave/uniweave-web/.venv/bin/python tests/surface_gpu_bench.py --check-ref /tmp/py2dmol_ref/gpu --max-regression-pct 15
-
-# 5. Standardized 10-scenario suite in sibling ../py2Dmol_bench (RTX 4090 / EGL / Vulkan / SwiftShader)
+# Record a clean committed HEAD baseline into ../py2Dmol_bench/history/
 /mnt/ssd2/uniweave/uniweave-web/.venv/bin/python ../py2Dmol_bench/bench_suite.py \
-  --versions worktree \
-  --parity-baseline 2328361 \
-  --compare 8875db5 \
-  --max-regression-pct 15 \
-  --assert-invariants
-
-# 6. Record a new committed baseline cleanly after merging/committing HEAD
-/mnt/ssd2/uniweave/uniweave-web/.venv/bin/python ../py2Dmol_bench/bench_suite.py \
-  --versions HEAD \
-  --gpu auto \
-  --assert-invariants \
-  --record
+  --versions HEAD --gpu auto --assert-invariants --record
 ```
 
 ---
@@ -96,7 +80,7 @@ Optimization work or refactoring must preserve all invariant checks enforced by 
    - Steady spin, hover sweep (`path == 'stateTex'`), `split_2x_direct_group`, `mixed_4x_scratch_deck`, and `synced_3up_surface_drag` must emit `0` `occAllocs`, `0` `appResizes`, `0` `projectCalls`, `0` `faceBuildsDelta`, and `0` `gl.bufferData` uploads.
    - Shadowed/motion rendering skips expensive passes while moving (`aoSkipsMotion >= 1`) AND restores full quality once motion stops (`aoSettlePasses >= 1`).
    - Idle `1.5s` check (`idle_raf_hygiene`): `schedulerRafTicks === 0`, `glCallsTotal === 0`.
-   - 24-cycle mount/dispose churn (`lifecycle_churn_24`): `schedulerRegisteredAfter === 0`, `cacheEntriesAfterLastDispose === 0`.
+   - 24-cycle cartoon churn (`lifecycle_churn_24`) and 12-cycle Fresnel+pointcloud surface churn (`surface_lifecycle_churn`): `schedulerRegisteredAfter === 0`, `cacheEntriesAfterLastDispose === 0`, `layerOwnerCountAfter === 0`, `layerFboCountAfter === 0`, `layerCloudCountAfter === 0`, `layerPalCountAfter === 0`, `layerMeshLruAfter === 0`.
 6. **Multi-View Sync & Preload UX (`tests/showcase_sync_browser.py`, `synced_3up_surface_drag`)**:
    - Shared `gpuDirectGroup` active (`groupShown === true`, `viewportOverlayShown === false`).
    - High-rate drags coalesce via leading-edge `requestAnimationFrame` (`during.A < dispatchedMoves`), drive all peer panes during drag (`during.A/B/C > 0`), engage motion tier across peers (`motion === during`), converge cleanly after `mouseup` (`rotDiffMax < 1e-4`), and leave coexisting `scratch` viewers non-blank.

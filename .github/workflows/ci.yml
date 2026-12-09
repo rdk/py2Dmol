@@ -31,4 +31,4 @@ jobs:
         run: ./tools/check.sh
 
       - name: Run surface geometry and IDW sanity benchmark
-        run: node tests/surface_bench.js
+        run: node tests/surface_bench.js --check-ref tests/baselines/surface_cpu_baseline.json

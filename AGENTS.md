@@ -27,10 +27,11 @@ When creating or updating interactive showcase HTML documents in `examples/`:
 
 - Full contributor & agent handbook (decision matrix, non-negotiable invariants, and autoresearch optimization rules): [`docs/PERFORMANCE_ONBOARDING.md`](docs/PERFORMANCE_ONBOARDING.md).
 - Always run `./tools/check.sh` before every commit (`./tools/check.sh --fast` during inner loops; `./tools/check.sh` full run includes `bundle.py check`, `packaging.py`, Node unit/mesher/worker/camera/smoke/bcif tests, `layers_browser.py`, and `showcase_sync_browser.py`).
-- Regularly run selected benchmarks whenever modifying rendering, surface meshing/shading, camera sync, worker pool, or WebGL2 paths, and periodically before releases or vendoring updated bundles into `uniweave-web`:
-  - CPU surface meshing & IDW parity: `node tests/surface_bench.js` (and `--check-ref <ref.json> --max-regression-pct 15` against a saved reference)
-  - WebGL2 surface & showcase load micro-benchmark: `/mnt/ssd2/uniweave/uniweave-web/.venv/bin/python tests/surface_gpu_bench.py` (supports `--check-ref <dir> --max-regression-pct 15`)
-  - Full `py2Dmol_bench` invariant & regression gate: `/mnt/ssd2/uniweave/uniweave-web/.venv/bin/python ../py2Dmol_bench/bench_suite.py --versions worktree --gpu auto --assert-invariants --compare <baseline_sha> --max-regression-pct 15` (add `--only synced_3up_surface_drag` for a quick sync-drag check)
+- Tiered benchmark launcher (`./tools/bench.sh`) and cadence:
+  - **Smoke (`~6 s`)**: `./tools/bench.sh smoke` (CPU surface parity/timing vs committed [surface_cpu_baseline.json](tests/baselines/surface_cpu_baseline.json) + 4 hot WebGL2 scenarios).
+  - **Quick (`< 20 s`)**: `./tools/bench.sh quick` (runs `./tools/check.sh --fast` + CPU surface parity + all 11 WebGL2 scenarios vs `--compare latest --max-regression-pct 15`).
+  - **Full (pre-PR / hot-path rewrites)**: `./tools/bench.sh full` (adds HW showcase test, 16-case `tests/surface_gpu_bench.py`, 7-mode parity vs `2328361`, and `N=1,4,9` scaling).
+  - **Release (statistical multi-repeat cold-cache run before bigger releases / vendoring into `uniweave-web`)**: `./tools/bench.sh release --repeats 5` (fresh subprocesses per repeat, zero cache carryover, `p50` / `mean +- 95% CI` / `CV%` Markdown & JSON reports).
 
 ## Typography & Hygiene
 

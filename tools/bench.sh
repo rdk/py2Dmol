@@ -1,0 +1,263 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+BENCH_DIR="${PY2DMOL_BENCH_DIR:-$ROOT/../py2Dmol_bench}"
+CPU_BASELINE="$ROOT/tests/baselines/surface_cpu_baseline.json"
+
+usage() {
+  cat <<'EOF'
+Usage: ./tools/bench.sh [smoke|quick|full|release] [options]
+
+Tiers:
+  smoke    ~6s   CPU surface parity/timing + 4 hot WebGL2 scenarios & invariants
+  quick    ~15s  ./tools/check.sh --fast + CPU surface + all 11 WebGL2 scenarios (default)
+  full     ~1-2m ./tools/check.sh + HW showcase sync + GPU surfaces + 11 scenarios + N=1,4,9 scaling
+  release        Multi-repeat cold-process statistical suite with cache resets (bench_release.py)
+
+Options:
+  --compare <ref|latest|file>  Compare against ledger ref (smoke/quick/full, default 'latest') or release JSON
+  --no-compare                 Skip ledger comparison on smoke/quick/full
+  --max-regression-pct <pct>   Max allowed regression % vs baseline (default: 20 smoke, 15 quick/full)
+  --gpu <auto|egl|vulkan|swiftshader>  GPU backend (default: auto)
+  --repeats <N>                Cold-process repeats for release tier (default: 5)
+  --record                     Append quick/full bench_suite run to ledger and update REPORT.md
+  --out-json <path>            Explicit JSON output path for release tier
+  --out-md <path>              Explicit Markdown output path for release tier
+  --update-cpu-baseline        Regenerate tests/baselines/surface_cpu_baseline.json
+EOF
+}
+
+TIER="quick"
+if [ $# -gt 0 ]; then
+  case "$1" in
+    smoke|quick|full|release)
+      TIER="$1"
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+  esac
+fi
+
+COMPARE=""
+COMPARE_SET=0
+NO_COMPARE=0
+MAX_REG=""
+GPU="auto"
+REPEATS="5"
+RECORD=0
+OUT_JSON=""
+OUT_MD=""
+UPDATE_CPU=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --compare)
+      COMPARE="${2:?missing --compare value}"
+      COMPARE_SET=1
+      shift 2
+      ;;
+    --no-compare)
+      NO_COMPARE=1
+      shift
+      ;;
+    --max-regression-pct)
+      MAX_REG="${2:?missing --max-regression-pct value}"
+      shift 2
+      ;;
+    --gpu)
+      GPU="${2:?missing --gpu value}"
+      shift 2
+      ;;
+    --repeats)
+      REPEATS="${2:?missing --repeats value}"
+      shift 2
+      ;;
+    --record)
+      RECORD=1
+      shift
+      ;;
+    --out-json)
+      OUT_JSON="${2:?missing --out-json value}"
+      shift 2
+      ;;
+    --out-md)
+      OUT_MD="${2:?missing --out-md value}"
+      shift 2
+      ;;
+    --update-cpu-baseline)
+      UPDATE_CPU=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [ "$UPDATE_CPU" -eq 1 ]; then
+  echo "[bench] Updating committed CPU summary baseline -> tests/baselines/surface_cpu_baseline.json"
+  node tests/surface_bench.js --save-summary "$CPU_BASELINE"
+  if [ "$COMPARE_SET" -eq 0 ] && [ "$NO_COMPARE" -eq 0 ] && [ -z "$MAX_REG" ] && [ "$RECORD" -eq 0 ] && [ "$TIER" = "quick" ]; then
+    exit 0
+  fi
+fi
+
+find_playwright_python() {
+  if [ -n "${PY2DMOL_BENCH_PYTHON:-}" ] && [ -x "${PY2DMOL_BENCH_PYTHON:-}" ]; then
+    echo "$PY2DMOL_BENCH_PYTHON"
+    return 0
+  fi
+  if [ -x "$ROOT/../uniweave-web/.venv/bin/python" ]; then
+    echo "$ROOT/../uniweave-web/.venv/bin/python"
+    return 0
+  fi
+  if python3 -c "import playwright" 2>/dev/null; then
+    echo "python3"
+    return 0
+  fi
+  return 1
+}
+
+PY_PW="$(find_playwright_python || true)"
+if [ ! -d "$BENCH_DIR" ] || [ -z "$PY_PW" ]; then
+  echo "ERROR: Missing sibling py2Dmol_bench ($BENCH_DIR) or Playwright Python runtime." >&2
+  echo "Install Playwright or set PY2DMOL_BENCH_PYTHON / PY2DMOL_BENCH_DIR." >&2
+  exit 1
+fi
+
+CPU_ARGS=()
+if [ -f "$CPU_BASELINE" ]; then
+  CPU_ARGS+=(--check-ref "$CPU_BASELINE")
+fi
+
+LEDGER_FILE="$BENCH_DIR/history/benchmarks.jsonl"
+SUITE_CMP_ARGS=()
+if [ "$NO_COMPARE" -eq 0 ]; then
+  if [ "$COMPARE_SET" -eq 1 ]; then
+    SUITE_CMP_ARGS+=(--compare "$COMPARE")
+  elif [ -f "$LEDGER_FILE" ]; then
+    SUITE_CMP_ARGS+=(--compare latest)
+  fi
+fi
+
+run_cpu_bench() {
+  local reg_pct="$1"
+  local args=("${CPU_ARGS[@]}")
+  if [ ${#args[@]} -gt 0 ] && [ -n "$reg_pct" ]; then
+    args+=(--max-regression-pct "$reg_pct")
+  fi
+  node tests/surface_bench.js ${args[@]+"${args[@]}"}
+}
+
+case "$TIER" in
+  smoke)
+    REG="${MAX_REG:-20}"
+    CPU_REG="${MAX_REG:-25}"
+    echo "[bench:smoke] CPU surface parity & timing guard (<= +${CPU_REG}%)"
+    run_cpu_bench "$CPU_REG"
+    echo "[bench:smoke] Hot 4 WebGL2 scenarios + invariants"
+    CMD=(
+      "$PY_PW" "$BENCH_DIR/bench_suite.py"
+      --versions worktree
+      --only single_spin_shadowed_large,hover_highlight_sweep,split_2x_direct_group,synced_3up_surface_drag
+      --gpu "$GPU"
+      --assert-invariants
+    )
+    if [ ${#SUITE_CMP_ARGS[@]} -gt 0 ]; then
+      CMD+=("${SUITE_CMP_ARGS[@]}" --max-regression-pct "$REG")
+    fi
+    "${CMD[@]}"
+    ;;
+
+  quick)
+    REG="${MAX_REG:-15}"
+    CPU_REG="${MAX_REG:-25}"
+    echo "[bench:quick] Unit, packaging & bundle gate (--fast)"
+    ./tools/check.sh --fast
+    echo "[bench:quick] CPU surface parity & timing guard (<= +${CPU_REG}%)"
+    run_cpu_bench "$CPU_REG"
+    echo "[bench:quick] Full 11-scenario WebGL2 suite + invariants"
+    CMD=(
+      "$PY_PW" "$BENCH_DIR/bench_suite.py"
+      --versions worktree
+      --gpu "$GPU"
+      --assert-invariants
+    )
+    if [ ${#SUITE_CMP_ARGS[@]} -gt 0 ]; then
+      CMD+=("${SUITE_CMP_ARGS[@]}" --max-regression-pct "$REG")
+    fi
+    if [ "$RECORD" -eq 1 ]; then
+      CMD+=(--record)
+    fi
+    "${CMD[@]}"
+    ;;
+
+  full)
+    REG="${MAX_REG:-15}"
+    CPU_REG="${MAX_REG:-25}"
+    echo "[bench:full] Complete local check suite (SwiftShader browser gates included)"
+    ./tools/check.sh
+    if [ "$GPU" != "swiftshader" ]; then
+      echo "[bench:full] Hardware GPU showcase sync verification (--hw)"
+      python3 tests/showcase_sync_browser.py --hw
+    fi
+    echo "[bench:full] CPU surface parity & timing guard (<= +${CPU_REG}%)"
+    run_cpu_bench "$CPU_REG"
+    echo "[bench:full] WebGL2 16-case surface micro-benchmark"
+    "$PY_PW" tests/surface_gpu_bench.py
+    echo "[bench:full] Full 11-scenario suite + 7-mode pixel parity + invariants"
+    CMD=(
+      "$PY_PW" "$BENCH_DIR/bench_suite.py"
+      --versions worktree
+      --parity-baseline 2328361
+      --gpu "$GPU"
+      --assert-invariants
+    )
+    if [ ${#SUITE_CMP_ARGS[@]} -gt 0 ]; then
+      CMD+=("${SUITE_CMP_ARGS[@]}" --max-regression-pct "$REG")
+    fi
+    if [ "$RECORD" -eq 1 ]; then
+      CMD+=(--record)
+    fi
+    "${CMD[@]}"
+    echo "[bench:full] Multi-viewer scaling sweep (N=1,4,9 at 300x300 and 600x600)"
+    "$PY_PW" "$BENCH_DIR/bench_scaling.py" --versions worktree --counts 1,4,9 --sizes 300,600 --gpu "$GPU"
+    ;;
+
+  release)
+    echo "[bench:release] Multi-repeat cold-process statistical release suite (repeats=$REPEATS)"
+    CMD=(
+      "$PY_PW" "$BENCH_DIR/bench_release.py"
+      --version worktree
+      --repo "$ROOT"
+      --repeats "$REPEATS"
+      --gpu "$GPU"
+      --parity-baseline 2328361
+    )
+    if [ "$COMPARE_SET" -eq 1 ]; then
+      CMD+=(--compare "$COMPARE")
+    fi
+    if [ -n "$MAX_REG" ]; then
+      CMD+=(--max-regression-pct "$MAX_REG")
+    fi
+    if [ -n "$OUT_JSON" ]; then
+      CMD+=(--out-json "$OUT_JSON")
+    fi
+    if [ -n "$OUT_MD" ]; then
+      CMD+=(--out-md "$OUT_MD")
+    fi
+    "${CMD[@]}"
+    ;;
+esac
