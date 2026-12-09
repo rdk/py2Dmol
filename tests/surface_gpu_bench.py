@@ -50,23 +50,37 @@ def start_server():
 
 def compare_rgba(cur_bytes, ref_bytes, width, height):
     n_px = width * height
-    sum_abs = 0
-    diff_gt2 = 0
-    diff_gt12 = 0
-    max_diff = 0
-    for i in range(0, len(cur_bytes), 4):
-        dr = abs(cur_bytes[i] - ref_bytes[i])
-        dg = abs(cur_bytes[i + 1] - ref_bytes[i + 1])
-        db = abs(cur_bytes[i + 2] - ref_bytes[i + 2])
-        da = abs(cur_bytes[i + 3] - ref_bytes[i + 3])
-        mx = max(dr, dg, db, da)
-        sum_abs += dr + dg + db
-        if mx > max_diff:
-            max_diff = mx
-        if mx > 2:
-            diff_gt2 += 1
-        if mx > 12:
-            diff_gt12 += 1
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None and n_px > 0 and len(cur_bytes) == len(ref_bytes) and len(cur_bytes) >= 4:
+        cur_arr = np.frombuffer(cur_bytes, dtype=np.uint8).reshape(-1, 4).astype(np.int16)
+        ref_arr = np.frombuffer(ref_bytes, dtype=np.uint8).reshape(-1, 4).astype(np.int16)
+        diff = np.abs(cur_arr - ref_arr)
+        sum_abs = int(diff[:, :3].sum())
+        mx = diff.max(axis=1)
+        max_diff = int(mx.max())
+        diff_gt2 = int((mx > 2).sum())
+        diff_gt12 = int((mx > 12).sum())
+    else:
+        sum_abs = 0
+        diff_gt2 = 0
+        diff_gt12 = 0
+        max_diff = 0
+        for i in range(0, min(len(cur_bytes), len(ref_bytes)), 4):
+            dr = abs(cur_bytes[i] - ref_bytes[i])
+            dg = abs(cur_bytes[i + 1] - ref_bytes[i + 1])
+            db = abs(cur_bytes[i + 2] - ref_bytes[i + 2])
+            da = abs(cur_bytes[i + 3] - ref_bytes[i + 3])
+            mx = max(dr, dg, db, da)
+            sum_abs += dr + dg + db
+            if mx > max_diff:
+                max_diff = mx
+            if mx > 2:
+                diff_gt2 += 1
+            if mx > 12:
+                diff_gt12 += 1
     mean_abs = sum_abs / max(1, n_px * 3)
     pct_gt2 = (100.0 * diff_gt2) / max(1, n_px)
     pct_gt12 = (100.0 * diff_gt12) / max(1, n_px)
@@ -443,23 +457,30 @@ def main():
     ap.add_argument("--check-ref", default=None)
     ap.add_argument("--max-regression-pct", type=float, default=None)
     ap.add_argument("--no-hw", action="store_true")
+    ap.add_argument("--no-sw", action="store_true")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
 
+    if args.no_sw and args.no_hw:
+        print("ERROR: --no-sw and --no-hw cannot both be set", file=sys.stderr)
+        raise SystemExit(2)
+
     httpd, port = start_server()
     base_url = f"http://127.0.0.1:{port}"
+    sw = None
+    hw = None
     try:
-        sw = bench_backend(
-            base_url,
-            "SwiftShader (DPR=1)",
-            ["--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"],
-            dpr=1,
-            n_frames=8,
-            snap_dir=args.save_ref,
-            check_dir=args.check_ref,
-            is_hw=False,
-        )
-        hw = None
+        if not args.no_sw:
+            sw = bench_backend(
+                base_url,
+                "SwiftShader (DPR=1)",
+                ["--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"],
+                dpr=1,
+                n_frames=8,
+                snap_dir=args.save_ref,
+                check_dir=args.check_ref,
+                is_hw=False,
+            )
         if not args.no_hw:
             hw_label = "Hardware Metal GPU (DPR=2)" if sys.platform == "darwin" else "Hardware EGL GPU (DPR=2)"
             hw_args = (
@@ -482,13 +503,19 @@ def main():
         httpd.shutdown()
 
     gl_errors = []
-    pixel_failures = []
-    regression_failures = []
-    if args.check_ref:
+    if isinstance(sw, dict) and isinstance(sw.get("cases"), dict):
         for name, c in sw["cases"].items():
             if c["glErr"] != 0:
                 gl_errors.append(f"{name}: glErr={c['glErr']}")
-        for name, p in sw["parity"].items():
+    if isinstance(hw, dict) and isinstance(hw.get("cases"), dict):
+        for name, c in hw["cases"].items():
+            if c["glErr"] != 0:
+                gl_errors.append(f"hw.{name}: glErr={c['glErr']}")
+
+    pixel_failures = []
+    regression_failures = []
+    if args.check_ref and isinstance(sw, dict):
+        for name, p in (sw.get("parity") or {}).items():
             if p["meanAbsDiff"] > 2.5 or p["pctDiffGt12"] > 1.5:
                 pixel_failures.append(f"{name}: {p}")
             if args.max_regression_pct is not None:
@@ -533,6 +560,12 @@ def main():
                 raise SystemExit(1)
             else:
                 print("\nGPU PARITY & GL ERROR CHECK OK (all glErr == 0)")
+        if args.no_sw and (not isinstance(hw, dict) or "error" in hw or gl_errors):
+            if gl_errors and not args.check_ref:
+                print("\nHW GL ERRORS:", file=sys.stderr)
+                for x in gl_errors:
+                    print(" ", x, file=sys.stderr)
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":

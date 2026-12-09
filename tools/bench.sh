@@ -23,6 +23,9 @@ Options:
   --max-regression-pct <pct>   Max allowed regression % vs baseline (default: 20 smoke, 15 quick/full)
   --gpu <auto|metal|egl|vulkan|swiftshader>  GPU backend (default: auto)
   --repeats <N>                Cold-process repeats for release tier (default: 5)
+  --cooldown-sec <sec>         Cooldown sleep between release repeats (default: 1.0)
+  --sw-surfaces <auto|all|skip>  SwiftShader GPU surface passes during release tier (default: auto)
+  --skip-sw-surfaces           Alias for --sw-surfaces skip
   --record                     Append quick/full bench_suite run to ledger and update REPORT.md
   --out-json <path>            Explicit JSON output path for release tier
   --out-md <path>              Explicit Markdown output path for release tier
@@ -50,6 +53,8 @@ NO_COMPARE=0
 MAX_REG=""
 GPU="auto"
 REPEATS="5"
+COOLDOWN_SEC=""
+SW_SURFACES=""
 RECORD=0
 OUT_JSON=""
 OUT_MD=""
@@ -77,6 +82,18 @@ while [ $# -gt 0 ]; do
     --repeats)
       REPEATS="${2:?missing --repeats value}"
       shift 2
+      ;;
+    --cooldown-sec)
+      COOLDOWN_SEC="${2:?missing --cooldown-sec value}"
+      shift 2
+      ;;
+    --sw-surfaces)
+      SW_SURFACES="${2:?missing --sw-surfaces value}"
+      shift 2
+      ;;
+    --skip-sw-surfaces)
+      SW_SURFACES="skip"
+      shift
       ;;
     --record)
       RECORD=1
@@ -210,13 +227,17 @@ case "$TIER" in
     echo "[bench:full] Complete local check suite (SwiftShader browser gates included)"
     ./tools/check.sh
     if [ "$GPU" != "swiftshader" ]; then
-      echo "[bench:full] Hardware GPU showcase sync verification (--hw)"
-      python3 tests/showcase_sync_browser.py --hw
+      echo "[bench:full] Hardware GPU showcase sync verification (--gpu $GPU)"
+      "$PY_PW" tests/showcase_sync_browser.py --gpu "$GPU"
     fi
     echo "[bench:full] CPU surface parity & timing guard (<= +${CPU_REG}%)"
     run_cpu_bench "$CPU_REG"
     echo "[bench:full] WebGL2 16-case surface micro-benchmark"
-    "$PY_PW" tests/surface_gpu_bench.py
+    if [ "$GPU" = "swiftshader" ]; then
+      "$PY_PW" tests/surface_gpu_bench.py --no-hw
+    else
+      "$PY_PW" tests/surface_gpu_bench.py
+    fi
     echo "[bench:full] Full 11-scenario suite + 7-mode pixel parity + invariants"
     CMD=(
       "$PY_PW" "$BENCH_DIR/bench_suite.py"
@@ -246,6 +267,12 @@ case "$TIER" in
       --gpu "$GPU"
       --parity-baseline 2328361
     )
+    if [ -n "$COOLDOWN_SEC" ]; then
+      CMD+=(--cooldown-sec "$COOLDOWN_SEC")
+    fi
+    if [ -n "$SW_SURFACES" ]; then
+      CMD+=(--sw-surfaces "$SW_SURFACES")
+    fi
     if [ "$COMPARE_SET" -eq 1 ]; then
       CMD+=(--compare "$COMPARE")
     fi

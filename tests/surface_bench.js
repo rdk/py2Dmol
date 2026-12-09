@@ -11,20 +11,41 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 const { performance } = require('perf_hooks');
 
 const ROOT = path.dirname(__dirname);
 
+function collectHostMeta() {
+    const cpus = os.cpus() || [];
+    const cpuModel = cpus[0] && cpus[0].model ? String(cpus[0].model).trim() : os.arch();
+    const cpuCount = cpus.length || (typeof os.availableParallelism === 'function' ? os.availableParallelism() : 0);
+    return {
+        hostname: os.hostname(),
+        platform: os.platform(),
+        arch: os.arch(),
+        cpuModel,
+        cpuCount,
+        nodeVersion: process.version,
+    };
+}
+
+function _nodeMajor(ver) {
+    const m = /^v?(\d+)/.exec(String(ver || '').trim());
+    return m ? m[1] : '';
+}
+
 function parseArgs(argv) {
-    const out = { saveRef: null, saveSummary: null, checkRef: null, json: false, iters: 5, maxRegressionPct: null };
+    const out = { saveRef: null, saveSummary: null, checkRef: null, json: false, iters: 5, maxRegressionPct: null, strictHost: false };
     for (let i = 2; i < argv.length; i++) {
         const a = argv[i];
         if (a === '--save-ref' && i + 1 < argv.length) out.saveRef = argv[++i];
         else if (a === '--save-summary' && i + 1 < argv.length) out.saveSummary = argv[++i];
         else if (a === '--check-ref' && i + 1 < argv.length) out.checkRef = argv[++i];
         else if (a === '--max-regression-pct' && i + 1 < argv.length) out.maxRegressionPct = parseFloat(argv[++i]);
+        else if (a === '--strict-host') out.strictHost = true;
         else if (a === '--json') out.json = true;
         else if (a === '--iters' && i + 1 < argv.length) out.iters = Math.max(1, parseInt(argv[++i], 10) || 5);
     }
@@ -377,6 +398,7 @@ function benchCase(fn, iters) {
 
 function main() {
     const args = parseArgs(process.argv);
+    const curHost = collectHostMeta();
     const mesher = loadMesher();
     const mono = load1FblHeavyAtoms();
     const large1 = makeComplex4x(mono, false);
@@ -389,7 +411,7 @@ function main() {
     }
 
     const cases = {};
-    const refOut = { version: 1, cases: {}, idw: {} };
+    const refOut = { version: 1, host: curHost, cases: {}, idw: {} };
 
     const meshWorkloads = [
         ['1fbl_coarse', () => mesher.buildGaussianSurface(mono, { sigma: 2.3, iso: 0.9, spacing: 1.45 })],
@@ -539,6 +561,7 @@ function main() {
         const sumOut = {
             version: 1,
             kind: 'summary',
+            host: curHost,
             cases: Object.fromEntries(Object.entries(refOut.cases).map(([k, v]) => [k, stripMesh(v)])),
             idw: {
                 cold: stripIdw(Object.assign({ medianMs: bCold.medianMs }, coldSum)),
@@ -548,6 +571,35 @@ function main() {
         fs.mkdirSync(path.dirname(args.saveSummary), { recursive: true });
         fs.writeFileSync(args.saveSummary, JSON.stringify(sumOut, null, 2) + '\n');
     }
+
+    let hostMismatch = false;
+    let nodeMajorMismatch = false;
+    const warnings = [];
+    if (refData && refData.host) {
+        if (refData.host.cpuModel && curHost.cpuModel && refData.host.cpuModel !== curHost.cpuModel) {
+            hostMismatch = true;
+        }
+        const curMaj = _nodeMajor(curHost.nodeVersion);
+        const refMaj = _nodeMajor(refData.host.nodeVersion);
+        if (curMaj && refMaj && curMaj !== refMaj) {
+            nodeMajorMismatch = true;
+        }
+        if (hostMismatch && !args.strictHost) {
+            warnings.push(
+                `Cross-host CPU baseline mismatch: current '${curHost.cpuModel}' vs baseline '${refData.host.cpuModel}' - skipping timing guard (geometry/IDW parity still enforced; pass --strict-host to force)`
+            );
+        } else if (!hostMismatch && nodeMajorMismatch) {
+            warnings.push(
+                `Node.js major version mismatch against CPU baseline: current '${curHost.nodeVersion}' vs baseline '${refData.host.nodeVersion}' (timing guard still active)`
+            );
+        } else if (hostMismatch && args.strictHost) {
+            warnings.push(
+                `Cross-host CPU baseline mismatch: current '${curHost.cpuModel}' vs baseline '${refData.host.cpuModel}' (--strict-host active)`
+            );
+        }
+    }
+
+    const enforceTiming = !(hostMismatch && !args.strictHost);
 
     let parityFailed = false;
     const failures = [];
@@ -566,7 +618,7 @@ function main() {
         }
         if (!c.parity) continue;
         const p = c.parity;
-        if (args.maxRegressionPct !== null && Number.isFinite(args.maxRegressionPct) && p.refMedianMs > 0) {
+        if (enforceTiming && args.maxRegressionPct !== null && Number.isFinite(args.maxRegressionPct) && p.refMedianMs > 0) {
             const limit = p.refMedianMs * (1 + args.maxRegressionPct / 100);
             if (c.medianMs > limit && (c.medianMs - p.refMedianMs) > 0.5) {
                 parityFailed = true;
@@ -588,7 +640,7 @@ function main() {
     }
 
     if (args.json) {
-        console.log(JSON.stringify({ cases, parityFailed, failures }, null, 2));
+        console.log(JSON.stringify({ host: curHost, hostMismatch, warnings, cases, parityFailed, failures }, null, 2));
     } else {
         console.log(`1FBL heavy atoms: ${mono.owners.length} (${mono.nResidues} res), SAS points: ${sas.count}`);
         for (const [name, c] of Object.entries(cases)) {
@@ -604,6 +656,7 @@ function main() {
                 console.log(`   parity: maxDiff=${p.maxDiff.toExponential(2)} meanDiff=${p.meanDiff.toExponential(2)} nanMismatch=${p.nanMismatch}`);
             }
         }
+        for (const w of warnings) console.log(`WARNING: ${w}`);
         if (args.saveRef) console.log(`Saved reference snapshot to ${args.saveRef}`);
         if (args.saveSummary) console.log(`Saved summary baseline to ${args.saveSummary}`);
         if (args.checkRef) console.log(parityFailed ? `PARITY FAILED:\n  ${failures.join('\n  ')}` : 'PARITY OK');

@@ -94,6 +94,10 @@ def chrome_binary():
     for pat in (
         os.path.expanduser("~/.cache/ms-playwright/chromium-*/chrome-linux*/chrome"),
         os.path.expanduser("~/.cache/ms-playwright/chromium_headless_shell-*/chrome-linux*/headless_shell"),
+        os.path.expanduser("~/.cache/ms-playwright/chromium_headless_shell-*/chrome-linux*/chrome-headless-shell"),
+        os.path.expanduser("~/Library/Caches/ms-playwright/chromium-*/chrome-mac*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"),
+        os.path.expanduser("~/Library/Caches/ms-playwright/chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium"),
+        os.path.expanduser("~/Library/Caches/ms-playwright/chromium_headless_shell-*/chrome-mac*/chrome-headless-shell"),
     ):
         hits = sorted(glob.glob(pat), reverse=True)
         for h in hits:

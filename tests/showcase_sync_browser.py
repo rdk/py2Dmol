@@ -95,15 +95,25 @@ console.error = function () {
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--hw", action="store_true", help="Use Vulkan ANGLE GPU at DPR=2 instead of SwiftShader.")
+    ap.add_argument("--hw", action="store_true", help="Use hardware GPU at DPR=2 (metal on macOS, egl on Linux) instead of SwiftShader.")
+    ap.add_argument("--gpu", choices=["auto", "metal", "egl", "vulkan", "swiftshader"], default=None, help="Explicit ANGLE GPU backend (default: auto -> metal on macOS / egl on Linux when --hw, else swiftshader).")
     args = ap.parse_args()
 
-    extra_args = (
-        ["--no-sandbox", "--use-gl=angle", "--use-angle=vulkan", "--enable-features=Vulkan", "--ignore-gpu-blocklist"]
-        if args.hw
-        else ["--no-sandbox", "--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"]
-    )
-    dpr = 2 if args.hw else 1
+    if args.gpu is not None:
+        backend = ("metal" if sys.platform == "darwin" else "egl") if args.gpu == "auto" else args.gpu
+    elif args.hw:
+        backend = "metal" if sys.platform == "darwin" else "egl"
+    else:
+        backend = "swiftshader"
+
+    backend_args = {
+        "metal": ["--no-sandbox", "--use-gl=angle", "--use-angle=metal", "--enable-webgl", "--ignore-gpu-blocklist"],
+        "egl": ["--no-sandbox", "--use-gl=angle", "--use-angle=gl-egl", "--enable-webgl", "--ignore-gpu-blocklist"],
+        "vulkan": ["--no-sandbox", "--use-gl=angle", "--use-angle=vulkan", "--enable-features=Vulkan", "--enable-webgl", "--ignore-gpu-blocklist"],
+        "swiftshader": ["--no-sandbox", "--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"],
+    }
+    extra_args = backend_args[backend]
+    dpr = 1 if backend == "swiftshader" else 2
 
     httpd, http_port = start_server()
     cdp_port = free_port()

@@ -1,6 +1,14 @@
 {
   "version": 1,
   "kind": "summary",
+  "host": {
+    "hostname": "lab",
+    "platform": "linux",
+    "arch": "x64",
+    "cpuModel": "AMD Ryzen 9 9950X 16-Core Processor",
+    "cpuCount": 32,
+    "nodeVersion": "v20.18.2"
+  },
   "cases": {
     "1fbl_coarse": {
       "medianMs": 17.47,
@@ -36,7 +44,7 @@
       "ccwPct": 99.995
     },
     "1fbl_standard": {
-      "medianMs": 22.71,
+      "medianMs": 22.72,
       "vertexCount": 15285,
       "triCount": 30576,
       "centre": [
@@ -69,7 +77,7 @@
       "ccwPct": 99.984
     },
     "1fbl_detailed": {
-      "medianMs": 31.33,
+      "medianMs": 31.77,
       "vertexCount": 26498,
       "triCount": 52992,
       "centre": [
@@ -102,7 +110,7 @@
       "ccwPct": 99.97
     },
     "1fbl_sas_softprobe": {
-      "medianMs": 42.78,
+      "medianMs": 43.59,
       "vertexCount": 19278,
       "triCount": 38552,
       "centre": [
@@ -135,7 +143,7 @@
       "ccwPct": 100
     },
     "large12k_1chain_std": {
-      "medianMs": 60.48,
+      "medianMs": 62.24,
       "vertexCount": 35122,
       "triCount": 70292,
       "centre": [
@@ -168,7 +176,7 @@
       "ccwPct": 99.97
     },
     "large12k_4chain_std": {
-      "medianMs": 89.37,
+      "medianMs": 91.53,
       "vertexCount": 61140,
       "triCount": 122304,
       "centre": [
@@ -201,7 +209,7 @@
       "ccwPct": 99.984
     },
     "isosurface_1fbl_sas": {
-      "medianMs": 13.6,
+      "medianMs": 11.47,
       "vertexCount": 975,
       "triCount": 1920,
       "centre": [
@@ -236,7 +244,7 @@
   },
   "idw": {
     "cold": {
-      "medianMs": 15.15,
+      "medianMs": 15.48,
       "length": 15285,
       "finiteCount": 15285,
       "nanCount": 0,
@@ -246,7 +254,7 @@
       "max": 0.7727116
     },
     "warm": {
-      "medianMs": 0.29,
+      "medianMs": 0.3,
       "length": 15285,
       "finiteCount": 15285,
       "nanCount": 0,

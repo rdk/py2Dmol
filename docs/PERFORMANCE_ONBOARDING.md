@@ -38,12 +38,12 @@ Pick the tier that covers your edits via [`tools/bench.sh`](../tools/bench.sh) o
 ### Individual Tools & Commands
 
 - Rebuild bundles after editing `src/`: `python3 tools/bundle.py build && python3 tools/bundle.py check`
-- Hardware GPU showcase sync test: `python3 tests/showcase_sync_browser.py --hw`
-- Committed CPU surface baseline check/update: `node tests/surface_bench.js --check-ref tests/baselines/surface_cpu_baseline.json --max-regression-pct 15` (refresh intentionally via `node tests/surface_bench.js --save-summary tests/baselines/surface_cpu_baseline.json`)
-- WebGL2 surface parity + timing gate: `/mnt/ssd2/uniweave/uniweave-web/.venv/bin/python tests/surface_gpu_bench.py --save-ref <dir>` and `--check-ref <dir> --max-regression-pct 15`
+- Hardware GPU showcase sync test: `python3 tests/showcase_sync_browser.py --gpu auto` (or `--gpu metal|egl|vulkan|swiftshader`; `--hw` maps to `--gpu auto`)
+- Committed CPU surface baseline check/update: `node tests/surface_bench.js --check-ref tests/baselines/surface_cpu_baseline.json --max-regression-pct 15` (auto-skips the timing guard on mismatched CPU hosts while still enforcing geometry/IDW parity; pass `--strict-host` to force, or refresh intentionally via `node tests/surface_bench.js --save-summary tests/baselines/surface_cpu_baseline.json`)
+- WebGL2 surface parity + timing gate: `/mnt/ssd2/uniweave/uniweave-web/.venv/bin/python tests/surface_gpu_bench.py --save-ref <dir>` and `--check-ref <dir> --max-regression-pct 15` (`--no-hw` for software-only hosts; `--no-sw` for HW-only surface timings)
 - Standardized 11-scenario suite (includes `surface_lifecycle_churn` and `--compare latest`):
   `/mnt/ssd2/uniweave/uniweave-web/.venv/bin/python ../py2Dmol_bench/bench_suite.py --versions worktree --gpu auto --parity-baseline 2328361 --compare latest --max-regression-pct 15 --assert-invariants`
-- Multi-repeat cold-cache release report comparison:
+- Multi-repeat cold-cache release report comparison (pass `--cooldown-sec 5..15` on fanless laptops and `--sw-surfaces {auto,all,skip}`):
   `/mnt/ssd2/uniweave/uniweave-web/.venv/bin/python ../py2Dmol_bench/bench_release.py --repeats 5 --compare ../py2Dmol_bench/results/<prev_release>.json --max-regression-pct 15`
 - Low-level GPU pass timer profiling: `python3 tests/gpu_bench.py <structure.cif>` (`EXT_disjoint_timer_query_webgl2`)
 
