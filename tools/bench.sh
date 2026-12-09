@@ -155,7 +155,7 @@ fi
 run_cpu_bench() {
   local reg_pct="$1"
   local args=("${CPU_ARGS[@]}")
-  if [ ${#args[@]} -gt 0 ] && [ -n "$reg_pct" ]; then
+  if [ "$NO_COMPARE" -eq 0 ] && [ ${#args[@]} -gt 0 ] && [ -n "$reg_pct" ]; then
     args+=(--max-regression-pct "$reg_pct")
   fi
   node tests/surface_bench.js ${args[@]+"${args[@]}"}

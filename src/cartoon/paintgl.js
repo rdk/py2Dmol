@@ -15700,6 +15700,7 @@ function clearGL() {
     activeClip = false;
     directGroupShown = false; directGroupDrew.clear();
     if (directGroup) { directGroup.geomDirty = true; directGroup.needsClear = true; }
+    releaseDirect();
     releaseViewportOverlay();
     voKnownViewers.clear();
 }

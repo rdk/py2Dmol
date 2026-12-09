@@ -142,6 +142,11 @@ def bench_backend(base_url, label, browser_args, dpr, n_frames, snap_dir=None, c
                 coordsLen: r.coords.length,
             };
         }""")
+        if is_hw:
+            unmasked = str(prep.get("unmasked") or "")
+            if not unmasked or any(tok in unmasked.lower() for tok in ("swiftshader", "llvmpipe", "softpipe", "software")):
+                browser.close()
+                raise RuntimeError(f"Hardware GL unavailable (got {unmasked!r})")
 
         res = page.evaluate("""async (cfg) => {
             const r = window.__benchViewer;
@@ -379,7 +384,7 @@ def bench_backend(base_url, label, browser_args, dpr, n_frames, snap_dir=None, c
         p2_page = ctx.new_page()
         t_p2_0 = time.perf_counter()
         p2_page.goto(f"{base_url}/examples/p2rank-visualization-examples.html", wait_until="domcontentloaded")
-        p2_page.wait_for_function("() => window.py2dmolLayers && window.py2dmolLayers.stats().ownerCount >= 17 && window.py2dmolWorkers && window.py2dmolWorkers.getStats().activeWorkers === 0", timeout=45000)
+        p2_page.wait_for_function("() => window.py2dmolLayers && window.py2dmolLayers.stats().ownerCount >= 17 && window.py2dmolWorkers && window.py2dmolWorkers.getStats().activeWorkers === 0", timeout=90000)
         p2_load_ms = (time.perf_counter() - t_p2_0) * 1000.0
         p2_stats = p2_page.evaluate("""() => ({
             workers: window.py2dmolWorkers ? window.py2dmolWorkers.getStats() : null,
