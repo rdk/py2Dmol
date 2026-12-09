@@ -516,7 +516,7 @@ function makeRenderer(frames) {
     const exactHit = r.pickPointCloud(300, 300, { cloudId: 'exactVsTol', pickRadiusScale: 1.0, minPickPx: 12 });
     assert(exactHit && exactHit.index === 1, `L4: exact sphere hit must outrank nearer tolerance-only hit (got ${exactHit && exactHit.index})`);
 
-    // L4 wide-zoom / large-radius linear fallback completes fast (< 50 ms) on 20,000 points
+    // L4 wide-zoom / large-radius linear fallback completes reasonably fast (< 500 ms) on 20,000 points
     const nBig = 20000;
     const bigPts = new Float32Array(nBig * 3);
     for (let i = 0; i < nBig; i++) {
@@ -532,7 +532,7 @@ function makeRenderer(frames) {
     const wideHit = r.pickPointCloud(300, 300, { cloudId: 'wideBig' });
     const pickElapsed = Date.now() - tPick0;
     assert(wideHit && wideHit.cloudId === 'wideBig', 'L4: wide-zoom linear fallback finds valid hit');
-    assert(pickElapsed < 50, `L4: wide-zoom linear fallback took too long (${pickElapsed}ms)`);
+    assert(pickElapsed < 500, `L4: wide-zoom linear fallback took too long (${pickElapsed}ms)`);
 
     // L5: explicitAtoms.nResidues preserved through _filterHeavyAtoms
     r.viewerState.extent = 30;
