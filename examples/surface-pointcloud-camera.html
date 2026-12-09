@@ -973,28 +973,17 @@
     if (!v || !v.objectsData || !v.currentObjectName) return;
     const obj = v.objectsData[v.currentObjectName];
     if (!obj) return;
+    obj.color = null;
     if (mode && mode !== 'steel') {
-      obj.color = null;
       v.setColor(mode);
       return;
     }
-    const frame = obj.frames && (obj.frames[v.currentFrame || 0] || obj.frames[0]);
-    if (!frame || !frame.coords) {
-      v.setColor(isDarkTheme ? '#a8b2cc' : '#bcc5d6');
-      return;
-    }
     const baseHex = isDarkTheme ? '#a8b2cc' : '#bcc5d6';
-    const ligHex = '#b8326a';
-    const posMap = {};
-    const types = frame.position_types || [];
-    for (let i = 0; i < frame.coords.length; i++) {
-      posMap[i] = types[i] === 'L' ? ligHex : baseHex;
-    }
-    v.colorMode = 'chain';
-    obj.color = { type: 'advanced', value: { position: posMap } };
-    v.colorsNeedUpdate = true;
-    v.plddtColorsNeedUpdate = true;
-    v.render('steel-color');
+    v.batch(() => {
+      v.setColor('chain');
+      v.setColor(baseHex, { type: 'P' });
+      v.setColor('#b8326a', { type: 'L' });
+    });
   }
 
   function showOpts(wrap, extra) {
@@ -1002,8 +991,8 @@
     return Object.assign({
       width: wrap.clientWidth || 460,
       height: wrap.clientHeight || 410,
-      background: bg,
-      display: { background: bg },
+      bg,
+      style: 'richardson',
       gpuDirectMode: 'scratch',
     }, extra || {});
   }
@@ -1179,8 +1168,8 @@
           const mv = py2Dmol.show(entry.host, cif, {
             width: RECIPE_MINI_W,
             height: RECIPE_MINI_H,
-            background: bg,
-            display: { background: bg },
+            bg,
+            style: 'richardson',
             select: false,
             gpuDirectMode: 'scratch',
             keepHeavyAtoms: !!r.keepHeavyAtoms,
@@ -1415,28 +1404,24 @@
     const colorLines = surfCfg.cartoonColor === 'steel'
       ? [
           `// Paint protein backbone neutral steel (${steelHex}) and BEN ligand rose (#b8326a)`,
-          `const obj = viewer.objectsData[viewer.currentObjectName];`,
-          `const fr = obj.frames[0];`,
-          `const posMap = {};`,
-          `for (let i = 0; i < fr.coords.length; i++) {`,
-          `  posMap[i] = fr.position_types && fr.position_types[i] === 'L' ? '#b8326a' : '${steelHex}';`,
-          `}`,
-          `viewer.colorMode = 'chain';`,
-          `obj.color = { type: 'advanced', value: { position: posMap } };`,
-          `viewer.colorsNeedUpdate = true;`,
-          `viewer.render('steel-color');`,
+          `viewer.batch(() => {`,
+          `  viewer.setColor('chain');`,
+          `  viewer.setColor('${steelHex}', { type: 'P' });`,
+          `  viewer.setColor('#b8326a', { type: 'L' });`,
+          `});`,
         ]
       : [
           `// Built-in cartoon color scheme (${surfCfg.cartoonColor})`,
           `viewer.setColor('${surfCfg.cartoonColor}');`,
         ];
     const src = [
-      `// 1. Mount viewer with light/dark canvas & optional Mode B exact heavy atoms`,
-      `const viewer = py2Dmol.show('#v-surf', cifText, {`,
+      `// 1. Fetch PDB structure & mount viewer with light/dark canvas + optional Mode B heavy atoms`,
+      `const cifText = await py2Dmol.fetch('3PTB');`,
+      `const viewer = py2Dmol.show('v-surf', cifText, {`,
       `  width: 480,`,
       `  height: 430,`,
-      `  background: '${bg}',`,
-      `  display: { background: '${bg}' },`,
+      `  bg: '${bg}',`,
+      `  style: 'richardson',`,
       `  keepHeavyAtoms: ${surfCfg.keepHeavyAtoms},`,
       `});`,
       '',
@@ -1908,23 +1893,24 @@
     const glassHex = isDarkTheme ? '#7c8ba1' : '#b2bdd0';
     const hiddenCats = Object.entries(cloudCfg.cats).filter(([, vis]) => !vis).map(([k]) => k);
     const lines = [
-      `// 1. Mount viewer on steel backbone + rose BEN ligand`,
-      `const viewer = py2Dmol.show('#v-cloud', cifText, { width: 480, height: 430, background: '${bg}', display: { background: '${bg}' } });`,
+      `// 1. Fetch structure & mount viewer on steel backbone + rose BEN ligand`,
+      `const cifText = await py2Dmol.fetch('3PTB');`,
+      `const viewer = py2Dmol.show('v-cloud', cifText, { width: 480, height: 430, bg: '${bg}', style: 'richardson' });`,
       `const obj = viewer.objectsData[viewer.currentObjectName];`,
       `const fr = obj.frames[0];`,
-      `const posMap = {};`,
       `const protCenter = [0, 0, 0];`,
       `let nProt = 0;`,
       `for (let i = 0; i < fr.coords.length; i++) {`,
-      `  const isLig = fr.position_types && fr.position_types[i] === 'L';`,
-      `  posMap[i] = isLig ? '#b8326a' : '${steelHex}';`,
-      `  if (!isLig) { protCenter[0] += fr.coords[i][0]; protCenter[1] += fr.coords[i][1]; protCenter[2] += fr.coords[i][2]; nProt++; }`,
+      `  if (!fr.position_types || fr.position_types[i] !== 'L') {`,
+      `    protCenter[0] += fr.coords[i][0]; protCenter[1] += fr.coords[i][1]; protCenter[2] += fr.coords[i][2]; nProt++;`,
+      `  }`,
       `}`,
       `if (nProt) { protCenter[0] /= nProt; protCenter[1] /= nProt; protCenter[2] /= nProt; }`,
-      `viewer.colorMode = 'chain';`,
-      `obj.color = { type: 'advanced', value: { position: posMap } };`,
-      `viewer.colorsNeedUpdate = true;`,
-      `viewer.render('steel-color');`,
+      `viewer.batch(() => {`,
+      `  viewer.setColor('chain');`,
+      `  viewer.setColor('${steelHex}', { type: 'P' });`,
+      `  viewer.setColor('#b8326a', { type: 'L' });`,
+      `});`,
       '',
       `// 2. Build SAS pocket shells around P1, P2 & background with scalar channels`,
       `const pos = [], norm = [], prob = [], hydrophobicity = [], protrusion = [], ids = [];`,
@@ -2582,6 +2568,7 @@
       `superposeFrame aligned ${protIdx.length} protein residues (fit core=${coreIdx.length}) -> RMSD ${rmsd.toFixed(3)} A`,
       `Preserved on aligned frame: sidechain entries=${scKeys}, heavyAtoms=${haLen}`,
     ].join('\n');
+    updateAlignCodeSnippet();
   }
 
   document.getElementById('alignStyleSeg').addEventListener('click', (e) => {
@@ -2590,18 +2577,61 @@
     document.querySelectorAll('#alignStyleSeg button').forEach((b) => b.classList.toggle('active', b === btn));
     vAlign.setStyle(btn.dataset.val);
     applyViewerTheme(vAlign, isDarkTheme);
+    updateAlignCodeSnippet();
   });
   document.getElementById('alignSidechains').addEventListener('change', (e) => {
     if (!vAlign) return;
     if (e.target.checked) vAlign.showSidechains();
     else vAlign.hideSidechains();
+    updateAlignCodeSnippet();
   });
   document.getElementById('alignSurface').addEventListener('change', (e) => {
     if (!vAlign) return;
     if (e.target.checked) void vAlign.setSurface({ style: 'fresnel', opacity: 0.55, preset: 'standard', colorMode: 'residue' });
     else vAlign.clearSurface();
+    updateAlignCodeSnippet();
   });
   document.getElementById('btnAlignRecompute').addEventListener('click', runAlignDemo);
+
+  function updateAlignCodeSnippet() {
+    const el = document.getElementById('code-align');
+    if (!el) return;
+    const bg = isDarkTheme ? 'black' : 'white';
+    const alignStyle = document.querySelector('#alignStyleSeg button.active')?.dataset.val || 'richardson';
+    const wantSc = !!document.getElementById('alignSidechains')?.checked;
+    const wantSurf = !!document.getElementById('alignSurface')?.checked;
+    const lines = [
+      `// 1. Fetch PDB structure & parse reference frame retaining heavy atoms & sidechains`,
+      `const cifText = await py2Dmol.fetch('3PTB');`,
+      `const frames = py2Dmol.framesFromText(cifText, { keepHeavyAtoms: true });`,
+      `const refFrame = frames[0];`,
+      `const coreIdx = refFrame.coords`,
+      `  .map((_, i) => (!refFrame.position_types || refFrame.position_types[i] === 'P' ? i : -1))`,
+      `  .filter((i) => i >= 0);`,
+      `const fitCore = coreIdx.slice(0, Math.floor(coreIdx.length * 0.68));`,
+      ``,
+      `// 2. Rigidly rotate/translate conformer then align onto fitCore preserving heavyAtoms`,
+      `const mobileFrame = py2Dmol.transformFrame(refFrame, {`,
+      `  u: [0.76, -0.64, 0, 0.64, 0.76, 0, 0, 0, 1],`,
+      `  t: [18, -9, 12],`,
+      `});`,
+      `const aligned = py2Dmol.superposeFrame(mobileFrame, refFrame, { from: fitCore, to: fitCore });`,
+      ``,
+      `// 3. Render both objects side-by-side with ${alignStyle} style`,
+      `const viewer = py2Dmol.show('v-align', cifText, { width: 460, height: 320, bg: '${bg}', style: '${alignStyle}', keepHeavyAtoms: true });`,
+      `viewer.addObject('conformer');`,
+      `viewer.addFrame(aligned, 'conformer');`,
+      `const refName = Object.keys(viewer.objectsData)[0];`,
+      `viewer.showObjects([refName, 'conformer']);`,
+      `viewer.batch(() => {`,
+      `  viewer.setColor('#346ec2', { object: refName, range: [0, refFrame.coords.length] });`,
+      `  viewer.setColor('#d97724', { object: 'conformer', range: [0, aligned.coords.length] });`,
+      `});`,
+    ];
+    if (wantSc) lines.push(`viewer.showSidechains();`);
+    if (wantSurf) lines.push(`await viewer.setSurface({ style: 'fresnel', opacity: 0.55, preset: 'standard', colorMode: 'residue' });`);
+    renderHighlightedCode(el, lines.join('\n'));
+  }
 
   // Render static Section 3 & 4 self-contained code cards cleanly
   function initStaticCodeSnippets() {
@@ -2609,21 +2639,37 @@
     const steelHex = isDarkTheme ? '#a8b2cc' : '#bcc5d6';
     const glassHex = isDarkTheme ? '#7c8ba1' : '#b2bdd0';
     renderHighlightedCode(document.getElementById('code-cam'), [
-      `// 1. Mount left steel+Fresnel viewer & right standalone IDW viewer`,
-      `const vCamA = py2Dmol.show('#v-cam-a', cifText, { width: 460, height: 320, background: '${bg}', display: { background: '${bg}' } });`,
-      `const vCamB = py2Dmol.show('#v-cam-b', cifText, { width: 460, height: 320, background: '${bg}', display: { background: '${bg}' } });`,
+      `// 1. Fetch structure & mount left steel+Fresnel and right standalone IDW viewer with shared WebGL2 group`,
+      `const cifText = await py2Dmol.fetch('3PTB');`,
+      `const dualEl = document.querySelector('.dual-viewers');`,
+      `const dualOpts = {`,
+      `  width: 460,`,
+      `  height: 320,`,
+      `  bg: '${bg}',`,
+      `  style: 'richardson',`,
+      `  gpuDirectGroup: dualEl,`,
+      `  gpuDirectMode: 'auto',`,
+      `};`,
+      `const vCamA = py2Dmol.show('v-cam-a', cifText, dualOpts);`,
+      `const vCamB = py2Dmol.show('v-cam-b', cifText, dualOpts);`,
       `for (const v of [vCamA, vCamB]) {`,
-      `  const obj = v.objectsData[v.currentObjectName], fr = obj.frames[0], posMap = {};`,
-      `  for (let i = 0; i < fr.coords.length; i++) posMap[i] = fr.position_types?.[i] === 'L' ? '#b8326a' : '${steelHex}';`,
-      `  v.colorMode = 'chain';`,
-      `  obj.color = { type: 'advanced', value: { position: posMap } };`,
-      `  v.colorsNeedUpdate = true;`,
-      `  v.render('steel');`,
+      `  v.batch(() => {`,
+      `    v.setColor('chain');`,
+      `    v.setColor('${steelHex}', { type: 'P' });`,
+      `    v.setColor('#b8326a', { type: 'L' });`,
+      `  });`,
       `}`,
+      `const frA = vCamA.objectsData[vCamA.currentObjectName].frames[0];`,
+      `const c0 = [0, 0, 0];`,
+      `let nP = 0;`,
+      `for (let i = 0; i < frA.coords.length; i++) {`,
+      `  if (!frA.position_types || frA.position_types[i] !== 'L') { c0[0] += frA.coords[i][0]; c0[1] += frA.coords[i][1]; c0[2] += frA.coords[i][2]; nP++; }`,
+      `}`,
+      `if (nP) { c0[0] /= nP; c0[1] /= nP; c0[2] /= nP; }`,
       `const pos = [], prob = [];`,
       `for (let i = 0; i < 88; i++) {`,
       `  const u = (i + 0.5) / 88, z = 1 - 2 * u, rxy = Math.sqrt(Math.max(0, 1 - z * z)), phi = i * 2.39996323;`,
-      `  pos.push(rxy * Math.cos(phi) * 4.1, rxy * Math.sin(phi) * 4.1, z * 4.1);`,
+      `  pos.push(c0[0] + rxy * Math.cos(phi) * 4.1, c0[1] + rxy * Math.sin(phi) * 4.1, c0[2] + z * 4.1);`,
       `  prob.push(Math.max(0.05, Math.min(0.99, 0.86 + 0.08 * Math.cos(i * 0.9))));`,
       `}`,
       `await vCamA.setSurface({ style: 'fresnel', opacity: 0.44, preset: 'standard', colorMode: 'solid', solidColor: '${glassHex}' });`,
@@ -2632,39 +2678,13 @@
       `await vCamB.projectPointCloudToSurface('p2rank', 'prob', { colormap: 'reds', vmin: 0.02, vmax: 0.90, cutoff: 8.5 });`,
       '',
       `// 2. Link viewports with leading-edge rAF camera sync + animate validated v1 Camera JSON`,
-      `py2Dmol.syncCameras([vCamA, vCamB], { motionMs: 160 });`,
+      `const stopSync = py2Dmol.syncCameras([vCamA, vCamB], { motionMs: 160 });`,
       `const json = vCamA.exportCameraJSON(true);`,
       `if (vCamA.validCamera(JSON.parse(json))) {`,
       `  vCamA.importCameraJSON(json, { animate: true, durationMs: 360 });`,
       `}`,
     ].join('\n'));
-
-    renderHighlightedCode(document.getElementById('code-align'), [
-      `// 1. Parse reference frame retaining exact heavy atoms & sidechains`,
-      `const frames = py2Dmol.framesFromText(cifText, { keepHeavyAtoms: true });`,
-      `const refFrame = frames[0];`,
-      `const coreIdx = refFrame.coords`,
-      `  .map((_, i) => (!refFrame.position_types || refFrame.position_types[i] === 'P' ? i : -1))`,
-      `  .filter((i) => i >= 0);`,
-      `const fitCore = coreIdx.slice(0, Math.floor(coreIdx.length * 0.68));`,
-      '',
-      `// 2. Rigidly rotate/translate conformer then align onto fitCore preserving heavyAtoms`,
-      `const mobileFrame = py2Dmol.transformFrame(refFrame, {`,
-      `  u: [0.76, -0.64, 0, 0.64, 0.76, 0, 0, 0, 1],`,
-      `  t: [18, -9, 12],`,
-      `});`,
-      `const aligned = py2Dmol.superposeFrame(mobileFrame, refFrame, { from: fitCore, to: fitCore });`,
-      '',
-      `// 3. Render both objects side-by-side with preserved sidechains`,
-      `const viewer = py2Dmol.show('#v-align', cifText, { width: 460, height: 320, background: '${bg}', display: { background: '${bg}' }, keepHeavyAtoms: true });`,
-      `viewer.addObject('conformer');`,
-      `viewer.addFrame(aligned, 'conformer');`,
-      `const refName = Object.keys(viewer.objectsData)[0];`,
-      `viewer.showObjects([refName, 'conformer']);`,
-      `viewer.setColor('#346ec2', { object: refName, range: [0, refFrame.coords.length] });`,
-      `viewer.setColor('#d97724', { object: 'conformer', range: [0, aligned.coords.length] });`,
-      `viewer.showSidechains();`,
-    ].join('\n'));
+    updateAlignCodeSnippet();
   }
 
   // Theme switch updates main and recipe mini-viewers cleanly
@@ -2732,6 +2752,7 @@
 
     // Eagerly mount Section 1 live recipe previews right after primary viewers boot
     void surfGallery.mountNow();
+    window.__showcaseDemoCif = DEMO_CIF;
     window.__showcaseReady = true;
   });
 }());

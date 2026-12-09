@@ -1516,9 +1516,13 @@ function normalizeConfig(rawConfig = {}) {
     if (meshCacheMaxBytes !== undefined && meshCacheMaxBytes !== null) {
         normalized.rendering.gpuMeshCacheMaxBytes = meshCacheMaxBytes;
     }
+    const scratchMinH = cfg.rendering?.scratchMinH ?? cfg.scratchMinH;
+    if (typeof scratchMinH === 'number' && Number.isFinite(scratchMinH)) {
+        normalized.rendering.scratchMinH = scratchMinH;
+    }
 
     // Carry over any additional top-level keys not explicitly normalized
-    const knownKeys = new Set(["viewer_id", "display", "rendering", "color", "heatmap", "pae", "plddt", "plddt_size", "scatter", "overlay", "selection", "size", "rotate", "autoplay", "controls", "box", "shadow", "outline", "ortho", "colorblind", "heatmap_size", "pae_size", "scatter_size", "cyclic", "style", "detail", "base_plates", "ss_palette", "preset", "gpu", "shade", "gpuMeshCacheMax", "gpuMeshCacheMaxBytes", "meshCacheMax", "meshCacheMaxBytes", ...PRESET_KEYS]);
+    const knownKeys = new Set(["viewer_id", "display", "rendering", "color", "heatmap", "pae", "plddt", "plddt_size", "scatter", "overlay", "selection", "size", "rotate", "autoplay", "controls", "box", "shadow", "outline", "ortho", "colorblind", "heatmap_size", "pae_size", "scatter_size", "cyclic", "style", "detail", "base_plates", "ss_palette", "preset", "gpu", "shade", "gpuMeshCacheMax", "gpuMeshCacheMaxBytes", "meshCacheMax", "meshCacheMaxBytes", "gpuDirectGroup", "gpuDirectMode", "scratchMinH", ...PRESET_KEYS]);
     for (const [key, value] of Object.entries(cfg)) {
         if (!knownKeys.has(key)) {
             normalized[key] = value;

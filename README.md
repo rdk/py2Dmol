@@ -11,8 +11,8 @@ A WebGL2 + Python molecular visualization library for illustrated cartoons, anal
 
 ### What `py2Dmol-uw` adds beyond upstream `py2Dmol`
 - **Analytical Molecular Surfaces & Volumetric Isosurfaces (`molart`-inspired)**: Gaussian density Surface Nets meshing (`coarse` / `standard` / `detailed` / `sas`), 3-scale volumetric enclosure ambient occlusion, scalar-field isosurfaces (`setIsosurface`), multi-surface named slots, two-pass Beer-Lambert / Fresnel depth-peel translucency, and planar cutaway clip caps.
-- **Point Clouds, IDW Projection & 3D Overlays**: GPU sphere/glow SAS point clouds with spatial-hash 3D-DDA picking, IDW point-to-surface projection (`projectPointsToSurface`), 3D geometric shapes (`setShapes`), and anchored 3D labels.
-- **High-Throughput Web Engine**: Shared-GL multi-viewer composition, Blob-URL worker pool with transferable geometry & slot pinning, `bcif-lite` columnar BinaryCIF decoding, and deterministic v1 Camera JSON (`getCameraState` / `setCameraState`).
+- **Point Clouds, IDW Projection & 3D Overlays**: GPU sphere/glow SAS point clouds with spatial-hash 3D-DDA picking, IDW point-to-surface projection (`projectPointCloudToSurface`), 3D geometric shapes (`setShapes`), and anchored 3D labels.
+- **High-Throughput Web Engine**: Shared-GL multi-viewer composition, Blob-URL worker pool with transferable geometry & slot pinning, `bcif-lite` columnar BinaryCIF decoding, and deterministic v1 Camera JSON (`getCamera` / `setCamera`, `exportCameraJSON` / `importCameraJSON`, `py2Dmol.syncCameras`).
 
 ## Installation
 
@@ -371,7 +371,7 @@ No Python, no build step — one script tag and one call:
 
 ```html
 <div id="mol" style="width:400px;height:400px"></div>
-<script src="https://py2dmol.solab.org/py2Dmol/resources/bundles/py2Dmol.embed.min.js"></script>
+<script src="https://rdk.github.io/py2Dmol-uw/py2Dmol/resources/bundles/py2Dmol.embed.min.js"></script>
 <script>
   fetch('https://files.rcsb.org/download/1UBQ.pdb')
       .then((r) => r.text())
@@ -393,8 +393,8 @@ Two bundles, differing only in the painter:
 
 | file | size | |
 | --- | --- | --- |
-| `py2Dmol.embed.min.js` | 1159 KB | WebGL2. Fast on large structures. |
-| `py2Dmol.embed.cpu.min.js` | 777 KB | 2D canvas. No WebGL2 needed, and it can export SVG. |
+| `py2Dmol.embed.min.js` | 1163 KB | WebGL2. Fast on large structures. |
+| `py2Dmol.embed.cpu.min.js` | 781 KB | 2D canvas. No WebGL2 needed, and it can export SVG. |
 
 Both carry the control panel, the save UI and the heatmap panel — a
 residue×residue plot (a PAE, a contact map, a distogram) that draws nothing
@@ -403,7 +403,7 @@ strip, the MSA, saved sessions or structural alignment; for those, load the full
 application. Neither falls back to the other — each has one painter and nothing
 behind it.
 
-**[Live demo and full API →](https://py2dmol.solab.org/embed.html)**
+**[Live demo and full API →](https://rdk.github.io/py2Dmol-uw/embed.html)**
 
 # Advanced
 

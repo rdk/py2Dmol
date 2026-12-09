@@ -591,5 +591,23 @@ if (/notebook\.(cpu|tube)\.min\.js/.test(py)) {
         + ' bundle now and gpu chooses a painter inside it, not a file');
 }
 
+// --- scratchMinH and gpuDirect* options reach config.rendering --------------
+{
+    const topOut = sb.normalizeConfig({ gpuDirectGroup: {}, gpuDirectMode: 'auto', scratchMinH: 960 });
+    if (topOut.rendering.scratchMinH !== 960) {
+        bad(`normalizeConfig drops top-level scratchMinH: ${JSON.stringify(topOut.rendering.scratchMinH)}`);
+    }
+    if (topOut.scratchMinH !== undefined || topOut.gpuDirectGroup !== undefined || topOut.gpuDirectMode !== undefined) {
+        bad('normalizeConfig leaks gpuDirect* / scratchMinH onto top-level config');
+    }
+    const nestedOut = sb.normalizeConfig({ rendering: { gpuDirectGroup: {}, scratchMinH: 720 } });
+    if (nestedOut.rendering.scratchMinH !== 720) {
+        bad(`normalizeConfig drops rendering.scratchMinH: ${JSON.stringify(nestedOut.rendering.scratchMinH)}`);
+    }
+    if (sb.normalizeConfig({}).rendering.scratchMinH !== undefined) {
+        bad('empty config invents rendering.scratchMinH');
+    }
+}
+
 console.log(fail ? `${fail} problems` : 'ok');
 process.exit(fail ? 1 : 0);

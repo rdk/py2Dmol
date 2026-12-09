@@ -1090,7 +1090,7 @@
   <section class="card" id="sec-features">
     <h2>3. Dynamic Feature Layer Loader &amp; On-the-Fly Switcher <span class="badge">Modular Packs</span> <span class="badge blue">35 Raw + 3 Derived + Custom</span></h2>
     <p class="lead">
-      Only <code>layers/core.csv.gz</code> (167 KB) is loaded at startup. Click any physicochemical pack or feature chip to fetch, gunzip, compute derived layers in memory, register new <code>Float32Array</code> channels without remeshing the surface, and project onto 15,881 surface vertices using cached softened-IDW weights.
+      All 6 modular <code>layers/*.csv.gz</code> packs preload on startup for instant offline switching (or can be fetched lazily per pack in standalone apps). Click any physicochemical pack or feature chip to inspect channels, compute derived layers in memory, register new <code>Float32Array</code> channels without remeshing the surface, and project onto 15,881 surface vertices using cached softened-IDW weights.
     </p>
     <div class="split">
       <div>
@@ -1184,7 +1184,7 @@
     <div class="recipe-tray" id="tray-features-wrap">
       <div class="recipe-tray-head">
         <span class="recipe-tray-title">Pre-Made Feature Pack Recipes</span>
-        <span class="recipe-tray-sub">Interactive 3D previews: drag inside any window to orbit; click Open in Controls to fetch its pack &amp; apply above.</span>
+        <span class="recipe-tray-sub">Interactive 3D previews: drag inside any window to orbit; click Open in Controls to switch packs &amp; apply above.</span>
       </div>
       <div class="recipe-grid cols-4" id="tray-features"></div>
     </div>
@@ -1204,7 +1204,7 @@
           <div class="viewer-box tall" id="v-surf-lab"></div>
           <div class="overlay-tag" id="tag-surf-lab">Style: shaded | Standard 1.1 A</div>
         </div>
-        <p class="viewer-cap">When tuning IDW parameters, projection runs with <code>{ sync: true }</code> so cutoff/power changes recompute neighbor weights immediately.</p>
+        <p class="viewer-cap">Interactive IDW sliders update live with <code>{ sync: true }</code> for instant visual feedback, while generated code snippets omit <code>sync: true</code> to use the non-blocking Web Worker pool by default.</p>
       </div>
       <div class="controls">
         <div class="ctrl-row">
@@ -1324,6 +1324,16 @@
         <button type="button" class="btn small" id="btnCmpCopyJson">Copy Camera JSON</button>
       </div>
       <pre class="status" id="s-compare">Initializing 3-up camera sync...</pre>
+      <details class="snippet">
+        <summary>Show Synchronized 3-Up Camera &amp; Shared-GL Pattern</summary>
+        <div class="code-card">
+          <div class="code-card-head">
+            <span>JavaScript · Shared gpuDirectGroup + py2Dmol.syncCameras</span>
+            <button type="button" class="code-copy-btn" data-copy-for="code-compare">Copy</button>
+          </div>
+          <pre class="code-snip"><code class="hl-code" id="code-compare"></code></pre>
+        </div>
+      </details>
     </div>
   </section>
 
@@ -2919,8 +2929,8 @@
     lines.push(`const viewer = py2Dmol.show(document.getElementById('viewer'), cifText, {`);
     lines.push(`  width: 520,`);
     lines.push(`  height: 460,`);
-    lines.push(`  background: '${bg}',`);
-    lines.push(`  display: { background: '${bg}' },`);
+    lines.push(`  bg: '${bg}',`);
+    lines.push(`  style: '${cfg.style || 'richardson'}',`);
     lines.push(`  biounit: false,`);
     lines.push(`  keepHeavyAtoms: ${cfg.keepHeavyAtoms !== false},`);
     lines.push(`});`);
@@ -2929,6 +2939,7 @@
     const hasWallPatch = surfListPre.some((sf) => sf.explicit === 'wall-patch');
     const needResLookup = cfg.colorMode === 'pocket-res' || cfg.colorMode === 'res-prob'
       || (cfg.sidechains && cfg.sidechains !== 'none') || (cfg.clipPocket && cfg.clipPocket > 0) || hasWallPatch;
+    const hasHiddenPockets = !!(cfg.hiddenPockets && cfg.hiddenPockets.length);
     if (loads.pred) {
       lines.push('');
       lines.push(`const pockets = parseCsv(predCsv).map((r, idx) => ({`);
@@ -2944,20 +2955,24 @@
     const needPaletteConst = !loads.pred && (
       (cfg.surface && cfg.surface.explicit === 'all-grid-pockets')
       || (cfg.surfaces && cfg.surfaces.some((s) => s.explicit === 'all-grid-pockets' || s.colorMode === 'palette'))
-      || (cfg.clouds && cfg.clouds.some((c) => c.kind === 'grid-pockets-cat' || c.kind === 'sas-pockets' || c.kind === 'sas-all' || c.kind === 'desc-bubbles'))
+      || (cfg.clouds && cfg.clouds.some((c) => ['grid-pockets-cat', 'sas-pockets', 'sas-pearl-crimson', 'sas-pdb', 'sas-all', 'sas-hidden-proj', 'desc-axes', 'desc-bubbles'].includes(c.kind)))
       || cfg.vectors || cfg.labels || cfg.shapes
     );
     if (needPaletteConst) {
       lines.push('');
       lines.push(`const POCKET_COLORS = ${JSON.stringify(pal)};`);
     }
+    if (hasHiddenPockets) {
+      lines.push(`const HIDDEN_POCKETS = new Set(${JSON.stringify(cfg.hiddenPockets)});`);
+    }
 
-    const frame = `const obj = viewer.objectsData[viewer.currentObjectName];`;
+    const needNormals = !!(cfg.clouds && cfg.clouds.some((c) => c.needsNormals));
+    const objExpr = `const obj = viewer.objectsData[viewer.currentObjectName];`;
     const colorActive = !cfg.hideStructure && cfg.colorMode !== 'none';
-    if (colorActive || needResLookup || cfg.showHta || cfg.showMetals) {
+    if (colorActive || needResLookup || cfg.showHta || cfg.showMetals || cfg.hideHta || cfg.hideMetals || needNormals) {
       lines.push('');
       lines.push(`// Configure steel-grey protein (${steelHex}), HTA inhibitor, ZN/CA ions & pocket residues`);
-      lines.push(frame);
+      lines.push(objExpr);
       lines.push(`const frame = obj.frames[0];`);
       if (needResLookup) {
         lines.push(`const labelResToIdx = new Map();`);
@@ -2988,49 +3003,70 @@
         lines.push(`  frame.chains.forEach((ch, i) => resKeyToIdx.set(ch + '_' + frame.residue_numbers[i], i));`);
         lines.push(`}`);
       }
-      lines.push(`const posColors = {};`);
-      if (colorActive) {
-        lines.push(`frame.position_types.forEach((t, i) => { if (t === 'P') posColors[i] = '${steelHex}'; });`);
-      }
-      if (cfg.colorMode === 'pocket-res' && loads.pred) {
-        if (cfg.pocketResId) {
-          lines.push(`const targetP = pockets.find((p) => p.id === ${cfg.pocketResId});`);
-          lines.push(`if (targetP) targetP.residueIds.forEach((k) => {`);
-          lines.push(`  const pi = resKeyToIdx.get(k); if (pi !== undefined) posColors[pi] = POCKET_COLORS[targetP.id];`);
-          lines.push(`});`);
-        } else {
-          lines.push(`pockets.forEach((p) => p.residueIds.forEach((k) => {`);
-          lines.push(`  const pi = resKeyToIdx.get(k); if (pi !== undefined) posColors[pi] = POCKET_COLORS[p.id];`);
-          lines.push(`}));`);
+      if (colorActive || cfg.showHta || cfg.showMetals || cfg.hideHta || cfg.hideMetals) {
+        if (cfg.showHta || cfg.hideHta) {
+          lines.push(`const htaPos = [];`);
+          lines.push(`frame.position_names.forEach((n, i) => { if (n === 'HTA') htaPos.push(i); });`);
         }
-      } else if (cfg.colorMode === 'res-prob' && loads.res) {
-        lines.push(`parseCsv(resCsv).forEach((r) => {`);
-        lines.push(`  const pi = resKeyToIdx.get(r.chain.trim() + '_' + String(r.residue_label).trim());`);
-        lines.push(`  const pr = Math.pow(Math.max(0, Math.min(1, Number(r.probability) || 0)), 0.7);`);
-        lines.push(`  if (pi === undefined || pr <= 0.01) return;`);
-        lines.push(`  const stops = pr < 0.5 ? [[188,197,214], [224,142,92]] : [[224,142,92], [186,52,62]];`);
-        lines.push(`  const f = pr < 0.5 ? pr * 2 : (pr - 0.5) * 2;`);
-        lines.push(`  posColors[pi] = '#' + [0, 1, 2].map((c) => Math.round(stops[0][c] + (stops[1][c] - stops[0][c]) * f).toString(16).padStart(2, '0')).join('');`);
-        lines.push(`});`);
-      }
-      if (cfg.showHta) {
-        lines.push(`const htaPos = [];`);
-        lines.push(`frame.residue_names.forEach((n, i) => { if (n === 'HTA') { htaPos.push(i); posColors[i] = '#b8326a'; } });`);
-      }
-      if (cfg.showMetals) {
-        lines.push(`const metalPos = [];`);
-        lines.push(`frame.residue_names.forEach((n, i) => { if (n === 'ZN' || n === 'CA') { metalPos.push(i); posColors[i] = '#2b7a78'; } });`);
-      }
-      if (colorActive || cfg.showHta || cfg.showMetals) {
-        lines.push(`obj.color = { type: 'advanced', value: { position: posColors } };`);
-        lines.push(`viewer.colorMode = 'chain';`);
-        lines.push(`viewer.colorsNeedUpdate = true;`);
-        lines.push(`viewer.render();`);
+        if (cfg.showMetals || cfg.hideMetals) {
+          lines.push(`const metalPos = [];`);
+          lines.push(`frame.position_names.forEach((n, i) => { if (n === 'ZN' || n === 'CA') metalPos.push(i); });`);
+        }
+        if (colorActive || cfg.showHta || cfg.showMetals) {
+          lines.push(`const posAssigned = new Map();`);
+          if (colorActive) {
+            lines.push(`frame.position_types.forEach((t, i) => { if (t === 'P') posAssigned.set(i, '${steelHex}'); });`);
+          }
+          if (cfg.colorMode === 'pocket-res' && loads.pred) {
+            if (cfg.pocketResId) {
+              lines.push(`const targetP = pockets.find((p) => p.id === ${cfg.pocketResId});`);
+              lines.push(`if (targetP) targetP.residueIds.forEach((k) => {`);
+              lines.push(`  const pi = resKeyToIdx.get(k); if (pi !== undefined) posAssigned.set(pi, POCKET_COLORS[targetP.id]);`);
+              lines.push(`});`);
+            } else {
+              const pList = hasHiddenPockets ? `pockets.filter((p) => !HIDDEN_POCKETS.has(p.id))` : `pockets`;
+              lines.push(`${pList}.forEach((p) => p.residueIds.forEach((k) => {`);
+              lines.push(`  const pi = resKeyToIdx.get(k); if (pi !== undefined) posAssigned.set(pi, POCKET_COLORS[p.id]);`);
+              lines.push(`}));`);
+            }
+          } else if (cfg.colorMode === 'res-prob' && loads.res) {
+            lines.push(`parseCsv(resCsv).forEach((r) => {`);
+            lines.push(`  const pi = resKeyToIdx.get(r.chain.trim() + '_' + String(r.residue_label).trim());`);
+            lines.push(`  const pr = Math.pow(Math.max(0, Math.min(1, Number(r.probability) || 0)), 0.7);`);
+            lines.push(`  if (pi === undefined || pr <= 0.01) return;`);
+            lines.push(`  const stops = pr < 0.5 ? [[188,197,214], [224,142,92]] : [[224,142,92], [186,52,62]];`);
+            lines.push(`  const f = pr < 0.5 ? pr * 2 : (pr - 0.5) * 2;`);
+            lines.push(`  const hex = '#' + [0, 1, 2].map((c) => Math.round(stops[0][c] + (stops[1][c] - stops[0][c]) * f).toString(16).padStart(2, '0')).join('');`);
+            lines.push(`  posAssigned.set(pi, hex);`);
+            lines.push(`});`);
+          }
+          if (cfg.showHta) {
+            lines.push(`htaPos.forEach((i) => posAssigned.set(i, '#b8326a'));`);
+          }
+          if (cfg.showMetals) {
+            lines.push(`metalPos.forEach((i) => posAssigned.set(i, '#2b7a78'));`);
+          }
+          lines.push(`const byColor = {};`);
+          lines.push(`posAssigned.forEach((hex, pi) => { (byColor[hex] = byColor[hex] || []).push(pi); });`);
+          lines.push(`viewer.batch(() => {`);
+          lines.push(`  viewer.setColor('chain');`);
+          lines.push(`  Object.entries(byColor).forEach(([hex, positions]) => {`);
+          lines.push(`    if (positions.length) viewer.setColor(hex, { positions });`);
+          lines.push(`  });`);
+          lines.push(`});`);
+        }
+        if (cfg.hideHta) {
+          lines.push(`if (htaPos.length) viewer.hide({ positions: htaPos });`);
+        }
+        if (cfg.hideMetals) {
+          lines.push(`if (metalPos.length) viewer.hide({ positions: metalPos });`);
+        }
       }
     }
 
     if (cfg.hideStructure) {
       lines.push(`viewer.setOpacity({ range: [0, viewer.coords.length] }, 0);`);
+      lines.push(`viewer.render('hide-structure');`);
     }
 
     if (cfg.sidechains && cfg.sidechains !== 'none') {
@@ -3039,7 +3075,8 @@
         lines.push(`const pSc = pockets.find((p) => p.id === ${pid})?.residueIds.map((k) => resKeyToIdx.get(k)).filter((v) => v !== undefined) || [];`);
         lines.push(`viewer.showSidechains({ positions: pSc });`);
       } else {
-        lines.push(`const allPocketRes = pockets.flatMap((p) => p.residueIds.map((k) => resKeyToIdx.get(k)).filter((v) => v !== undefined));`);
+        const scList = hasHiddenPockets ? `pockets.filter((p) => !HIDDEN_POCKETS.has(p.id))` : `pockets`;
+        lines.push(`const allPocketRes = ${scList}.flatMap((p) => p.residueIds.map((k) => resKeyToIdx.get(k)).filter((v) => v !== undefined));`);
         lines.push(`viewer.showSidechains({ positions: allPocketRes });`);
       }
     }
@@ -3063,15 +3100,20 @@
       lines.push(`const sasPos = new Float32Array(sasRows.flatMap((r) => [Number(r.x), Number(r.y), Number(r.z)]));`);
       lines.push(`const sasScore = new Float32Array(sasRows.map((r) => Number(r.score)));`);
       lines.push(`const sasPockets = new Int32Array(sasRows.map((r) => Number(r.pocket)));`);
-      const needNormals = cfg.clouds && cfg.clouds.some((c) => c.needsNormals);
       if (needNormals) {
         lines.push(`// Compute outward normals relative to nearest polymer atom for tangent surfels`);
+        lines.push(`const normRef = frame.heavyAtoms?.coords?.length ? frame.heavyAtoms.coords : frame.coords;`);
+        lines.push(`const normFlat = !Array.isArray(normRef[0]);`);
+        lines.push(`const normCount = normFlat ? Math.floor(normRef.length / 3) : normRef.length;`);
         lines.push(`const sasNormals = new Float32Array(sasRows.length * 3);`);
         lines.push(`for (let i = 0; i < sasRows.length; i++) {`);
         lines.push(`  const x = sasPos[i * 3], y = sasPos[i * 3 + 1], z = sasPos[i * 3 + 2];`);
         lines.push(`  let bestD = 1e9, nx = 0, ny = 0, nz = 1;`);
-        lines.push(`  for (let a = 0; a < frame.coords.length; a++) {`);
-        lines.push(`    const dx = x - frame.coords[a][0], dy = y - frame.coords[a][1], dz = z - frame.coords[a][2];`);
+        lines.push(`  for (let a = 0; a < normCount; a++) {`);
+        lines.push(`    const ax = normFlat ? normRef[a * 3] : normRef[a][0];`);
+        lines.push(`    const ay = normFlat ? normRef[a * 3 + 1] : normRef[a][1];`);
+        lines.push(`    const az = normFlat ? normRef[a * 3 + 2] : normRef[a][2];`);
+        lines.push(`    const dx = x - ax, dy = y - ay, dz = z - az;`);
         lines.push(`    const d = dx * dx + dy * dy + dz * dz;`);
         lines.push(`    if (d < bestD) { bestD = d; nx = dx; ny = dy; nz = dz; }`);
         lines.push(`  }`);
@@ -3252,8 +3294,11 @@
         lines.push(`});`);
       } else if (c.kind === 'sas-pockets') {
         const pf = c.pocketFilter && c.pocketFilter > 0 ? Number(c.pocketFilter) : 0;
+        const pFilterExpr = pf > 0
+          ? `Number(r.pocket) === ${pf}`
+          : (hasHiddenPockets ? `(Number(r.pocket) > 0 && !HIDDEN_POCKETS.has(Number(r.pocket)))` : `Number(r.pocket) > 0`);
         lines.push(`// Catalytic pocket glyphs colored by pocket rank`);
-        lines.push(`const pkIdx = sasRows.map((r, i) => ${pf > 0 ? `Number(r.pocket) === ${pf}` : `Number(r.pocket) > 0`} ? i : -1).filter((i) => i >= 0);`);
+        lines.push(`const pkIdx = sasRows.map((r, i) => ${pFilterExpr} ? i : -1).filter((i) => i >= 0);`);
         lines.push(`viewer.setPointCloud('${c.id || 'pockets'}', {`);
         lines.push(`  positions: new Float32Array(pkIdx.flatMap((i) => [sasPos[i*3], sasPos[i*3+1], sasPos[i*3+2]])),`);
         if (c.needsNormals) {
@@ -3675,8 +3720,8 @@
             const mv = py2Dmol.show(entry.host, state.cifText, {
               width: RECIPE_MINI_W,
               height: RECIPE_MINI_H,
-              background: bg,
-              display: { background: bg },
+              bg,
+              style: 'richardson',
               biounit: false,
               select: false,
               gpuDirectMode: 'scratch',
@@ -3721,8 +3766,8 @@
     return Object.assign({
       width: wrap.clientWidth || 480,
       height: wrap.clientHeight || 420,
-      background: bg,
-      display: { background: bg },
+      bg,
+      style: 'richardson',
       biounit: false,
       gpuDirectMode: 'scratch',
       keepHeavyAtoms: true,
@@ -3785,7 +3830,6 @@
     const obj = v.objectsData[v.currentObjectName];
     if (!obj) return;
     const wantSteel = !baseMode || baseMode === 'steel' || baseMode === 'chain';
-    v.colorMode = wantSteel ? 'chain' : baseMode;
     const posMap = {};
     if (wantSteel && state.baseFrame && state.baseFrame.position_types) {
       const baseHex = proteinBaseHex();
@@ -3802,10 +3846,19 @@
         for (const pi of positions) posMap[pi] = color;
       }
     }
-    obj.color = Object.keys(posMap).length ? { type: 'advanced', value: { position: posMap } } : null;
-    v.colorsNeedUpdate = true;
-    v.plddtColorsNeedUpdate = true;
-    v.render('fast-color');
+    const byColor = new Map();
+    for (const [k, hex] of Object.entries(posMap)) {
+      let arr = byColor.get(hex);
+      if (!arr) { arr = []; byColor.set(hex, arr); }
+      arr.push(Number(k));
+    }
+    obj.color = null;
+    v.batch(() => {
+      v.setColor(wantSteel ? 'chain' : baseMode);
+      for (const [hex, positions] of byColor.entries()) {
+        if (positions.length) v.setColor(hex, { positions });
+      }
+    });
   }
 
   function sampleColorStops(stops, t) {
@@ -3924,6 +3977,7 @@
     const showMetals = document.getElementById('pockShowMetals').checked;
     const showSc = document.getElementById('pockShowSc').checked;
     const slabP1 = document.getElementById('pockSlabP1').checked;
+    const hiddenPockets = state.predictions.filter((p) => pockVisible.get(p.id) === false).map((p) => p.id);
     const solidGlassHex = isDarkTheme ? '#7c8ba1' : '#b2bdd0';
     const rimHex = isDarkTheme ? '#94a3b8' : '#7b8aa1';
 
@@ -3934,7 +3988,10 @@
         loads: { pred: true },
         colorMode: 'pocket-res',
         showHta,
+        hideHta: !showHta,
         showMetals,
+        hideMetals: !showMetals,
+        hiddenPockets,
         sidechains: showSc ? 'all-pockets' : 'none',
         clipPocket: slabP1 ? 1 : 0,
         surface: { style: 'shaded', opacity: 1.0, preset: 'standard', colorMode: 'residue', hideCartoon: false, excludeLigands: true },
@@ -3945,7 +4002,10 @@
         loads: { pred: true, points: true },
         colorMode: 'steel',
         showHta,
+        hideHta: !showHta,
         showMetals,
+        hideMetals: !showMetals,
+        hiddenPockets,
         sidechains: showSc ? 'all-pockets' : 'none',
         clipPocket: slabP1 ? 1 : 0,
         surface: { style: 'fresnel', opacity: 0.34, preset: 'standard', colorMode: 'solid', solidColor: solidGlassHex, hideCartoon: false, excludeLigands: true },
@@ -3971,7 +4031,9 @@
         colorMode: 'pocket-res',
         pocketResId: 1,
         showHta,
+        hideHta: !showHta,
         showMetals,
+        hideMetals: !showMetals,
         sidechains: showSc ? 1 : 'none',
         clipPocket: slabP1 ? 1 : 0,
         surface: { style: 'fresnel', opacity: 0.36, preset: 'standard', colorMode: 'solid', solidColor: solidGlassHex, hideCartoon: false, excludeLigands: true },
@@ -3984,7 +4046,9 @@
         loads: { pred: true, res: true },
         colorMode: 'res-prob',
         showHta,
+        hideHta: !showHta,
         showMetals,
+        hideMetals: !showMetals,
         sidechains: showSc ? 'all-pockets' : 'none',
         clipPocket: slabP1 ? 1 : 0,
         surface: { clear: true },
@@ -3996,6 +4060,7 @@
         colorMode: 'none',
         showHta: false,
         showMetals: false,
+        hiddenPockets,
         sidechains: showSc ? 'all-pockets' : 'none',
         clipPocket: slabP1 ? 1 : 0,
         surface: { style: 'silhouette', opacity: 0.68, preset: 'standard', colorMode: 'solid', solidColor: rimHex, hideCartoon: true, excludeLigands: true },
@@ -4031,14 +4096,11 @@
     } else {
       const ov = getContextColorOverrides(showHta, showMetals);
       if (ov.length) {
-        const obj = vPockets.objectsData[vPockets.currentObjectName];
-        if (obj && obj.color && obj.color.value && obj.color.value.position) {
+        vPockets.batch(() => {
           for (const { positions, color } of ov) {
-            for (const pi of positions) obj.color.value.position[pi] = color;
+            if (positions.length) vPockets.setColor(color, { positions });
           }
-          vPockets.colorsNeedUpdate = true;
-          vPockets.render('pock-ctx');
-        }
+        });
       }
     }
     if (showHta) vPockets.show({ positions: state.htaPositions });
@@ -5170,7 +5232,7 @@
         ? [{ kind: 'sas-hidden-proj', id: 'slab-cloud', activeChannel: idwChannel, visible: false }]
         : [],
       project: slabColorSrc.startsWith('idw')
-        ? { cloud: 'slab-cloud', channel: idwChannel, colormap: idwCmap, vmin: projRange.vmin, vmax: projRange.vmax, sync: true, cutoff, power, maxNeighbors }
+        ? { cloud: 'slab-cloud', channel: idwChannel, colormap: idwCmap, vmin: projRange.vmin, vmax: projRange.vmax, cutoff, power, maxNeighbors }
         : null,
     }));
   }
@@ -5280,6 +5342,235 @@
     }
   }
 
+  function updateCompareCodeSnippet() {
+    const codeEl = document.getElementById('code-compare');
+    if (!codeEl) return;
+    const bg = isDarkTheme ? 'black' : 'white';
+    const steelHex = proteinBaseHex();
+    const pal = pocketPalette();
+    const bKey = document.getElementById('cmpSelectB')?.value || 'chem.hydrophatyIndex';
+    const cKey = document.getElementById('cmpSelectC')?.value || 'protrusion.protrusion';
+    const bMeta = FEATURE_META[bKey] || { pack: 'core', cmap: 'reds' };
+    const cMeta = FEATURE_META[cKey] || { pack: 'core', cmap: 'reds' };
+    const bPack = bMeta.pack || 'core';
+    const cPack = cMeta.pack || 'core';
+    const packFiles = new Map([['core', 'layers/core.csv.gz']]);
+    for (const pk of FEATURE_PACKS) packFiles.set(pk.id, pk.url);
+    const extraPacks = [];
+    if (bPack !== 'core' && packFiles.has(bPack)) extraPacks.push(packFiles.get(bPack));
+    if (cPack !== 'core' && cPack !== bPack && packFiles.has(cPack)) extraPacks.push(packFiles.get(cPack));
+    const bRange = computeRangeForFeature(bKey, 'auto');
+    const cRange = computeRangeForFeature(cKey, 'auto');
+    const needPharm = bKey === 'derived.dominantPharmacophore' || cKey === 'derived.dominantPharmacophore';
+    const needNet = bKey === 'derived.netCharge' || cKey === 'derived.netCharge';
+    const needRatio = bKey === 'derived.apValidRatio' || cKey === 'derived.apValidRatio';
+
+    const lines = [
+      `// Self-sufficient py2Dmol script: 3-Up Synchronized P2Rank Comparison`,
+      `const BASE = 'data/p2rank-1fbl/';`,
+      `const loadText = async (u) => {`,
+      `  const r = await fetch(u);`,
+      `  if (!u.endsWith('.gz')) return await r.text();`,
+      `  const b = new Uint8Array(await r.arrayBuffer());`,
+      `  if (!(b.length >= 2 && b[0] === 0x1f && b[1] === 0x8b)) return new TextDecoder().decode(b);`,
+      `  return await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).text();`,
+      `};`,
+      `const parseCsv = (t) => {`,
+      `  const rows = t.trim().split(/\\r?\\n/), h = rows[0].split(',').map((s) => s.trim());`,
+      `  return rows.slice(1).filter(Boolean).map((ln) => {`,
+      `    const c = ln.split(','); return Object.fromEntries(h.map((k, i) => [k, (c[i] || '').trim()]));`,
+      `  });`,
+      `};`,
+      ``,
+      `const [cifText, predCsv, coreCsv${extraPacks.map((_, i) => `, packCsv${i}`).join('')}] = await Promise.all([`,
+      `  loadText(BASE + '1fbl.cif.gz'),`,
+      `  loadText(BASE + '1fbl.cif_predictions.csv'),`,
+      `  loadText(BASE + 'layers/core.csv.gz'),`,
+      ...extraPacks.map((u) => `  loadText(BASE + '${u}'),`),
+      `]);`,
+      ``,
+      `// Share one WebGL2 scratch context across all three viewers in .tri-viewers`,
+      `const triEl = document.querySelector('.tri-viewers');`,
+      `const sharedOpts = {`,
+      `  width: 380,`,
+      `  height: 420,`,
+      `  bg: '${bg}',`,
+      `  style: 'richardson',`,
+      `  biounit: false,`,
+      `  keepHeavyAtoms: true,`,
+      `  gpuDirectGroup: triEl,`,
+      `  gpuDirectMode: 'auto',`,
+      `};`,
+      `const vCmpA = py2Dmol.show(document.getElementById('v-cmp-a'), cifText, sharedOpts);`,
+      `const vCmpB = py2Dmol.show(document.getElementById('v-cmp-b'), cifText, sharedOpts);`,
+      `const vCmpC = py2Dmol.show(document.getElementById('v-cmp-c'), cifText, sharedOpts);`,
+      ``,
+      `const objA = vCmpA.objectsData[vCmpA.currentObjectName];`,
+      `const frA = objA.frames[0];`,
+      `const protPos = [], htaPos = [], metalPos = [];`,
+      `frA.position_types.forEach((t, i) => { if (t === 'P') protPos.push(i); });`,
+      `frA.position_names.forEach((n, i) => {`,
+      `  if (n === 'HTA') htaPos.push(i);`,
+      `  else if (n === 'ZN' || n === 'CA') metalPos.push(i);`,
+      `});`,
+      `const paintContext = (viewer, byColor) => {`,
+      `  viewer.batch(() => {`,
+      `    viewer.setColor('chain');`,
+      `    if (protPos.length) viewer.setColor('${steelHex}', { positions: protPos });`,
+      `    for (const [hex, positions] of Object.entries(byColor || {})) {`,
+      `      if (positions.length) viewer.setColor(hex, { positions });`,
+      `    }`,
+      `    if (htaPos.length) viewer.setColor('#b8326a', { positions: htaPos });`,
+      `    if (metalPos.length) viewer.setColor('#2b7a78', { positions: metalPos });`,
+      `  });`,
+      `};`,
+      ``,
+      `const pockets = parseCsv(predCsv).map((r, i) => ({`,
+      `  id: Number(r.rank) || i + 1,`,
+      `  residueIds: String(r.residue_ids || '').split(/\\s+/).filter(Boolean),`,
+      `}));`,
+      `const POCKET_COLORS = ${JSON.stringify(pal)};`,
+      `const labelResToIdx = new Map();`,
+      `frA.chains.forEach((ch, i) => { if (frA.position_types[i] === 'P') labelResToIdx.set(ch + ':' + frA.residue_numbers[i], i); });`,
+      `const resKeyToIdx = new Map();`,
+      `const cifLines = cifText.split(/\\r?\\n/), cifCols = [];`,
+      `let cifAtomStart = -1, inSite = false;`,
+      `for (let i = 0; i < cifLines.length; i++) {`,
+      `  const t = cifLines[i].trim();`,
+      `  if (t.startsWith('_atom_site.')) { inSite = true; cifCols.push(t); }`,
+      `  else if (inSite && (t.startsWith('ATOM ') || t.startsWith('HETATM '))) { cifAtomStart = i; break; }`,
+      `  else if (inSite && t.startsWith('#')) { inSite = false; }`,
+      `}`,
+      `if (cifAtomStart >= 0) {`,
+      `  const colOf = (k) => cifCols.indexOf('_atom_site.' + k);`,
+      `  const iGrp = colOf('group_PDB'), iAlt = colOf('label_alt_id'), iComp = colOf('label_comp_id');`,
+      `  const iLA = colOf('label_asym_id'), iLS = colOf('label_seq_id'), iAA = colOf('auth_asym_id'), iAS = colOf('auth_seq_id');`,
+      `  for (let i = cifAtomStart; i < cifLines.length; i++) {`,
+      `    const t = cifLines[i].trim();`,
+      `    if (!t || t.startsWith('#') || t.startsWith('loop_') || t.startsWith('_')) { if (t.startsWith('_') && !t.startsWith('_atom_site.')) break; continue; }`,
+      `    const p = t.split(/\\s+/); if (p.length < cifCols.length || p[iGrp] !== 'ATOM' || p[iComp] === 'HOH') continue;`,
+      `    const alt = iAlt >= 0 ? p[iAlt] : '.'; if (alt !== '.' && alt !== '?' && alt !== 'A') continue;`,
+      `    const fIdx = labelResToIdx.get(p[iLA] + ':' + p[iLS]);`,
+      `    const authKey = (iAA >= 0 ? p[iAA] : p[iLA]) + '_' + (iAS >= 0 ? p[iAS] : p[iLS]);`,
+      `    if (fIdx !== undefined && !resKeyToIdx.has(authKey)) resKeyToIdx.set(authKey, fIdx);`,
+      `  }`,
+      `} else {`,
+      `  frA.chains.forEach((ch, i) => resKeyToIdx.set(ch + '_' + frA.residue_numbers[i], i));`,
+      `}`,
+      ``,
+      `const sasRows = parseCsv(coreCsv);`,
+      ...(extraPacks.length
+        ? [`[${extraPacks.map((_, i) => `parseCsv(packCsv${i})`).join(', ')}].forEach((rows) => sasRows.forEach((r, i) => Object.assign(r, rows[i])));`]
+        : []),
+      `const sasPos = new Float32Array(sasRows.flatMap((r) => [Number(r.x), Number(r.y), Number(r.z)]));`,
+      `const sasPockets = new Int32Array(sasRows.map((r) => Number(r.pocket)));`,
+    ];
+    if (needPharm) {
+      lines.push(`const refPts = frA.heavyAtoms?.coords || frA.coords;`);
+      lines.push(`const refScalar = Array.isArray(refPts[0]);`);
+      lines.push(`const refCount = refScalar ? refPts.length : Math.floor(refPts.length / 3);`);
+      lines.push(`const sasNormals = new Float32Array(sasRows.length * 3);`);
+      lines.push(`for (let i = 0; i < sasRows.length; i++) {`);
+      lines.push(`  const x = sasPos[i * 3], y = sasPos[i * 3 + 1], z = sasPos[i * 3 + 2];`);
+      lines.push(`  let bestD = 1e9, nx = 0, ny = 0, nz = 1;`);
+      lines.push(`  for (let a = 0; a < refCount; a++) {`);
+      lines.push(`    const rx = refScalar ? refPts[a][0] : refPts[a * 3], ry = refScalar ? refPts[a][1] : refPts[a * 3 + 1], rz = refScalar ? refPts[a][2] : refPts[a * 3 + 2];`);
+      lines.push(`    const dx = x - rx, dy = y - ry, dz = z - rz, d = dx * dx + dy * dy + dz * dz;`);
+      lines.push(`    if (d < bestD) { bestD = d; nx = dx; ny = dy; nz = dz; }`);
+      lines.push(`  }`);
+      lines.push(`  const len = Math.hypot(nx, ny, nz) || 1;`);
+      lines.push(`  sasNormals[i * 3] = nx / len; sasNormals[i * 3 + 1] = ny / len; sasNormals[i * 3 + 2] = nz / len;`);
+      lines.push(`}`);
+      lines.push(`const PHARM_CH = ['volsite.vsHydrophobic', 'volsite.vsAromatic', 'volsite.vsDonor', 'volsite.vsAcceptor', 'volsite.vsCation', 'volsite.vsAnion'];`);
+      lines.push(`const PHARM_NORMS = [2.6, 0.9, 0.9, 1.0, 0.35, 0.70];`);
+      lines.push(`const pharmIds = new Int32Array(sasRows.map((r) => {`);
+      lines.push(`  let best = 0, bestV = 0.35;`);
+      lines.push(`  PHARM_CH.forEach((k, idx) => { const v = (Number(r[k]) || 0) / PHARM_NORMS[idx]; if (v > bestV) { bestV = v; best = idx + 1; } });`);
+      lines.push(`  return best;`);
+      lines.push(`}));`);
+      lines.push(`const PHARM_COLORS = ${JSON.stringify(PHARM_COLORS)};`);
+    }
+    if (needNet) {
+      lines.push(`const netCharge = new Float32Array(sasRows.map((r) => Number(r['chem.posCharge']) - Number(r['chem.negCharge'])));`);
+    }
+    if (needRatio) {
+      lines.push(`const apValidRatio = new Float32Array(sasRows.map((r) => {`);
+      lines.push(`  const v = Number(r['atom_table.apRawValids']) || 0, iv = Number(r['atom_table.apRawInvalids']) || 0;`);
+      lines.push(`  return (v + iv) > 1e-6 ? v / (v + iv) : 0;`);
+      lines.push(`}));`);
+    }
+    lines.push(
+      ``,
+      `// Pane A: Pocket residue colors + sidechains + pocket SAS spheres + Fresnel shell`,
+      `const byPockHex = {}, pocketResPos = [];`,
+      `pockets.forEach((p) => p.residueIds.forEach((k) => {`,
+      `  const pi = resKeyToIdx.get(k); if (pi === undefined) return;`,
+      `  pocketResPos.push(pi);`,
+      `  const hex = POCKET_COLORS[p.id];`,
+      `  if (hex) (byPockHex[hex] = byPockHex[hex] || []).push(pi);`,
+      `}));`,
+      `paintContext(vCmpA, byPockHex);`,
+      `vCmpA.showSidechains({ positions: pocketResPos });`,
+      `const pkIdx = sasRows.map((r, i) => Number(r.pocket) > 0 ? i : -1).filter((i) => i >= 0);`,
+      `vCmpA.setPointCloud('cmp-pockets', {`,
+      `  positions: new Float32Array(pkIdx.flatMap((i) => [sasPos[i * 3], sasPos[i * 3 + 1], sasPos[i * 3 + 2]])),`,
+      `  categories: { pocket: { ids: new Int32Array(pkIdx.map((i) => sasPockets[i])), colors: POCKET_COLORS } },`,
+      `  activeCategory: 'pocket',`,
+      `  colorMode: 'category',`,
+      `  shape: 'sphere',`,
+      `  radius: 0.40,`,
+      `  opacity: 0.90,`,
+      `});`,
+      `await vCmpA.setSurface({ style: 'fresnel', opacity: 0.48, preset: 'standard', colorMode: 'residue' });`,
+      ``,
+      `const channelVals = (key) => {`,
+      ...(needPharm ? [`  if (key === 'derived.dominantPharmacophore') return new Float32Array(pharmIds);`] : []),
+      ...(needNet ? [`  if (key === 'derived.netCharge') return netCharge;`] : []),
+      ...(needRatio ? [`  if (key === 'derived.apValidRatio') return apValidRatio;`] : []),
+      `  return new Float32Array(sasRows.map((r) => Number(r[key]) || 0));`,
+      `};`,
+      `const mountFeaturePane = async (viewer, key, cmap, vmin, vmax) => {`,
+      `  paintContext(viewer, null);`,
+      ...(needPharm
+        ? [
+            `  if (key === 'derived.dominantPharmacophore') {`,
+            `    viewer.clearSurface();`,
+            `    viewer.setOpacity({ range: [0, viewer.coords.length] }, 0);`,
+            `    viewer.render('hide-structure');`,
+            `    viewer.setPointCloud('cmp-cloud', {`,
+            `      positions: sasPos, normals: sasNormals,`,
+            `      categories: { pharmacophore: { ids: pharmIds, colors: PHARM_COLORS } },`,
+            `      activeCategory: 'pharmacophore', colorMode: 'category', shape: 'surfel', radius: 0.42, opacity: 0.94,`,
+            `    });`,
+            `    return;`,
+            `  }`,
+          ]
+        : []),
+      `  viewer.setPointCloud('cmp-cloud', {`,
+      `    positions: sasPos,`,
+      `    channels: { [key]: channelVals(key) },`,
+      `    categories: { pocket: { ids: sasPockets } },`,
+      `    activeChannel: key,`,
+      `    visible: false,`,
+      `  });`,
+      `  await viewer.setSurface({ style: 'shaded', opacity: 1.0, preset: 'standard', hideCartoon: true });`,
+      `  await viewer.projectPointCloudToSurface('cmp-cloud', key, { colormap: cmap, vmin, vmax });`,
+      `};`,
+      `await mountFeaturePane(vCmpB, '${bKey}', '${bMeta.cmap || 'reds'}', ${Number(bRange.vmin).toFixed(2)}, ${Number(bRange.vmax).toFixed(2)});`,
+      `await mountFeaturePane(vCmpC, '${cKey}', '${cMeta.cmap || 'reds'}', ${Number(cRange.vmin).toFixed(2)}, ${Number(cRange.vmax).toFixed(2)});`,
+      ``,
+      `// Sync camera pose and live drag/zoom across all three viewers`,
+      `vCmpA.setCamera({ v: 1, rotation: [[0.337773, 0.746473, 0.573313], [-0.119379, -0.570217, 0.812774], [0.933626, -0.342975, -0.103491]], zoom: 1.18 }, { animate: false });`,
+      `const cam0 = vCmpA.getCamera();`,
+      `if (cam0) {`,
+      `  vCmpB.setCamera(cam0, { animate: false, silent: true, syncReason: 'camera-sync' });`,
+      `  vCmpC.setCamera(cam0, { animate: false, silent: true, syncReason: 'camera-sync' });`,
+      `}`,
+      `const stopSync = py2Dmol.syncCameras([vCmpA, vCmpB, vCmpC], { motionMs: 160 });`,
+    );
+    renderHighlightedCode(codeEl, lines.join('\n'));
+  }
+
   async function upgradeComparePanesOnDemand(forceResetPair = false) {
     if (!forceResetPair && cmpAutoUpgraded) return;
     cmpAutoUpgraded = true;
@@ -5298,6 +5589,7 @@
     await renderCmpPane(vCmpB, bKey);
     await renderCmpPane(vCmpC, cKey);
     refreshCompareStatus();
+    updateCompareCodeSnippet();
   }
 
   function refreshCompareStatus() {
@@ -5370,6 +5662,7 @@
       onSync: () => { refreshCompareStatus(); },
     });
     refreshCompareStatus();
+    updateCompareCodeSnippet();
 
     const bPackReady = !!(state.packState.get((FEATURE_META[selBKey] || {}).pack || 'core')?.loaded);
     const cPackReady = !!(state.packState.get((FEATURE_META[selCKey] || {}).pack || 'core')?.loaded);
@@ -6292,7 +6585,7 @@
       document.getElementById('tag-grid').textContent = `Volumetric Grid Mold: ${projCh}`;
       gridSurface = { explicit: 'all-grid', style: 'shaded', opacity: 0.82, explicitOpt: { sigma: 1.15, iso: 0.85, spacing: 0.58 }, colorMode: 'scalar' };
       gridClouds = [{ kind: 'grid-scalar', channel: projCh, colormap: cmap, vmin: projRg.vmin, vmax: projRg.vmax, visible: false }];
-      gridProject = { cloud: 'grid-cloud', channel: projCh, colormap: cmap, vmin: projRg.vmin, vmax: projRg.vmax, sync: true, cutoff: 4.5 };
+      gridProject = { cloud: 'grid-cloud', channel: projCh, colormap: cmap, vmin: projRg.vmin, vmax: projRg.vmax, cutoff: 4.5 };
     } else if (currentGridRecipe === 'grid-vs-sas') {
       vGrid.clearSurface();
       const subSas = getPocketSubsetData();
@@ -6964,6 +7257,19 @@
             vBlobs.setPointCloudCategoryState('blob-seeds', { visible: visObj });
           }
           syncBlobLabels();
+          if (lastBlobSnippetCfg) {
+            const blobsSf = (lastBlobSnippetCfg.surfaces || []).find((sf) => sf.id === 'blobs');
+            const anyHidden = state.predictions.some((p) => blobVisible.get(p.id) === false);
+            if (blobsSf) {
+              if (anyHidden) blobsSf.categoryVisible = visObj;
+              else delete blobsSf.categoryVisible;
+            }
+            const palNow = pocketPalette();
+            lastBlobSnippetCfg.labels = blobShowLabels
+              ? state.predictions.filter((p) => blobVisible.get(p.id) !== false).map((p) => ({ position: p.center, text: `P${p.id}`, subtext: `${p.score.toFixed(1)}`, color: palNow[p.id] }))
+              : null;
+            renderHighlightedCode(document.getElementById('code-blobs'), buildSelfContainedCode(lastBlobSnippetCfg));
+          }
         }
       });
     });
@@ -7001,6 +7307,8 @@
     if (g) g.setActive(presetId);
     await updateBlobViewer(true);
   }
+
+  let lastBlobSnippetCfg = null;
 
   async function updateBlobViewer(remesh) {
     if (!vBlobs || !state.pocketGrid || !state.pocketGrid.count) return;
@@ -7109,6 +7417,7 @@
         hideCartoon,
       });
     }
+    const anyBlobHidden = state.predictions.some((p) => blobVisible.get(p.id) === false);
     blobSurfaces.push({
       id: 'blobs',
       explicit: 'all-grid-pockets',
@@ -7117,10 +7426,11 @@
       colorMode: 'palette',
       order: 1,
       hideCartoon,
+      ...(anyBlobHidden ? { categoryVisible: visObj } : {}),
       explicitOpt: { sigma: Number(sigma.toFixed(2)), iso: Number(iso.toFixed(2)), spacing: Number(spacing.toFixed(2)), adaptSmall: false },
     });
 
-    renderHighlightedCode(document.getElementById('code-blobs'), buildSelfContainedCode({
+    lastBlobSnippetCfg = {
       title: `Multi-Pocket Grid Blobs (${presetLabel})`,
       loads: { grid: true },
       colorMode: 'steel',
@@ -7128,10 +7438,13 @@
       showMetals: true,
       surfaces: blobSurfaces,
       clouds: blobClouds,
-      labels: blobShowLabels ? state.predictions.map((p) => ({ position: p.center, text: `P${p.id}`, subtext: `${p.score.toFixed(1)}`, color: pal[p.id] })) : null,
+      labels: blobShowLabels
+        ? state.predictions.filter((p) => blobVisible.get(p.id) !== false).map((p) => ({ position: p.center, text: `P${p.id}`, subtext: `${p.score.toFixed(1)}`, color: pal[p.id] }))
+        : null,
       heroView: currentBlobFocus === 'all',
       orient: currentBlobFocus !== 'all' ? { cloud: 'grid-seeds', pocket: Number(currentBlobFocus), padding: 1.45 } : null,
-    }));
+    };
+    renderHighlightedCode(document.getElementById('code-blobs'), buildSelfContainedCode(lastBlobSnippetCfg));
   }
 
   async function mountBlobViewer() {
@@ -7455,6 +7768,7 @@
             { id: 'outer', style: 'fresnel', opacity: 0.28, preset: 'coarse', colorMode: 'solid', solidColor: solidSteel, order: 2, excludeLigands: true },
             { id: 'pockets', explicit: 'all-grid-pockets', style: 'shaded', opacity: 0.94, explicitOpt: { sigma: 1.12, iso: 0.90, spacing: 0.54, adaptSmall: false }, colorMode: 'palette', order: 1 },
           ],
+          clipPlane: cfg.clipOn ? { normal: sliceNormal, point: slicePoint, cap: cfg.capMode === 'none' ? false : cfg.capMode, capColor: capCol } : null,
           labels: cfg.showLabels ? state.predictions.map((p) => ({ position: p.center, text: `P${p.id}`, subtext: `${p.score.toFixed(1)}`, color: pal[p.id] })) : null,
           heroView: true,
         },
@@ -7736,6 +8050,7 @@
             { id: 'outer', style: 'fresnel', opacity: 0.28, preset: 'coarse', colorMode: 'solid', solidColor: solidSteel, order: 2, excludeLigands: true },
             { id: 'pockets', explicit: 'all-grid-pockets', style: 'shaded', opacity: 0.94, explicitOpt: { sigma: 1.12, iso: 0.90, spacing: 0.54, adaptSmall: false }, colorMode: 'palette', order: 1 },
           ],
+          clipPlane: cfg.clipOn ? { normal: sliceNormal, point: slicePoint, cap: cfg.capMode === 'none' ? false : cfg.capMode, capColor: capCol } : null,
           labels: cfg.showLabels ? state.predictions.map((p) => ({ position: p.center, text: `P${p.id}`, subtext: `${p.score.toFixed(1)}`, color: pal[p.id] })) : null,
           heroView: true,
         },
@@ -9235,6 +9550,7 @@
       if (vCmpB) applyPositionColorsFast(vCmpB, 'steel', null, ctxExtras);
       if (vCmpC) applyPositionColorsFast(vCmpC, 'steel', null, ctxExtras);
       if (vCmpA) applyPositionColorsFast(vCmpA, 'steel', buildResidueProbColorMap(true), ctxExtras);
+      updateCompareCodeSnippet();
       renderDescScatter();
       await applyPockRecipe(currentPockRecipe, { preserveView: true });
       await updateSurfLab(false);
@@ -9342,6 +9658,7 @@
       }
       void updateBlobViewer(false);
       if (vAdv) void updateAdvViewer(false);
+      updateCompareCodeSnippet();
       for (const rv of mountedRecipeViewers) void rv.onTheme();
     };
     document.getElementById('pockPaletteSeg').addEventListener('click', (e) => {
@@ -9470,6 +9787,7 @@
       await ensurePackLoaded(meta.pack || 'core');
       await renderCmpPane(vCmpB, key);
       refreshCompareStatus();
+      updateCompareCodeSnippet();
     });
     document.getElementById('cmpSelectC').addEventListener('change', async (e) => {
       const key = e.target.value;
@@ -9477,6 +9795,7 @@
       await ensurePackLoaded(meta.pack || 'core');
       await renderCmpPane(vCmpC, key);
       refreshCompareStatus();
+      updateCompareCodeSnippet();
     });
     document.getElementById('btnCmpLoadPair').addEventListener('click', () => {
       void upgradeComparePanesOnDemand(true);

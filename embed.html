@@ -594,6 +594,22 @@ object, so pass no name:</p>
 <pre>v.setContacts([[{ object: 'ubiquitin', residues: [10] },
                 { object: 'copy', residues: [40] }, 1.0]]);</pre>
 
+<h3>Surfaces, point clouds, 3D layers &amp; camera (py2Dmol-uw)</h3>
+<table>
+<tr><td>v.setSurface(name?, opts)</td><td>async Gaussian Surface Nets mesh with optional 3-scale enclosure AO; supports named multi-surface slots, depth-peel translucency (<code>style: 'shaded' | 'fresnel' | 'flat' | 'silhouette'</code>), explicit point inputs (<code>atomSource: 'explicit'</code>), <code>excludeLigands</code>, <code>hideCartoon</code>, and <code>clipCap</code></td></tr>
+<tr><td>v.updateSurfaceStyle(name?, style) &middot; v.removeSurface(name) &middot; v.clearSurface()</td><td>restyle surface opacity, solid color, colormap, <code>palette</code>, <code>categoryVisible</code>, <code>clipCap</code>, or <code>scalarOpacity</code> without remeshing, or clear one/all surface slots</td></tr>
+<tr><td>v.getSurface(name?) &middot; v.getSurfaces()</td><td>inspect metadata (style, vertexCount, triCount) for the active or named surface layers</td></tr>
+<tr><td>v.setIsosurface(name?, opts)</td><td>async dual-sign Surface Nets scalar-field isosurface over custom 3D sample grids (e.g. electrostatic potential)</td></tr>
+<tr><td>v.setPointCloud(id, spec) &middot; v.updatePointCloudStyle(id, style) &middot; v.setPointCloudCategoryState(id, patch)</td><td>GPU instanced sphere, glow, or oriented surfel clouds with named scalar <code>channels</code>, <code>categories</code>, and <code>filterChannel</code> / <code>filterRange</code> filtering</td></tr>
+<tr><td>v.projectPointCloudToSurface(id, channel, opts) &middot; v.pickPointCloud(x, y, opts) &middot; v.removePointCloud(id) &middot; v.getPointCloudSummary(id?)</td><td>softened-IDW point-to-surface scalar projection on the Web Worker pool (or <code>sync: true</code>), spatial-hash 3D picking, and point-cloud layer summaries</td></tr>
+<tr><td>v.setShapes(id, spec) &middot; v.setVectors(id, spec) &middot; v.setLabels(id, items, opts)</td><td>GPU cylinders, ellipsoids, dashed bonds, directional arrow vectors, and world-projected 3D callout labels (plus <code>remove*</code> / <code>clear*</code> / <code>get*</code> helpers)</td></tr>
+<tr><td>v.setClipPlane(spec) &middot; v.clearClipPlanes()</td><td>planar world/cavity slice plane with optional <code>cap: 'planar'</code> and <code>capColor</code></td></tr>
+<tr><td>v.getCamera() &middot; v.setCamera(cam, opts) &middot; v.exportCameraJSON(pretty?) &middot; v.importCameraJSON(json, opts) &middot; v.validCamera(cam) &middot; v.onCameraChange(cb)</td><td>deterministic v1 Camera JSON state round-trip, validation, smooth SO(3) transitions, and change subscription</td></tr>
+<tr><td>v.orientToPoints(pts, opts) &middot; v.orientToPocket(cloudId, pocketId, opts) &middot; py2Dmol.syncCameras(viewers, opts)</td><td>frame arbitrary coordinate sets or pocket categories cleanly, and bidirectionally sync camera drag/zoom across multi-viewer grids</td></tr>
+<tr><td>py2Dmol.registerColormap(name, stopsOrLut) &middot; py2Dmol.framesFromText(text, opts) &middot; py2Dmol.transformFrame(frame, opts) &middot; py2Dmol.superposeFrame(mobile, ref, opts)</td><td>register custom 256-entry colormaps, parse multi-model frames with optional <code>keepHeavyAtoms: true</code>, and compute rigid/aligned overlays preserving heavy atoms and sidechains</td></tr>
+<tr><td>py2Dmol.show options (py2Dmol-uw)</td><td>supports <code>bg</code> (canvas background), <code>biounit</code>, <code>keepHeavyAtoms</code> (Mode B surface fidelity), <code>gpuDirectGroup</code> (shared WebGL2 container element), <code>gpuDirectMode</code> (<code>'auto' | 'scratch' | 'blit'</code>), and <code>scratchMinH</code> (hi-DPI shared scratch buffer floor)</td></tr>
+</table>
+
 <footer style="margin-top:2.5rem;padding-top:1rem;border-top:1px solid var(--line);color:var(--muted);font-size:13px;">
   <p style="margin:0 0 .4rem;">
     <strong>py2Dmol-uw</strong> (<a href="https://github.com/rdk/py2Dmol-uw" target="_blank" rel="noopener noreferrer">GitHub</a>)

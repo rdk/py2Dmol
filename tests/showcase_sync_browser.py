@@ -28,7 +28,31 @@ sys.path.insert(0, HERE)
 import cdp  # noqa: E402
 
 
+SNIPPET_RUNNER_HTML = b"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>py2Dmol Snippet Runner</title>
+<script src="../py2Dmol/resources/bundles/py2Dmol.embed.min.js"></script>
+</head>
+<body>
+<div id="stage"></div>
+</body>
+</html>
+"""
+
+
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.split("?", 1)[0] == "/examples/__snippet_runner.html":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(SNIPPET_RUNNER_HTML)))
+            self.end_headers()
+            self.wfile.write(SNIPPET_RUNNER_HTML)
+            return
+        return super().do_GET()
+
     def log_message(self, format, *args):
         pass
 
@@ -258,6 +282,7 @@ def main():
                     packLoaded,
                     fetchButtons,
                     initCmpStatus,
+                    cmpScratchMinH: vs.cmpA?.config?.rendering?.scratchMinH || 0,
                     directBeforeDrag,
                     hasGroupCanvas: !!groupCvBefore,
                     moves,
@@ -273,6 +298,7 @@ def main():
         )
 
         assert not p2_res["errors"], f"p2rank uncaught errors: {p2_res['errors']}"
+        assert p2_res["cmpScratchMinH"] > 0, f"Expected cmpA.config.rendering.scratchMinH > 0, got {p2_res['cmpScratchMinH']}"
         assert all(p2_res["packLoaded"].values()), f"Not all 6 feature packs preloaded: {p2_res['packLoaded']}"
         assert p2_res["fetchButtons"] == [], f"Unexpected unloaded Fetch buttons: {p2_res['fetchButtons']}"
         assert "Pane B=chem.hydrophatyIndex" in p2_res["initCmpStatus"] and "Pane C=protrusion.protrusion" in p2_res["initCmpStatus"], (
@@ -300,8 +326,82 @@ def main():
         assert p2_res["pockInk"] > 500, f"Blank scratch viewer #v-pockets after Section 5 drag: ink={p2_res['pockInk']}"
         print(
             f"PASS p2rank-visualization-examples (6/6 preloaded, directGroup, 32-move 125Hz -> "
-            f"A={dur['A']} B={dur['B']} C={dur['C']} motion-locked, scratch pockInk={p2_res['pockInk']})"
+            f"A={dur['A']} B={dur['B']} C={dur['C']} motion-locked, scratch pockInk={p2_res['pockInk']}, "
+            f"scratchMinH={p2_res['cmpScratchMinH']})"
         )
+
+        # Harvest P2Rank self-contained snippets across all 10 sections + interactive state branches
+        p2_snippets = cdp.evaluate(
+            ws,
+            """(async () => {
+                const waitForCode = async (id, substr, timeoutMs = 6000) => {
+                    const t0 = performance.now();
+                    while (performance.now() - t0 < timeoutMs) {
+                        const raw = document.getElementById(id)?.dataset?.rawCode || '';
+                        if (raw.includes(substr)) return raw;
+                        await new Promise((r) => setTimeout(r, 40));
+                    }
+                    throw new Error(`Timed out waiting for #${id} to include ${substr}`);
+                };
+                const harvested = [];
+                const defaultIds = [
+                    'code-pockets', 'code-sas', 'code-features', 'code-surf-lab', 'code-compare',
+                    'code-micro', 'code-grid', 'code-desc', 'code-blobs', 'code-adv',
+                ];
+                for (const id of defaultIds) {
+                    harvested.push({ name: id, id, code: document.getElementById(id)?.dataset?.rawCode || '' });
+                }
+
+                // Interactive branch 1: Section 1 'projected' (sas-hidden-proj without loads.pred)
+                document.querySelector('#pockRecipes button[data-recipe="projected"]').click();
+                harvested.push({
+                    name: 'code-pockets:projected',
+                    id: 'code-pockets',
+                    code: await waitForCode('code-pockets', 'Porcelain Ligandability'),
+                });
+
+                // Interactive branch 2: Section 1 'cutaway' with HTA unchecked (hideHta + orientToPocket)
+                document.querySelector('#pockRecipes button[data-recipe="cutaway"]').click();
+                await waitForCode('code-pockets', 'Cutaway');
+                const htaChk = document.getElementById('pockShowHta');
+                if (htaChk.checked) htaChk.click();
+                harvested.push({
+                    name: 'code-pockets:cutaway-no-hta',
+                    id: 'code-pockets',
+                    code: await waitForCode('code-pockets', 'viewer.hide({ positions: htaPos })'),
+                });
+
+                // Interactive branch 3: Section 2 'surfel' shape (needNormals + heavyAtoms)
+                document.querySelector('#sasShapeSeg button[data-val="surfel"]').click();
+                harvested.push({
+                    name: 'code-sas:surfel',
+                    id: 'code-sas',
+                    code: await waitForCode('code-sas', 'sasNormals'),
+                });
+
+                // Interactive branch 4: Section 9 pocket toggle chip (categoryVisible)
+                document.querySelector('#blobPocketLegend button[data-pocket-id]').click();
+                harvested.push({
+                    name: 'code-blobs:pocket-hidden',
+                    id: 'code-blobs',
+                    code: await waitForCode('code-blobs', 'categoryVisible'),
+                });
+
+                // Interactive branch 5: Section 10 'glass-pocket-stack' with Active Slice checked
+                document.querySelector('#advRecipes button[data-recipe="glass-pocket-stack"]').click();
+                await waitForCode('code-adv', 'Multi-Surface Stack');
+                const advClip = document.getElementById('advClipOn');
+                if (!advClip.checked) advClip.click();
+                const stackRaw = await waitForCode('code-adv', 'viewer.setClipPlane(');
+                harvested.push({
+                    name: 'code-adv:glass-pocket-stack-clip',
+                    id: 'code-adv',
+                    code: stackRaw,
+                });
+                return { errors: window.__testErrors.slice(), harvested, stackHasClip: stackRaw.includes('setClipPlane') };
+            })()""",
+        )
+        assert not p2_snippets["errors"], f"p2rank snippet harvest errors: {p2_snippets['errors']}"
 
         # 2. Verify surface-pointcloud-camera.html dual Section 3 sync
         url_cam = f"http://127.0.0.1:{http_port}/examples/surface-pointcloud-camera.html"
@@ -363,6 +463,189 @@ def main():
         assert cam_res["hasGroupCanvas"], "Missing [data-py2dmol-group-layer] canvas inside #sec-cam .dual-viewers"
         assert cam_res["cameraChanged"], "Dual camera drag did not update #camJsonBox"
         print("PASS surface-pointcloud-camera (dual gpuDirectGroup + py2Dmol.syncCameras 125Hz drag)")
+
+        # Harvest surface-pointcloud-camera snippets + offline 3PTB CIF
+        cam_snippets = cdp.evaluate(
+            ws,
+            """(() => {
+                const harvested = [];
+                for (const id of ['code-surf', 'code-cloud', 'code-cam', 'code-align']) {
+                    harvested.push({ name: id, id, code: document.getElementById(id)?.dataset?.rawCode || '' });
+                }
+                const surfChk = document.getElementById('alignSurface');
+                if (surfChk && !surfChk.checked) surfChk.click();
+                harvested.push({
+                    name: 'code-align:surf',
+                    id: 'code-align',
+                    code: document.getElementById('code-align')?.dataset?.rawCode || '',
+                });
+                const tubeBtn = document.querySelector('#alignStyleSeg button[data-val="tube"]');
+                if (tubeBtn) tubeBtn.click();
+                harvested.push({
+                    name: 'code-align:tube',
+                    id: 'code-align',
+                    code: document.getElementById('code-align')?.dataset?.rawCode || '',
+                    expectedStyle: 'tube',
+                });
+                return {
+                    errors: window.__testErrors.slice(),
+                    demoCif: window.__showcaseDemoCif || '',
+                    harvested,
+                };
+            })()""",
+        )
+        assert not cam_snippets["errors"], f"surface-pointcloud-camera snippet harvest errors: {cam_snippets['errors']}"
+        assert len(cam_snippets["demoCif"]) > 1000, "Missing window.__showcaseDemoCif"
+
+        # 3. Execute every harvested showcase snippet verbatim inside isolated __snippet_runner.html
+        url_runner = f"http://127.0.0.1:{http_port}/examples/__snippet_runner.html"
+        ws.call("Page.navigate", url=url_runner)
+        cdp.wait_for(
+            ws,
+            "Boolean(window.py2Dmol && typeof window.py2Dmol.show === 'function' && document.getElementById('stage'))",
+            timeout=30,
+            what="__snippet_runner ready",
+        )
+
+        import json as _json
+        p2_expect = {
+            "code-pockets": (1, True, False, False),
+            "code-sas": (1, False, True, False),
+            "code-features": (1, True, True, False),
+            "code-surf-lab": (1, True, True, False),
+            "code-compare": (3, True, True, False),
+            "code-micro": (1, True, False, False),
+            "code-grid": (1, False, True, False),
+            "code-desc": (1, False, False, True),
+            "code-blobs": (1, True, False, False),
+            "code-adv": (1, True, False, False),
+            "code-pockets:projected": (1, True, True, False),
+            "code-pockets:cutaway-no-hta": (1, True, True, False),
+            "code-sas:surfel": (1, False, True, False),
+            "code-blobs:pocket-hidden": (1, True, False, False),
+            "code-adv:glass-pocket-stack-clip": (1, True, False, False),
+        }
+        cam_expect = {
+            "code-surf": (1, True, False, False, 1),
+            "code-cloud": (1, True, True, False, 1),
+            "code-cam": (2, True, True, False, 1),
+            "code-align": (1, False, False, False, 2),
+            "code-align:surf": (1, True, False, False, 2),
+            "code-align:tube": (1, True, False, False, 2),
+        }
+
+        all_runs = [
+            (item, False, p2_expect[item["name"]]) for item in p2_snippets["harvested"]
+        ] + [
+            (item, True, cam_expect[item["name"]]) for item in cam_snippets["harvested"]
+        ]
+
+        for item, use_demo_fetch, expect in all_runs:
+            name = item["name"]
+            snip_id = item["id"]
+            code = item["code"]
+            assert code.strip(), f"Empty snippet code for {name}"
+            for bad_tok in ("frame.residue_names", "obj.color", "colorsNeedUpdate", "background:", "'#v-", '"#v-'):
+                assert bad_tok not in code, f"Disallowed token {bad_tok!r} in snippet {name}"
+
+            run_res = cdp.evaluate(
+                ws,
+                f"""(async () => {{
+                    const item = {_json.dumps(item)};
+                    const demoCif = {_json.dumps(cam_snippets["demoCif"] if use_demo_fetch else "")};
+                    const useDemoFetch = {"true" if use_demo_fetch else "false"};
+                    window.__testErrors = [];
+                    const stage = document.getElementById('stage');
+                    for (const fn of (window.__snippetSyncStops || [])) {{ try {{ fn(); }} catch {{}} }}
+                    for (const v of (window.__snippetViewers || [])) {{ try {{ v.dispose && v.dispose(); }} catch {{}} }}
+                    window.__snippetSyncStops = [];
+                    window.__snippetViewers = [];
+                    stage.innerHTML = '';
+
+                    if (!window.__origPyShow) {{
+                        window.__origPyShow = py2Dmol.show;
+                        window.__origSyncCameras = py2Dmol.syncCameras;
+                        window.__origFetch = py2Dmol.fetch;
+                        py2Dmol.show = function (...args) {{
+                            const v = window.__origPyShow.apply(this, args);
+                            window.__snippetViewers.push(v);
+                            return v;
+                        }};
+                        py2Dmol.syncCameras = function (...args) {{
+                            const stop = window.__origSyncCameras.apply(this, args);
+                            if (typeof stop === 'function') window.__snippetSyncStops.push(stop);
+                            return stop;
+                        }};
+                    }}
+                    py2Dmol.fetch = useDemoFetch ? (async () => demoCif) : window.__origFetch;
+
+                    if (item.id === 'code-compare') {{
+                        stage.innerHTML = '<div class="tri-viewers" style="width:1180px;display:flex;gap:8px;">'
+                            + '<div id="v-cmp-a" style="width:380px;height:420px;"></div>'
+                            + '<div id="v-cmp-b" style="width:380px;height:420px;"></div>'
+                            + '<div id="v-cmp-c" style="width:380px;height:420px;"></div></div>';
+                    }} else if (item.id === 'code-cam') {{
+                        stage.innerHTML = '<div class="dual-viewers" style="width:940px;display:flex;gap:8px;">'
+                            + '<div id="v-cam-a" style="width:460px;height:320px;"></div>'
+                            + '<div id="v-cam-b" style="width:460px;height:320px;"></div></div>';
+                    }} else if (item.id === 'code-surf') {{
+                        stage.innerHTML = '<div id="v-surf" style="width:480px;height:430px;"></div>';
+                    }} else if (item.id === 'code-cloud') {{
+                        stage.innerHTML = '<div id="v-cloud" style="width:480px;height:430px;"></div>';
+                    }} else if (item.id === 'code-align') {{
+                        stage.innerHTML = '<div id="v-align" style="width:460px;height:320px;"></div>';
+                    }} else {{
+                        stage.innerHTML = '<div id="viewer" style="width:520px;height:460px;"></div>';
+                    }}
+
+                    let err = null;
+                    try {{
+                        const AsyncFunction = Object.getPrototypeOf(async function () {{}}).constructor;
+                        const fn = new AsyncFunction(item.code);
+                        await fn();
+                    }} catch (e) {{
+                        err = e && e.stack ? e.stack : String(e);
+                    }}
+                    const summary = window.__snippetViewers.map((v) => ({{
+                        style: v.style,
+                        stylePreset: v.stylePreset,
+                        objects: v.objectsData ? Object.keys(v.objectsData).length : 0,
+                        surfaces: v.getSurfaces ? Object.keys(v.getSurfaces() || {{}}).length : 0,
+                        pointClouds: v.getPointCloudSummary ? Object.keys(v.getPointCloudSummary() || {{}}).length : 0,
+                        shapes: v.getShapes ? Object.keys(v.getShapes() || {{}}).length : 0,
+                    }}));
+                    for (const fn of window.__snippetSyncStops) {{ try {{ fn(); }} catch {{}} }}
+                    for (const v of window.__snippetViewers) {{ try {{ v.dispose && v.dispose(); }} catch {{}} }}
+                    window.__snippetSyncStops = [];
+                    window.__snippetViewers = [];
+                    stage.innerHTML = '';
+                    return {{ errors: window.__testErrors.slice(), err, viewers: summary }};
+                }})()""",
+            )
+            assert run_res["err"] is None, f"Snippet {name} threw: {run_res['err']}"
+            assert not run_res["errors"], f"Snippet {name} runtime/console errors: {run_res['errors']}"
+            exp_n = expect[0]
+            exp_surf = expect[1]
+            exp_pc = expect[2]
+            exp_shapes = expect[3]
+            exp_objs = expect[4] if len(expect) > 4 else 1
+            exp_style = "tube" if item.get("expectedStyle") == "tube" else "cartoon"
+            assert len(run_res["viewers"]) == exp_n, f"Snippet {name} viewer count {len(run_res['viewers'])} != {exp_n}"
+            for v in run_res["viewers"]:
+                assert v["style"] == exp_style, f"Snippet {name} expected style {exp_style}, got {v}"
+                if exp_style == "cartoon":
+                    assert v["stylePreset"] == "richardson", f"Snippet {name} expected richardson preset, got {v}"
+                assert v["objects"] >= exp_objs, f"Snippet {name} expected >= {exp_objs} objects, got {v}"
+            if exp_surf:
+                assert any(v["surfaces"] > 0 for v in run_res["viewers"]), f"Snippet {name} created 0 surfaces: {run_res['viewers']}"
+            if exp_pc:
+                assert any(v["pointClouds"] > 0 for v in run_res["viewers"]), f"Snippet {name} created 0 point clouds: {run_res['viewers']}"
+            if exp_shapes:
+                assert any(v["shapes"] > 0 for v in run_res["viewers"]), f"Snippet {name} created 0 shapes: {run_res['viewers']}"
+            if name == "code-pockets:projected":
+                assert "POCKET_COLORS" in code and "pockets" in code, f"Snippet {name} missing expected POCKET_COLORS"
+
+        print(f"PASS verbatim showcase snippets ({len(all_runs)}/{len(all_runs)} executed clean)")
         print("showcase_sync_browser: ok")
     finally:
         if proc:
