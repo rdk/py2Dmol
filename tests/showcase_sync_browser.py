@@ -236,6 +236,8 @@ def main():
                 window.dispatchEvent(new MouseEvent('mouseup', {
                     bubbles: true, cancelable: true, clientX: x0 + moves * 2.5, clientY: y0,
                 }));
+                vs.cmpA.spinVelocityX = 0;
+                vs.cmpA.spinVelocityY = 0;
                 await new Promise((r) => setTimeout(r, 320));
                 await raf();
                 await raf();
