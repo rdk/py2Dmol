@@ -2,6 +2,7 @@
 
 > Core architecture, renderer invariants, and bundle map: [`CLAUDE.md`](CLAUDE.md).
 > Showcase HTML rule details: [`.agents/rules/showcase-examples.md`](.agents/rules/showcase-examples.md).
+> Performance regression onboarding & autoresearch guide: [`docs/PERFORMANCE_ONBOARDING.md`](docs/PERFORMANCE_ONBOARDING.md).
 
 ## Showcase Example HTML Documents (`examples/*.html`)
 
@@ -24,6 +25,7 @@ When creating or updating interactive showcase HTML documents in `examples/`:
 
 ## Testing & Regular Benchmark Verification
 
+- Full contributor & agent handbook (decision matrix, non-negotiable invariants, and autoresearch optimization rules): [`docs/PERFORMANCE_ONBOARDING.md`](docs/PERFORMANCE_ONBOARDING.md).
 - Always run `./tools/check.sh` before every commit (`./tools/check.sh --fast` during inner loops; `./tools/check.sh` full run includes `bundle.py check`, `packaging.py`, Node unit/mesher/worker/camera/smoke/bcif tests, `layers_browser.py`, and `showcase_sync_browser.py`).
 - Regularly run selected benchmarks whenever modifying rendering, surface meshing/shading, camera sync, worker pool, or WebGL2 paths, and periodically before releases or vendoring updated bundles into `uniweave-web`:
   - CPU surface meshing & IDW parity: `node tests/surface_bench.js` (and `--check-ref <ref.json> --max-regression-pct 15` against a saved reference)

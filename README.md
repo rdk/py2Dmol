@@ -606,6 +606,7 @@ Control output cell behavior with the `persistence` parameter:
 - [dev_layers_p2rank.html](dev_layers_p2rank.html) - Mode A vs Mode B (`keepHeavyAtoms`) surface/point-cloud verification harness.
 - [examples/plugins.html](examples/plugins.html) & [examples/two-heatmaps.html](examples/two-heatmaps.html) - custom geometry plugin and dual-heatmap examples.
 - [docs/SURFACE_PERFORMANCE.md](docs/SURFACE_PERFORMANCE.md) - CPU meshing, IDW projection, and WebGL2 surface rendering benchmarks and lessons learned.
+- [docs/PERFORMANCE_ONBOARDING.md](docs/PERFORMANCE_ONBOARDING.md) - performance regression onboarding, invariants, CI gates, and agent/autoresearch optimization rules.
 
 ## Credits, Upstream Lineage & License
 

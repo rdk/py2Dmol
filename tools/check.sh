@@ -24,6 +24,8 @@ import pathlib, re, sys
 root = pathlib.Path(".")
 em_targets = [
     root / "AGENTS.md",
+    root / "docs/PERFORMANCE_ONBOARDING.md",
+    root / "docs/SURFACE_PERFORMANCE.md",
     *sorted((root / ".agents").rglob("*")),
     *sorted((root / "examples").glob("*.html")),
     root / "src/parts/camera.js",
