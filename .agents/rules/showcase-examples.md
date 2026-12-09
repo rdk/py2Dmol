@@ -8,7 +8,7 @@ description: >-
 
 # Showcase Example HTML Rules (`examples/*.html`)
 
-Follow these rules for every multi-control showcase example HTML file in `/mnt/ssd2/uniweave/py2Dmol/examples/`:
+Follow these rules for every multi-control showcase example HTML file in `/mnt/ssd2/uniweave/py2Dmol-uw/examples/`:
 
 1. **Theme, Palette Restraint & Rationale**:
    - Start in **Light** theme (`<body class="light">`, white canvas `#ffffff`) with a header Dark/Light toggle (`#btnThemeToggle`).
@@ -24,7 +24,7 @@ Follow these rules for every multi-control showcase example HTML file in `/mnt/s
      - Clicking or dragging the canvas stage, card frame, or description text MUST NOT move the recipe into the main panel above.
      - ONLY clicking the card's explicit `<button type="button" class="recipe-open-btn">Open in Controls</button>` applies that recipe inside the parent control panel, updates all controls + code snippet, marks `.recipe-card.active` (`Active in Controls`), and scrolls the parent viewer into view if clipped.
    - Performance & shared WebGL2 rules:
-     - Configure `py2Dmol.configure({ gpuDirect: false })`.
+     - Default single and mini recipe viewers to `gpuDirectMode: 'scratch'` instead of setting global `py2Dmol.configure({ gpuDirect: false })`; mount synchronized multi-view comparison sections into a shared `gpuDirectGroup` (`gpuDirectMode: 'auto'`, `position: relative` container, transparent `.viewer-box` with `border-radius: 2px`) wired through `py2Dmol.syncCameras(...)`.
      - Give every recipe mini-viewer identical fixed canvas dimensions `{ width: 320, height: 210 }` (`follow: false`, scaled visually with CSS `width: 100%; height: 100%`) so all mini-viewers share **1** FBO size bucket out of `MAX_FBO_BUCKETS = 4`.
      - Lazy-mount offscreen trays with `IntersectionObserver` (`rootMargin: '250px 0px'`) through a serialized async mount queue (`enqueueRecipeMount`); mount Section 1's tray eagerly after initial viewers boot.
      - Use `'coarse'` meshing on full-protein mini-previews where visually equivalent while applying full-fidelity settings in the main panel; always `dispose()` mini-viewers on data reload and re-theme all mounted mini-viewers on Light/Dark toggle.

@@ -404,6 +404,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--save-ref", default=None)
     ap.add_argument("--check-ref", default=None)
+    ap.add_argument("--max-regression-pct", type=float, default=None)
     ap.add_argument("--no-hw", action="store_true")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
@@ -439,6 +440,7 @@ def main():
 
     gl_errors = []
     pixel_failures = []
+    regression_failures = []
     if args.check_ref:
         for name, c in sw["cases"].items():
             if c["glErr"] != 0:
@@ -446,9 +448,16 @@ def main():
         for name, p in sw["parity"].items():
             if p["meanAbsDiff"] > 2.5 or p["pctDiffGt12"] > 1.5:
                 pixel_failures.append(f"{name}: {p}")
+            if args.max_regression_pct is not None:
+                cur_med = float(sw["cases"][name]["medMs"])
+                ref_med = float(p.get("refMedMs") or 0.0)
+                if ref_med > 0 and cur_med > ref_med * (1.0 + args.max_regression_pct / 100.0) and (cur_med - ref_med) > 1.0:
+                    regression_failures.append(
+                        f"{name}: timing regression {cur_med:.2f}ms > {ref_med:.2f}ms (+{args.max_regression_pct:g}%)"
+                    )
 
     if args.json:
-        print(json.dumps({"swiftshader": sw, "hw": hw, "gl_errors": gl_errors, "pixel_failures": pixel_failures}, indent=2))
+        print(json.dumps({"swiftshader": sw, "hw": hw, "gl_errors": gl_errors, "pixel_failures": pixel_failures, "regression_failures": regression_failures}, indent=2))
     else:
         for b in [sw, hw]:
             if not b:
@@ -474,9 +483,9 @@ def main():
         if args.save_ref:
             print(f"\nSaved SwiftShader GPU reference snapshots to {args.save_ref}")
         if args.check_ref:
-            if gl_errors or pixel_failures:
-                print("\nGPU PARITY / GL ERROR CHECK FAILED:")
-                for x in gl_errors + pixel_failures:
+            if gl_errors or pixel_failures or regression_failures:
+                print("\nGPU PARITY / REGRESSION CHECK FAILED:")
+                for x in gl_errors + pixel_failures + regression_failures:
                     print(" ", x)
                 raise SystemExit(1)
             else:

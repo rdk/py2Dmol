@@ -18,11 +18,12 @@ const { performance } = require('perf_hooks');
 const ROOT = path.dirname(__dirname);
 
 function parseArgs(argv) {
-    const out = { saveRef: null, checkRef: null, json: false, iters: 5 };
+    const out = { saveRef: null, checkRef: null, json: false, iters: 5, maxRegressionPct: null };
     for (let i = 2; i < argv.length; i++) {
         const a = argv[i];
         if (a === '--save-ref' && i + 1 < argv.length) out.saveRef = argv[++i];
         else if (a === '--check-ref' && i + 1 < argv.length) out.checkRef = argv[++i];
+        else if (a === '--max-regression-pct' && i + 1 < argv.length) out.maxRegressionPct = parseFloat(argv[++i]);
         else if (a === '--json') out.json = true;
         else if (a === '--iters' && i + 1 < argv.length) out.iters = Math.max(1, parseInt(argv[++i], 10) || 5);
     }
@@ -508,6 +509,13 @@ function main() {
         }
         if (!c.parity) continue;
         const p = c.parity;
+        if (args.maxRegressionPct !== null && Number.isFinite(args.maxRegressionPct) && p.refMedianMs > 0) {
+            const limit = p.refMedianMs * (1 + args.maxRegressionPct / 100);
+            if (c.medianMs > limit && (c.medianMs - p.refMedianMs) > 0.5) {
+                parityFailed = true;
+                failures.push(`${name}: timing regression ${c.medianMs}ms > ${p.refMedianMs}ms (+${args.maxRegressionPct}%)`);
+            }
+        }
         if (p.vDriftPct !== undefined) {
             if (p.vDriftPct > 0.5) { parityFailed = true; failures.push(`${name}: vDriftPct=${p.vDriftPct}% > 0.5%`); }
             if (p.centreDrift > 2e-3) { parityFailed = true; failures.push(`${name}: centreDrift=${p.centreDrift} > 2e-3`); }
