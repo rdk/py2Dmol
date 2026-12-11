@@ -2,7 +2,7 @@
 
 > **UniWeave fork of [`sokrypton/py2Dmol`](https://github.com/sokrypton/py2Dmol)** by **Sergey Ovchinnikov** (extended with analytical Gaussian surfaces & 3-scale volumetric enclosure AO adapted from [**`molart`**](https://github.com/martin-steinegger/molart) by **Martin Steinegger**, MIT License).
 
-A WebGL2 + Python molecular visualization library for illustrated cartoons, analytical molecular surfaces, pocket point clouds, and multi-viewer web embeds. Built on [`sokrypton/py2Dmol`](https://github.com/sokrypton/py2Dmol) and expanded for interactive browser/notebook workflows (`import py2Dmol`, `window.py2Dmol`, and `window.py2DmolUW` stay 100% drop-in compatible).
+A WebGL2 + Python molecular visualization library for illustrated cartoons, analytical molecular surfaces, pocket point clouds, and multi-viewer web embeds. `py2Dmol-uw` is a hard fork of [`sokrypton/py2Dmol`](https://github.com/sokrypton/py2Dmol) (forked at v2.0.2, `2328361`): it does not merge upstream releases and makes no drop-in compatibility promise. Public calls, saved state formats, and notebook messages may change; every breaking change is documented in [`CHANGELOG.md`](CHANGELOG.md).
 
 <img width="905" height="391" alt="image" src="https://github.com/user-attachments/assets/9eaf329f-e8ab-4338-be62-f5878aa25f96" />
 
@@ -16,7 +16,7 @@ A WebGL2 + Python molecular visualization library for illustrated cartoons, anal
 
 ## Installation
 
-Install `py2Dmol-uw` from the `develop` branch (the Python import name remains `import py2Dmol` for drop-in compatibility):
+Install `py2Dmol-uw` from the `develop` branch (the Python import name remains `import py2Dmol` for now; renaming the import is a separate change and is not a compatibility guarantee):
 ```bash
 pip install git+https://github.com/rdk/py2Dmol-uw.git@develop
 ```

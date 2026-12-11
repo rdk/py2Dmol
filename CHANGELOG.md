@@ -4,6 +4,8 @@
 
 ### Breaking
 
+**`py2Dmol-uw` is a hard fork with no upstream compatibility promise.** `README.md` no longer promises drop-in compatibility with `sokrypton/py2Dmol` (forked at v2.0.2, `2328361`). Upstream releases are not merged, and public calls, saved state formats, and notebook messages may change here, with each breaking change documented in this changelog. The Python import name stays `import py2Dmol` for now; renaming it is a separate change.
+
 **BinaryCIF input builds its biological assembly on the main thread.**
 `show()`, `framesFromText` and the website's loader decoded a BinaryCIF file's
 assembly and then ignored it: the test for an assembly looked for the category
