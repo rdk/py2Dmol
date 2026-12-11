@@ -463,7 +463,11 @@ function _py2dmolWorkerMain() {
                 const key = R.map((v) => v.toFixed(6)).join(',') + '|' + t.map((v) => v.toFixed(6)).join(',');
                 if (!seen.has(key)) {
                     seen.add(key);
-                    ops.push({ id: String(ops.length + 1), R, t, chains: chains.slice() });
+                    // The FILE'S operator id, as the main thread names it: a copy
+                    // called A|2 has to mean operator 2 on both threads, and a
+                    // running count names a different operator wherever the
+                    // list is not 1..N in order, or a duplicate was dropped.
+                    ops.push({ id: seq.join('*') || '1', R, t, chains: chains.slice() });
                 }
             }
         }
@@ -474,7 +478,7 @@ function _py2dmolWorkerMain() {
         if (!ops || !ops.length) return atoms;
         if (ops.length === 1) {
             const op = ops[0], R = op.R, t = op.t;
-            const isId = Math.abs(R[0] - 1) < 1e-6 && Math.abs(R[4] - 1) < 1e-6 && Math.abs(R[8] - 1) < 1e-6
+            const isId = op.id === '1' && Math.abs(R[0] - 1) < 1e-6 && Math.abs(R[4] - 1) < 1e-6 && Math.abs(R[8] - 1) < 1e-6
                 && Math.abs(R[1]) < 1e-6 && Math.abs(R[2]) < 1e-6 && Math.abs(R[3]) < 1e-6
                 && Math.abs(R[5]) < 1e-6 && Math.abs(R[6]) < 1e-6 && Math.abs(R[7]) < 1e-6
                 && Math.abs(t[0]) < 1e-6 && Math.abs(t[1]) < 1e-6 && Math.abs(t[2]) < 1e-6;
@@ -490,7 +494,11 @@ function _py2dmolWorkerMain() {
         for (let oi = 0; oi < ops.length; oi++) {
             const op = ops[oi], R = op.R, t = op.t;
             const set = op.chains && op.chains.length ? new Set(op.chains) : null;
-            const suf = oi === 0 ? '' : '_' + op.id;
+            // A|2, the main thread's name for chain A under operator 2, and
+            // the plain name under operator 1 alone. This used `_` and kept
+            // the plain name for whichever copy came first, so a chain could
+            // be called A_2 by showAsync and A|2 by show().
+            const suf = op.id === '1' ? '' : '|' + op.id;
             for (let i = 0; i < atoms.length; i++) {
                 const a = atoms[i];
                 if (set && !set.has(a.chain)) continue;
