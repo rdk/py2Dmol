@@ -53,6 +53,14 @@
 # not on the smallest one only.
 set -u
 cd "$(dirname "$0")/.."
+# IN A STAGED COPY (decision Q2). The probes load py2Dmol/resources/bundles/,
+# which only `tools/bundle.py release` writes, so on a branch those may be older
+# than the sources. The suite therefore runs in a copy of this working tree
+# whose bundles tools/staged.sh has just built from it, and writes nothing here.
+# PY2DMOL_KEEP_STAGE=1 keeps the copy, with whatever the probes left in it.
+if [[ -z "${PY2DMOL_STAGE_OF:-}" ]]; then
+  exec tools/staged.sh zsh tests/run.sh "$@"
+fi
 LANE="${1:-all}"
 # 🔴 TWO AT A TIME, AND FOR THE FIRST TIME IT IS ACTUALLY TWO. Each page
 # composites a full-size WebGL canvas through swiftshader (cartoon/paintgl.js,
@@ -68,7 +76,9 @@ if [[ "$LANE" == "all" || "$LANE" == "node" ]]; then
   # named five sources by hand: it built viewer-seq.js, which nothing consumes,
   # and never built viewer-scatter.js, which viewer.py inlines - so the notebook
   # could ship a scatter bundle older than its source and no test would know.
-  python3 tools/bundle.py build >/dev/null || { print "bundle build failed"; exit 1 }
+  # tools/staged.sh built all five, from the manifest, before this script
+  # started; this checks that they are what these sources build to.
+  python3 tools/bundle.py verify --fast >/dev/null || { print "the staged bundles are not what the sources build to"; exit 1 }
   # THE EXIT STATUS COUNTS, NOT JUST THE WORD "FAIL".
   #
   # This grepped for a line starting with FAIL and reported everything else as

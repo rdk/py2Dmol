@@ -49,6 +49,15 @@ and `save_state` still writes "2.0", because an older reader ignores the fields
 this release adds. A refused file needs the py2Dmol that wrote it, or a later
 one.
 
+**A `develop` commit may carry bundles older than its sources.** The bundles in
+`py2Dmol/resources/bundles/` are release artefacts now: only
+`python3 tools/bundle.py release` writes them, in a commit of its own, and CI
+requires them to be current only on `main`, on tags and on pull requests into
+`main`. The gate tests bundles it builds from the sources instead. So installing
+from a `develop` commit, or vendoring its embed bundle, can give bundles that lag
+that commit's sources. Install or vendor from `main` or a tag, or run
+`npm ci && python3 tools/bundle.py release` in the checkout first.
+
 ### Fixed
 
 **A surface is rebuilt when only side chains or residue names differ.** A mesh

@@ -17,10 +17,12 @@ resolved after a newer call put the old structure back, and UniWeave's mount
 effect then cleared the stage (R2). The newest request wins now, and the call it
 supersedes rejects with an AbortError.
 
-The page loads the COMMITTED embed bundle,
-py2Dmol/resources/bundles/py2Dmol.embed.min.js, so rebuild it after a source
-change (python3 tools/bundle.py build embed). The structures are generated in
-the page, so nothing here needs a fixture file or a sibling checkout.
+The page loads py2Dmol/resources/bundles/py2Dmol.embed.min.js. On a branch the
+committed one may be older than the sources (decision Q2), so tools/check.sh
+runs this in a staged copy whose bundles are built from the sources; for a run
+on its own, `tools/staged.sh python3 tests/lifetime_browser.py` does the same.
+The structures are generated in the page, so nothing here needs a fixture file
+or a sibling checkout.
 
 Run:
     python3 tests/lifetime_browser.py [--dump]

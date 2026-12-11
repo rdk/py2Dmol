@@ -3,9 +3,13 @@
     python3 tools/bundle.py check     # every consumer agrees with MODULES
     python3 tools/bundle.py build --out DIR   # build every bundle into DIR
     python3 tools/bundle.py build --out DIR embed   # ...or just one
+    python3 tools/bundle.py stage DIR # copy this working tree to DIR and build
+                                      # its bundles there: what the gates test
+    python3 tools/bundle.py dev       # regenerate dev.html alone
     python3 tools/bundle.py release   # write the committed bundles and their
                                       # record (`build` with no --out is this)
-    python3 tools/bundle.py verify --fast   # the bundles match their record
+    python3 tools/bundle.py verify --fast   # the release check: the committed
+                                            # bundles match their record
     python3 tools/bundle.py verify    # ...and rebuild byte for byte
     python3 tools/bundle.py show      # print the manifest
 
@@ -595,28 +599,47 @@ def source_for_bundle(path):
     return text
 
 
-# --- building, and proving the committed bundles are what the sources build to
+# --- building: the gates test the bytes they build, and the release check
+#     proves the committed bundles are what the sources build to
 #
 # THE GATE TESTED WHATEVER WAS LAST COMMITTED. The browser tests load
 # py2Dmol/resources/bundles/, and nothing compared those files with their
 # sources: a rebuild of every fork commit found 74 of 110 whose committed
 # bundles differed from what that commit's own sources build to, and changing
 # the label size in src/parts/labels.js without rebuilding passed the fast
-# gate, the full gate and CI. Three pieces close that (decision Q2: the
-# bundles are release artefacts kept in git, one command writes them in a
-# commit of their own, and every gate builds into a temporary folder):
+# gate, the full gate and CI.
 #
+# DECISION Q2. The bundles are release artefacts kept in git. One command
+# writes them, in a commit of their own, and ordinary changes never touch
+# them. Every gate builds bundles from the sources and tests those bytes, so on
+# a branch the committed bundles may be older than the sources and nothing
+# fails for it there; the release check, on main and on tags, is what requires
+# them to be current.
+#
+#   stage DIR         copies this working tree (tracked and untracked files as
+#                     they are on disk, not ignored ones) to DIR, links its
+#                     node_modules, and builds the five bundles there, keeping
+#                     the copy's dev.html, which `check` judges as it is.
+#                     tools/staged.sh runs a command in such a copy, and
+#                     tools/check.sh and tests/run.sh run themselves in one, so
+#                     every test loads bundles built from the sources it tests,
+#                     at the paths it always used, and nothing is written here.
 #   build --out DIR   builds into DIR and writes nothing inside the checkout.
+#   dev               regenerates dev.html alone: an ordinary change that adds
+#                     or moves a source file commits that and no bundle.
 #   release           THE ONE COMMAND THAT WRITES THE COMMITTED BUNDLES: all
 #                     five, dev.html when it changes, and RECORD, which says
-#                     what they were built from and with. `build` with no
+#                     what they were built from and with. Run it for the
+#                     release commit, before main or a tag. `build` with no
 #                     --out is the same command, because that is the name
-#                     tests/run.sh and every note in this tree type.
-#   verify [--fast]   --fast recomputes RECORD's input digests from the
-#                     checkout and checks each bundle's sha256 against it: no
-#                     minifier, 0.05 s here. Without --fast it
+#                     every note in this tree types.
+#   verify [--fast]   THE RELEASE CHECK. --fast recomputes RECORD's input
+#                     digests from the checkout and checks each bundle's sha256
+#                     against it: no minifier, 0.05 s here. Without --fast it
 #                     also rebuilds every bundle into a temporary folder, in
-#                     parallel, and compares bytes.
+#                     parallel, and compares bytes. CI runs it on main, on tags
+#                     and on pull requests into main, and the PyPI workflow
+#                     before it builds; tools/check.sh only reports it.
 #
 # AND THE MINIFIER IS PINNED. `npx terser` resolved the package from the
 # registry on every call, so the bytes depended on the day: 5.49.2 to 5.51.4
@@ -884,6 +907,75 @@ def release(workers=None):
     return 0
 
 
+def write_dev():
+    """Regenerate dev.html alone - see the note above."""
+    text = render_dev()
+    full = os.path.join(ROOT, DEV_HTML)
+    same = os.path.exists(full) and open(full, encoding='utf-8').read() == text
+    if not same:
+        with open(full, 'w', encoding='utf-8') as f:
+            f.write(text)
+    print(f"  {len(text):>9} {DEV_HTML}{'' if same else '  REWRITTEN'}")
+    return 0
+
+
+def stage(dest):
+    """Copy this working tree to DEST and build its bundles there - see the note above."""
+    import shutil
+    import time
+    t0 = time.time()
+    if not dest:
+        sys.exit('usage: python3 tools/bundle.py stage DIR')
+    dest = os.path.abspath(dest)
+    root, real = os.path.realpath(ROOT), os.path.realpath(dest)
+    if real == root or real.startswith(root + os.sep):
+        sys.exit(f'stage {dest}: the copy must be outside the checkout, which this'
+                 ' writes nothing to')
+    if os.path.exists(dest) and os.listdir(dest):
+        sys.exit(f'stage {dest}: the folder is not empty')
+    # The working tree as it is: tracked files with their uncommitted edits, and
+    # untracked ones that are not ignored (a new source file not yet added).
+    r = subprocess.run(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+                       cwd=ROOT, capture_output=True)
+    if r.returncode != 0:
+        sys.exit(f'stage: git ls-files failed in {ROOT}: '
+                 + r.stderr.decode(errors='replace').strip())
+    copied = 0
+    for rel in dict.fromkeys(n for n in r.stdout.decode('utf-8', 'surrogateescape').split('\0') if n):
+        src = os.path.join(ROOT, rel)
+        if not os.path.lexists(src):        # deleted here, not yet in git
+            continue
+        dst = os.path.join(dest, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if os.path.islink(src):
+            os.symlink(os.readlink(src), dst)
+        else:
+            shutil.copy2(src, dst)
+        copied += 1
+    if not copied:
+        sys.exit(f'stage: git lists no files in {ROOT}')
+    if os.path.isdir(os.path.join(ROOT, 'node_modules')):
+        os.symlink(os.path.join(ROOT, 'node_modules'), os.path.join(dest, 'node_modules'))
+    # `release` in the copy writes its bundles and RECORD. It also regenerates
+    # dev.html, which is not a release artefact: `check` must see the copy's own,
+    # or a dev.html left stale here would pass the gate.
+    dev = os.path.join(dest, DEV_HTML)
+    kept = open(dev, 'rb').read() if os.path.exists(dev) else None
+    r = subprocess.run([sys.executable, os.path.join(dest, 'tools', 'bundle.py'), 'release'],
+                       cwd=dest, capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.stdout.write(r.stdout + r.stderr)
+        return r.returncode
+    if kept is None:
+        os.remove(dev)
+    else:
+        with open(dev, 'wb') as f:
+            f.write(kept)
+    print(f'staged {copied} files in {dest} and built its {len(BUNDLES)} bundles'
+          f' from them ({time.time() - t0:.1f} s)')
+    return 0
+
+
 def build(args):
     """`build --out DIR [targets]` builds into DIR; bare `build` is `release`."""
     out, workers, targets = None, None, []
@@ -942,11 +1034,11 @@ def check():
     # two pages cannot drift in markup - only in the tag block, which is derived.
     dev_path = os.path.join(ROOT, DEV_HTML)
     if not os.path.exists(dev_path):
-        bad.append(f"{DEV_HTML} is missing - run: python3 tools/bundle.py release")
+        bad.append(f"{DEV_HTML} is missing - run: python3 tools/bundle.py dev")
     elif open(dev_path).read() != render_dev():
         bad.append(f"{DEV_HTML} is not what index.html regenerates to - it was"
                    " edited by hand, or index.html changed without a rebuild."
-                   " Run: python3 tools/bundle.py release")
+                   " Run: python3 tools/bundle.py dev")
 
     # ...and the web bundle IS index.html's tag list, minus what cannot be
     # concatenated. A deployed page serving a bundle that omits a file the dev
@@ -1052,6 +1144,10 @@ if __name__ == '__main__':
     args = sys.argv[2:]
     if cmd == 'build':
         sys.exit(build(args))
+    if cmd == 'stage':
+        sys.exit(stage(args[0] if args else None))
+    if cmd == 'dev':
+        sys.exit(write_dev())
     if cmd in ('release', 'verify'):
         workers = None
         if '--workers' in args:

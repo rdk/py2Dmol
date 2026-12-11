@@ -17,6 +17,25 @@ for arg in "$@"; do
   esac
 done
 
+# THE GATE TESTS THE BYTES IT BUILDS (decision Q2). It runs in a staged copy of
+# this working tree whose five bundles tools/staged.sh has just built from the
+# sources under test, so nothing below loads a committed bundle, which on a
+# branch may be older than the sources, and nothing is written into this
+# checkout. Whether the committed bundles are current is the release check's
+# question: `python3 tools/bundle.py verify`, which CI runs on main, on tags and
+# on pull requests into main. Here it is only reported.
+if [ -z "${PY2DMOL_STAGE_OF:-}" ]; then
+  if python3 tools/bundle.py verify --fast >/dev/null 2>&1; then
+    echo "The committed bundles match the sources (python3 tools/bundle.py verify --fast)."
+  else
+    echo "Note: the committed bundles are older than the sources. That is expected on a"
+    echo "branch; main and tags need a release commit (python3 tools/bundle.py release)."
+  fi
+  exec "$ROOT/tools/staged.sh" bash tools/check.sh "$@"
+fi
+# The checkout this copy was made from: the sibling checkouts are beside it.
+REAL_ROOT="$PY2DMOL_STAGE_OF"
+
 echo "[1/7] Typography & cursor hygiene"
 python3 - <<'PY'
 import pathlib, re, sys
@@ -32,6 +51,7 @@ em_targets = [
     root / "src/parts/embed.js",
     root / "tools/bench.sh",
     root / "tools/check.sh",
+    root / "tools/staged.sh",
     root / "tests/camera_state.js",
     root / "tests/showcase_sync_browser.py",
 ]
@@ -54,12 +74,11 @@ PY
 echo "[2/7] Bundle manifest check"
 python3 tools/bundle.py check
 
-# Before anything loads a bundle: the committed bundles are what the sources
-# build to. --fast compares the sources with the record the release step
-# wrote; the full gate rebuilds all five into a temporary folder (with the
-# terser `npm ci` installs) and compares bytes.
-echo "[3/7] Bundle freshness: the committed bundles are what the sources build to"
-if [ "$FAST" -eq 1 ]; then python3 tools/bundle.py verify --fast; else python3 tools/bundle.py verify; fi
+# Before anything loads a bundle: the bundles in this staged copy were built
+# from its sources a moment ago. This is the cheap proof that they were, and
+# that nothing changed the sources since.
+echo "[3/7] Bundles under test: built from these sources"
+python3 tools/bundle.py verify --fast
 
 echo "[4/7] BinaryCIF decoder: the committed file is the recorded one"
 python3 tools/sync_bcif_lite.py verify
@@ -92,11 +111,11 @@ if [ "$BENCH" -eq 1 ]; then
   else
     node tests/surface_bench.js
   fi
-  BENCH_SUITE="$ROOT/../py2Dmol_bench/bench_suite.py"
+  BENCH_SUITE="$REAL_ROOT/../py2Dmol_bench/bench_suite.py"
   if [ -f "$BENCH_SUITE" ]; then
     PY_PLAYWRIGHT=""
-    if [ -x "$ROOT/../uniweave-web/.venv/bin/python" ]; then
-      PY_PLAYWRIGHT="$ROOT/../uniweave-web/.venv/bin/python"
+    if [ -x "$REAL_ROOT/../uniweave-web/.venv/bin/python" ]; then
+      PY_PLAYWRIGHT="$REAL_ROOT/../uniweave-web/.venv/bin/python"
     elif python3 -c "import playwright" 2>/dev/null; then
       PY_PLAYWRIGHT="python3"
     fi
