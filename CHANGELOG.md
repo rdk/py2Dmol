@@ -2,6 +2,25 @@
 
 ## Unreleased (py2Dmol-uw)
 
+### Breaking
+
+**BinaryCIF input builds its biological assembly on the main thread.**
+`show()`, `framesFromText` and the website's loader decoded a BinaryCIF file's
+assembly and then ignored it: the test for an assembly looked for the category
+names in the text, and a BinaryCIF caller has no text. So they drew the
+asymmetric unit, while `showAsync`, text input and the notebook drew the
+assembly. They build it now. 1FBL comes back with 800 positions instead of 400,
+and 4INS with 52 instead of 104, because its assembly is a subset of its
+chains. Pass `biounit: false` for the deposited chains. Parsing such a file on
+the main thread takes longer than before, because the copies are now built: see
+the pull request for the measured times.
+
+**The worker names assembly copies `A|2`, as the main thread does.**
+`showAsync` and `framesFromTextAsync` called chain A under an assembly's second
+operator `A_2`. They call it `A|2` now, take the operator's id from the file
+rather than counting the operators, and keep the plain chain name under
+operator `1` alone. A selector written against `A_2` stops matching.
+
 ### Fixed
 
 **A surface is rebuilt when only side chains or residue names differ.** A mesh
@@ -25,6 +44,22 @@ workers, which turns the pool off after its first attempt), every surface build
 left its entry in the list of builds in progress, holding the finished mesh, for
 the life of the page: 120 builds kept 120 entries and 26 MB. The entry is now
 removed when the build finishes, with a worker or without one.
+
+**`showAsync` draws covalent links to ligands.** The worker dropped every
+`_struct_conn` row that names a non-polymer partner, and could not resolve a
+link to a side-chain atom: 1BBH's haem thioethers and 1A09's inhibitor bond
+were missing.
+
+**`showAsync` draws a ligand's bonds as its dictionary gives them.** The worker
+dropped every dictionary bond with a metal at one end, so a haem's iron was
+drawn unbonded, and it guessed bonds by distance inside ligands the dictionary
+already describes, which bonded 4HHB's carboxylate oxygens 1.54 A apart.
+Coordination between residues (`metalc`) is still not drawn, on either thread.
+
+**`show()` draws side chains next to long C-alpha steps.** Beside a C-alpha step
+between 4.2 and 4.5 A, the main thread's side-chain table and the code that
+draws it used different step ranges, and the side chain was left out: five
+residues of 4HHB. Both threads now build the same table.
 
 ## 2.0.0
 

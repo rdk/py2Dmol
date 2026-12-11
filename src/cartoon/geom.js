@@ -10663,7 +10663,7 @@ window.py2dmolCartoon = { render, SS_PARAMS: SS,
     predictBackbone, predictBaseFrames, assignSecondary, assignSecondaryOpen,
     smoothNucleicTrace, loneAtomRadiusA,
     ringsOf, buildSheetFrames, localFrame,
-    NUCLEIC_STEP_MIN, NUCLEIC_STEP_MAX,
+    NUCLEIC_STEP_MIN, NUCLEIC_STEP_MAX, CO_BOND_MIN, CO_BOND_MAX,
     // THE PAPER, and the three numbers that place it. The WebGL2 port
     // multiplies the same grain in its fragment shaders, and it has to be
     // the SAME SHEET: the tile is built from Math.random(), so a second

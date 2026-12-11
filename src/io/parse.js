@@ -3895,8 +3895,18 @@ function composeBiounitOperations(seq, opMap) {
  * @returns {Array<object>|null} - Array of {id, R, t, chains} operations or null
  */
 function extractCIFBiounitOperations(text, cachedLoops = null) {
-    // Fast-negative: require both loops to be present
-    if (!/_pdbx_struct_assembly_gen\./.test(text) || !/_pdbx_struct_oper_list\./.test(text)) {
+    // Fast-negative: require both categories to be present - in the TEXT when
+    // there is one, and otherwise in the loops the caller already decoded.
+    // A BinaryCIF caller has no text: it passes '' with the loops in hand, so
+    // asking the text alone returned null for every BinaryCIF file, and
+    // show() drew the asymmetric unit where showAsync, the website's text
+    // path and the notebook drew the assembly (1FBL: 400 positions against
+    // 800). A text caller keeps the text test, because a file with one
+    // assembly writes the gen category as items, which are not in its loops.
+    const has = text
+        ? (re) => re.test(text)
+        : (re) => !!cachedLoops && cachedLoops.some(([cols]) => cols.some((c) => re.test(c)));
+    if (!has(/_pdbx_struct_assembly_gen\./) || !has(/_pdbx_struct_oper_list\./)) {
         return null;
     }
 

@@ -463,7 +463,11 @@ function _py2dmolWorkerMain() {
                 const key = R.map((v) => v.toFixed(6)).join(',') + '|' + t.map((v) => v.toFixed(6)).join(',');
                 if (!seen.has(key)) {
                     seen.add(key);
-                    ops.push({ id: String(ops.length + 1), R, t, chains: chains.slice() });
+                    // The FILE'S operator id, as the main thread names it: a copy
+                    // called A|2 has to mean operator 2 on both threads, and a
+                    // running count names a different operator wherever the
+                    // list is not 1..N in order, or a duplicate was dropped.
+                    ops.push({ id: seq.join('*') || '1', R, t, chains: chains.slice() });
                 }
             }
         }
@@ -474,7 +478,7 @@ function _py2dmolWorkerMain() {
         if (!ops || !ops.length) return atoms;
         if (ops.length === 1) {
             const op = ops[0], R = op.R, t = op.t;
-            const isId = Math.abs(R[0] - 1) < 1e-6 && Math.abs(R[4] - 1) < 1e-6 && Math.abs(R[8] - 1) < 1e-6
+            const isId = op.id === '1' && Math.abs(R[0] - 1) < 1e-6 && Math.abs(R[4] - 1) < 1e-6 && Math.abs(R[8] - 1) < 1e-6
                 && Math.abs(R[1]) < 1e-6 && Math.abs(R[2]) < 1e-6 && Math.abs(R[3]) < 1e-6
                 && Math.abs(R[5]) < 1e-6 && Math.abs(R[6]) < 1e-6 && Math.abs(R[7]) < 1e-6
                 && Math.abs(t[0]) < 1e-6 && Math.abs(t[1]) < 1e-6 && Math.abs(t[2]) < 1e-6;
@@ -490,7 +494,11 @@ function _py2dmolWorkerMain() {
         for (let oi = 0; oi < ops.length; oi++) {
             const op = ops[oi], R = op.R, t = op.t;
             const set = op.chains && op.chains.length ? new Set(op.chains) : null;
-            const suf = oi === 0 ? '' : '_' + op.id;
+            // A|2, the main thread's name for chain A under operator 2, and
+            // the plain name under operator 1 alone. This used `_` and kept
+            // the plain name for whichever copy came first, so a chain could
+            // be called A_2 by showAsync and A|2 by show().
+            const suf = op.id === '1' ? '' : '|' + op.id;
             for (let i = 0; i < atoms.length; i++) {
                 const a = atoms[i];
                 if (set && !set.has(a.chain)) continue;
@@ -762,13 +770,19 @@ function _py2dmolWorkerMain() {
                     const iS1 = g('_struct_conn.ptnr1_label_seq_id'), iS1A = g('_struct_conn.ptnr1_auth_seq_id'), iA1 = g('_struct_conn.ptnr1_label_atom_id');
                     const iC2 = g('_struct_conn.ptnr2_label_asym_id'), iC2A = g('_struct_conn.ptnr2_auth_asym_id');
                     const iS2 = g('_struct_conn.ptnr2_label_seq_id'), iS2A = g('_struct_conn.ptnr2_auth_seq_id'), iA2 = g('_struct_conn.ptnr2_label_atom_id');
+                    // A '.' or '?' is CIF for "no value", not a value: a row
+                    // naming a ligand has '.' as its label_seq_id, and reading
+                    // that dot as the number dropped every such row (1BBH's
+                    // four haem thioethers, 1A09's inhibitor). Label first,
+                    // then auth, as the main thread's reader does.
                     for (const r of rows) {
                         const tp = (r[iTp] || '').toLowerCase();
                         if (tp !== 'covale' && tp !== 'disulf') continue;
-                        const ch1 = (iC1 >= 0 ? r[iC1] : '') || (iC1A >= 0 ? r[iC1A] : '');
-                        const s1 = parseInt((iS1 >= 0 ? r[iS1] : '') || (iS1A >= 0 ? r[iS1A] : ''), 10);
-                        const ch2 = (iC2 >= 0 ? r[iC2] : '') || (iC2A >= 0 ? r[iC2A] : '');
-                        const s2 = parseInt((iS2 >= 0 ? r[iS2] : '') || (iS2A >= 0 ? r[iS2A] : ''), 10);
+                        const v = (k) => { const x = k >= 0 ? r[k] : ''; return (x && x !== '.' && x !== '?') ? x : ''; };
+                        const ch1 = v(iC1) || v(iC1A);
+                        const s1 = parseInt(v(iS1) || v(iS1A), 10);
+                        const ch2 = v(iC2) || v(iC2A);
+                        const s2 = parseInt(v(iS2) || v(iS2A), 10);
                         const a1 = iA1 >= 0 ? r[iA1] : '', a2 = iA2 >= 0 ? r[iA2] : '';
                         if (ch1 && ch2 && !isNaN(s1) && !isNaN(s2)) structConn.push({ type: tp, ch1, seq1: s1, atom1: a1, ch2, seq2: s2, atom2: a2 });
                     }
@@ -1322,7 +1336,16 @@ function _py2dmolWorkerMain() {
                         chainsTmp.push(ca.chain); typesTmp.push(0);
                         namesTmp.push(ca.resName); resNumsTmp.push(ca.resSeq);
                         elemsTmp.push(''); addB(ca.b);
-                        if (wantPolyIds) atomIdToIdx.set(ca.chain + ':' + ca.resSeq + ':' + ca.atomName, idx);
+                        if (wantPolyIds) {
+                            atomIdToIdx.set(ca.chain + ':' + ca.resSeq + ':' + ca.atomName, idx);
+                            // ...and by residue, because a link names a SIDE-CHAIN
+                            // atom (SG, NZ) and the residue's one position is its
+                            // CA: the main thread resolves such an end through CA
+                            // and keeps the atom name, and so does this now.
+                            const csk = ca.chain + ':' + ca.resSeq;
+                            let cs = chainSeqToIndices.get(csk); if (!cs) { cs = []; chainSeqToIndices.set(csk, cs); }
+                            cs.push(idx);
+                        }
                         scEntries.push({ pos: idx, residue: r, nucleic: false });
                         if (heavyOut) appendResHeavy(r.atoms, idx, ca.chain);
                     }
@@ -1384,6 +1407,13 @@ function _py2dmolWorkerMain() {
                 arr.push(idx);
             }
             for (const indices of ligByRes.values()) {
+                // NOT FOR A COMPONENT THE DICTIONARY DESCRIBES. Its bonds come
+                // from _chem_comp_bond below, and the renderer fills by distance
+                // only a ligand that list leaves partly undescribed - which is
+                // all the main thread's frame carries too. Guessing here as well
+                // added bonds the dictionary does not have: 4HHB's carboxylate
+                // O1A-O2A at 1.54 A.
+                if (chemCompBondMap.has(namesTmp[indices[0]])) continue;
                 for (let a = 0; a < indices.length; a++) {
                     const ia = indices[a], ax = coordsTmp[ia * 3], ay = coordsTmp[ia * 3 + 1], az = coordsTmp[ia * 3 + 2];
                     const ea = (elemsTmp[ia] || '').toUpperCase();
@@ -1407,12 +1437,16 @@ function _py2dmolWorkerMain() {
                         const n = it.atom.atomName;
                         if (!byAtom.has(n)) byAtom.set(n, it.index);
                     }
+                    // EVERY BOND THE DICTIONARY NAMES, metals included: a haem's
+                    // Fe-N bonds are part of the component, and the main thread
+                    // keeps them. Skipping them left the haem only partly
+                    // described, so the renderer filled it by distance instead -
+                    // no Fe-N (2.0-2.2 A, past the pair limit) and a carboxylate
+                    // O-O at 1.54 A that is no bond at all. Coordination between
+                    // RESIDUES is `metalc`, which neither thread reads.
                     for (const [n1, n2] of cBonds) {
                         const i1 = byAtom.get(n1), i2 = byAtom.get(n2);
-                        if (i1 !== undefined && i2 !== undefined) {
-                            const e1 = (elemsTmp[i1] || '').toUpperCase(), e2 = (elemsTmp[i2] || '').toUpperCase();
-                            if (!METALS.has(e1) && !METALS.has(e2)) pushBond(i1, i2);
-                        }
+                        if (i1 !== undefined && i2 !== undefined) pushBond(i1, i2);
                     }
                 }
             }
@@ -1437,6 +1471,7 @@ function _py2dmolWorkerMain() {
             const covalentLinks = [];
             if (structConn.length) {
                 for (const sc of structConn) {
+                    if (sc.type === 'disulf') continue; // a residue pair, drawn by the disulfide rule, as on the main thread
                     const k1 = sc.atom1 ? (sc.ch1 + ':' + sc.seq1 + ':' + sc.atom1) : null;
                     const k2 = sc.atom2 ? (sc.ch2 + ':' + sc.seq2 + ':' + sc.atom2) : null;
                     let idx1 = k1 ? atomIdToIdx.get(k1) : undefined;
