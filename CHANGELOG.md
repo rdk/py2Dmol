@@ -65,6 +65,16 @@ app's own panel reads it, with the session's `pae_n` and each map's own scale
 and labels. A list that is not a square number of whole numbers from 0 to 255
 is refused with `ValueError`.
 
+**A state file loaded into a viewer on screen reaches it in one update, or not
+at all.** `load_state` added the file to a viewer on screen frame by frame, one
+output per frame, on top of whatever the page showed, and a page can be added
+to but not emptied, so a viewer showing another scene drew a mixture of the
+two. When the page shows nothing yet, or the start of the restored scene (a
+reload of the same file), it is now sent what it lacks in one update: 200
+frames of 400 positions went from 200 outputs and 2.9 MB to one output of
+2.0 MB. When it shows anything else, nothing is sent: a note says the screen
+keeps its scene, and `show()` displays the restored one.
+
 ## 2.0.0
 
 280 commits since `v1.6.5`. The major number is not for the size of it — it is

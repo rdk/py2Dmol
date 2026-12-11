@@ -5660,6 +5660,27 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                 "config": config, "viewer_fields": viewer_fields,
                 "plugins": plugins}
 
+    def _page_shows_start_of(self, replaced):
+        """Does the page show the start of the scene this viewer now holds?
+
+        The page holds what was sent of `replaced`, the objects load_state
+        took out: the first _sent_frame_count[name] frames of each, in the
+        order they were sent, and objects whose metadata alone was sent. It
+        shows the start of the new scene when the new scene has those objects
+        first, in that order, each beginning with the same frames. An empty
+        page shows the start of any scene.
+        """
+        sent = list(self._sent_frame_count)
+        sent += [n for n in self._sent_metadata if n not in self._sent_frame_count]
+        if [o.get("name") for o in self.objects[:len(sent)]] != sent:
+            return False
+        old = {o.get("name"): o.get("frames", []) for o in replaced}
+        for obj in self.objects[:len(sent)]:
+            k = self._sent_frame_count.get(obj["name"], 0)
+            if k and old.get(obj["name"], [])[:k] != obj["frames"][:k]:
+                return False
+        return True
+
     def load_state(self, filepath):
         """
         Loads a saved viewer state from a JSON file.
@@ -5671,6 +5692,12 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         Reads format version 2.0, which save_state writes, and files with no
         version, which are older. A file of any other version raises
         ValueError naming it, before the viewer changes.
+
+        A viewer already on screen is sent the restored scene in one update
+        when it shows the start of that scene (nothing yet, or the same
+        scene). Otherwise the screen keeps the scene it had, a note says so,
+        and the next show() displays the restored one: a viewer on the page
+        can be added to but not emptied.
 
         Args:
             filepath (str): Path to the state file to load.
@@ -5696,6 +5723,7 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
             raise ValueError(f"State file '{filepath}' could not be loaded, and"
                              f" the viewer was not changed: {e}") from e
 
+        replaced = self.objects
         self.objects = scene["objects"]
         self._current_object_data = scene["current"]
         # ...and the colour scans of the objects it replaces (see clear()).
@@ -5725,10 +5753,39 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                     "they are" if len(unknown) > 1 else "it is"),
                 stacklevel=2)
 
-        # A viewer on screen was sent each frame as add() built it. It is sent
-        # what changed in one update now, once the scene is in place.
+        # A VIEWER ON SCREEN CAN BE ADDED TO BUT NOT EMPTIED. The notebook
+        # bridge (parts/ui.js) appends frames and objects to a viewer on the
+        # page and patches their metadata; nothing in it removes an object or
+        # a frame. So the page is brought to the restored scene, in one update,
+        # only when it shows the start of that scene: nothing yet, or the same
+        # scene. Anything else sent there would be drawn on top of what it
+        # shows, a mixture of two scenes, so nothing is: the page keeps its
+        # scene, the viewer stops counting as shown (clear()'s precedent), and
+        # the next show() publishes the restored one. load_state used to add()
+        # the file frame by frame, one output per frame, onto whatever the
+        # page held.
         if self._is_live:
-            self._send_incremental_update()
+            if self._page_shows_start_of(replaced):
+                handle = self._latest_output_handle
+                self._send_incremental_update()
+                # ...and a later replace() leaves that update alone. With
+                # persistence on, replace() rewrites the output of the last
+                # update that carried frames, and this one can carry the whole
+                # file: rewritten, a reopened notebook would replay one frame
+                # where the file had hundreds. With no handle, replace() writes
+                # an output of its own.
+                if self._latest_output_handle is not handle:
+                    self._latest_output_handle = None
+            else:
+                self._sent_plugins = {}
+                self._sent_plugin_sources = {}
+                self._is_live = False
+                self._sent_frame_count = {}
+                self._sent_metadata = {}
+                print("Note: the viewer on screen still shows its previous scene."
+                      " A viewer on the page can be added to but not emptied, and"
+                      " this file's scene does not begin with what it shows;"
+                      " show() displays the restored scene.")
 
         # State loaded - user must call show() to display
         if not self.objects:

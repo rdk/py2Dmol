@@ -7,10 +7,25 @@ save_state() and load_state() in Python, with no browser:
   * the receiving viewer keeps its own ID. The saved config carries the ID of
     the viewer that wrote the file, so two viewers that loaded one file shared
     an ID, and a viewer on screen addressed its updates to one that was not.
+  * a file that cannot be loaded raises ValueError and leaves the viewer, shown
+    or not, as it was. load_state used to empty the viewer and then parse.
+  * a saved PAE comes back with its residue count, its maps and the frames'
+    alignment flags: two-residue, 50-residue, three-frame and downsampled
+    400-residue PAEs, each with a named map. Every PAE Python had saved failed
+    to load, and the file did not carry pae_n, maps or align at all.
+  * the old spelling (a nested matrix of numbers) and the web app's session
+    form (a flat list of bytes, with pae_n and maps) load too.
+  * a file of a format version this reader does not know is refused.
+  * a viewer on screen is sent the restored scene in one update when it shows
+    the start of it, and nothing, with a note, when it does not; ten reloads
+    into a viewer on screen keep one scene in memory.
+  * a 500-frame trajectory with a PAE and a map on every frame: file size,
+    load time and peak memory, printed.
 
 IPython is stubbed with a recorder of what would be displayed, and Gemmi is
 stubbed when it is not installed (only add_pdb() reads it).
 """
+import atexit
 import contextlib
 import gc
 import io
@@ -23,7 +38,14 @@ import time
 import tracemalloc
 import types
 
-EMITTED = []          # (display_id, html) of every output the viewers emit
+EMITTED = []          # (display_id, html, bytes) of every output the viewers emit
+KEEP = {"html": True}  # off while memory is measured: then html is None
+
+
+def _record(display_id, obj):
+    html = getattr(obj, "data", str(obj))
+    EMITTED.append((display_id, html if KEEP["html"] else None,
+                    len(html.encode("utf-8"))))
 
 
 class _HTML:
@@ -36,11 +58,11 @@ class _Handle:
         self.display_id = display_id
 
     def update(self, obj, *a, **k):
-        EMITTED.append((self.display_id, getattr(obj, "data", str(obj))))
+        _record(self.display_id, obj)
 
 
 def _display(obj, *a, display_id=None, **k):
-    EMITTED.append((display_id, getattr(obj, "data", str(obj))))
+    _record(display_id, obj)
     return _Handle(display_id)
 
 
@@ -59,6 +81,7 @@ import numpy as np  # noqa: E402
 import py2Dmol  # noqa: E402
 
 TMP = tempfile.mkdtemp(prefix="py2dmol_state_")
+atexit.register(shutil.rmtree, TMP, True)      # the 500-frame file is 142 MB
 bad = []
 
 
@@ -406,6 +429,168 @@ if len(bad) == n0:
     print("versions 2.0 and none load; 3.0, 2.1, 2 and 1.0 are refused, naming"
           " the version, and change nothing")
 
+# --- A VIEWER ON SCREEN GETS THE RESTORED SCENE IN ONE UPDATE, OR NOTHING ---
+# The notebook bridge (src/parts/ui.js) can append frames and objects to a
+# viewer on the page and patch their metadata; nothing in it removes an object
+# or a frame. So the page can be brought to the restored scene only when it
+# shows the start of it - nothing yet, or the same scene - and then one update
+# does it. load_state used to add() the file frame by frame into a live viewer,
+# one output per frame, and after a temporary scene it sent one update with
+# whatever lay past each name's sent count: onto a page showing a different
+# scene that draws a mixture of the two. The scene is the one the performance
+# review measured (perf-review/py/m_load_live.py): 200 frames of 400 positions,
+# chain A, coloured red.
+def messages(entries):
+    """The live updates among emitted outputs, as their payloads."""
+    out = []
+    for _, html, _ in entries:
+        if html and "const p=" in html and ";const f=" in html:
+            out.append(json.loads(html.split("const p=", 1)[1].split(";const f=", 1)[0]))
+    return out
+
+
+def page_frames(entries):
+    """The frames those updates would leave on a page that held none."""
+    page = {}
+    for m in messages(entries):
+        for name, frames in (m.get("frames") or {}).items():
+            page.setdefault(name, []).extend(frames)
+    return page
+
+
+NL = 400
+rng = np.random.default_rng(0)
+base_l = np.cumsum(rng.normal(size=(NL, 3)) * 2.2, axis=0)
+live_src = py2Dmol.view()
+for i in range(200):
+    quiet(live_src.add, base_l + rng.normal(size=(NL, 3)) * 0.3, chains=["A"] * NL,
+          color="red")
+quiet(live_src.save_state, path("live.json"))
+want = {o["name"]: json.loads(json.dumps(o["frames"])) for o in live_src.objects}
+
+# an empty viewer on screen: the whole scene, in one update
+n0 = len(bad)
+lv = py2Dmol.view()
+quiet(lv.show)
+k = len(EMITTED)
+quiet(lv.load_state, path("live.json"))
+new = EMITTED[k:]
+if len(new) != 1 or len(messages(new)) != 1:
+    fail(f"an empty viewer on screen was sent {len(new)} outputs for one load")
+elif page_frames(new) != want:
+    fail("the update to an empty viewer on screen does not carry the restored"
+         " scene's frames")
+elif (messages(new)[0]["meta"].get("0", {}).get("color")
+        != json.loads(json.dumps(live_src.objects[0].get("color")))):
+    fail("the update to an empty viewer on screen does not carry the object's colour")
+# ...and a replace() after it writes an output of its own. With persistence
+# on, replace() rewrites the output of the last update that carried frames,
+# and this one carries the whole file: rewritten, a reopened notebook would
+# replay one frame where the file had 200.
+k = len(EMITTED)
+quiet(lv.replace, base_l, chains=["A"] * NL, name="0")
+if new and EMITTED[k:] and EMITTED[k][0] == new[0][0]:
+    fail("a replace() after loading into a viewer on screen rewrote the output"
+         " that carried the whole file")
+if len(bad) == n0:
+    print(f"an empty viewer on screen is sent the restored scene, {len(want['0'])}"
+          f" frames, in 1 update of {new[0][2]:,} bytes, which a later replace()"
+          " leaves alone")
+
+# a viewer showing the scene it reloads: nothing to send, and it stays live
+n0 = len(bad)
+same = py2Dmol.view()
+quiet(same.load_state, path("live.json"))
+quiet(same.show)
+k = len(EMITTED)
+_, printed = quiet(same.load_state, path("live.json"))
+if any(m.get("frames") for m in messages(EMITTED[k:])):
+    fail("a viewer showing the scene it reloads was sent its frames again")
+if not same._is_live or "show()" in printed:
+    fail("a viewer showing the scene it reloads stopped counting as live")
+if len(bad) == n0:
+    print(f"a viewer showing the scene it reloads is sent no frames"
+          f" ({len(EMITTED) - k} output(s)) and stays live")
+
+# a viewer showing a different scene, or an object the file does not have:
+# nothing sent, a note, and the next show() publishes the restored scene
+n0 = len(bad)
+for label, pre in (("3 other frames of its object", [("0", 3)]),
+                   ("an object the file does not have", [("extra", 1)])):
+    other = py2Dmol.view()
+    quiet(other.show)
+    for name, count in pre:
+        for i in range(count):
+            quiet(other.add, base_l, chains=["A"] * NL, name=name)
+    k = len(EMITTED)
+    _, printed = quiet(other.load_state, path("live.json"))
+    new = EMITTED[k:]
+    if new:
+        fail(f"a viewer showing {label} was sent {len(new)} output(s)"
+             f" ({sum(len(f) for f in page_frames(new).values())} frames), which"
+             " the page would draw on top of what it shows")
+    if other._is_live:
+        fail(f"a viewer showing {label} still counts as live, so show() would"
+             " do nothing")
+    if "show()" not in printed:
+        fail(f"loading into a viewer showing {label} printed no note that the"
+             f" screen keeps its scene: {printed.strip()[:200]!r}")
+    k = len(EMITTED)
+    quiet(other.show)
+    if len(EMITTED) - k != 1 or other._sent_frame_count != {"0": 200}:
+        fail(f"show() after loading into a viewer showing {label} did not"
+             f" publish the restored scene ({other._sent_frame_count})")
+if len(bad) == n0:
+    print("a viewer showing a different scene is sent nothing, says so, and"
+          " show() publishes the restored scene")
+
+# ten reloads into a viewer on screen keep one scene in memory, and the
+# viewer goes on showing it
+n0 = len(bad)
+ten_src = py2Dmol.view()
+rng = np.random.default_rng(1)
+for i in range(100):
+    m = rng.uniform(0, 30, size=(300, 300))
+    quiet(ten_src.add, rng.normal(size=(300, 3)) * 10, pae=m,
+          maps={"contact": m / 30})
+quiet(ten_src.save_state, path("ten.json"))
+del ten_src
+KEEP["html"] = False
+gc.collect()
+tracemalloc.start()          # before the first load: its scene must be traced
+held = py2Dmol.view()        # for its release to show
+quiet(held.load_state, path("ten.json"))
+quiet(held.show)
+gc.collect()
+m0 = tracemalloc.get_traced_memory()[0]
+fresh = py2Dmol.view()
+quiet(fresh.load_state, path("ten.json"))
+gc.collect()
+one_scene = tracemalloc.get_traced_memory()[0] - m0
+del fresh
+gc.collect()
+k, after = len(EMITTED), []
+for i in range(10):
+    _, printed = quiet(held.load_state, path("ten.json"))
+    gc.collect()
+    after.append(tracemalloc.get_traced_memory()[0] - m0)
+tracemalloc.stop()
+KEEP["html"] = True
+if max(after) > 0.1 * one_scene:
+    fail(f"after ten reloads a viewer on screen holds {max(after) / 2**20:.1f} MB"
+         f" more than before them; one scene is {one_scene / 2**20:.1f} MB")
+if not held._is_live or "show()" in printed or len(EMITTED) > k + 10:
+    fail("ten reloads of the scene a viewer shows took it off the screen or"
+         f" sent {len(EMITTED) - k} outputs")
+if stale_cache(held):
+    fail(f"after ten reloads the colour cache holds {len(stale_cache(held))}"
+         " entries of replaced objects")
+if len(bad) == n0:
+    print(f"ten reloads into a viewer on screen: one scene is"
+          f" {one_scene / 2**20:.1f} MB, and the viewer holds"
+          f" {', '.join('%+.2f' % (a / 2**20) for a in after)} MB against"
+          " what it held before them")
+
 # --- 500 FRAMES WITH A PAE AND A MAP: FILE SIZE, LOAD TIME, PEAK MEMORY -----
 # The scene of the performance review (perf-review/py/m_state.py): 400
 # residues with chains, types, names, numbers and pLDDTs on every frame, and a
@@ -461,7 +646,6 @@ print(f"{F} frames x {N} residues, a PAE and a map on each: file"
       f" {(held - start) / 2**20:.0f} MB held after")
 del dst, frames
 
-shutil.rmtree(TMP, ignore_errors=True)
 if bad:
     print(f"{len(bad)} check(s) failed")
     sys.exit(1)
