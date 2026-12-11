@@ -1,9 +1,15 @@
 """The one list of what JavaScript this project has, and who needs it.
 
     python3 tools/bundle.py check     # every consumer agrees with MODULES
-    python3 tools/bundle.py build     # build every bundle (and the loose panels)
-    python3 tools/bundle.py build embed   # ...or just one
+    python3 tools/bundle.py build --out DIR   # build every bundle into DIR
+    python3 tools/bundle.py build --out DIR embed   # ...or just one
+    python3 tools/bundle.py release   # write the committed bundles and their
+                                      # record (`build` with no --out is this)
+    python3 tools/bundle.py verify --fast   # the bundles match their record
+    python3 tools/bundle.py verify    # ...and rebuild byte for byte
     python3 tools/bundle.py show      # print the manifest
+
+Building needs the pinned terser: run `npm ci` once.
 
 WHY THIS EXISTS. The same set of files was written out by hand in five places -
 index.html's script tags, viewer.py's inline reads, tests/run.sh's
@@ -581,7 +587,7 @@ def strip_css(src):
 
 
 def source_for_bundle(path):
-    text = open(os.path.join(ROOT, path)).read()
+    text = open(os.path.join(ROOT, path), encoding='utf-8').read()
     if 'cartoon/paintgl' in path:
         return strip_glsl(text)
     if path.endswith('parts/panel.js'):
@@ -589,26 +595,323 @@ def source_for_bundle(path):
     return text
 
 
-def build(targets=None):
-    os.makedirs(os.path.join(ROOT, BUNDLE_DIR), exist_ok=True)
-    for target in (targets or list(BUNDLES)):
-        srcs = bundle_paths(target)
-        joined = '\n'.join(source_for_bundle(p) for p in srcs)
-        raw = os.path.join(ROOT, BUNDLE_DIR, target + '.js')
-        out = os.path.join(ROOT, bundle_file(target))
-        open(raw, 'w').write(joined)
-        r = subprocess.run(['npx', 'terser', raw, '-c', '-m', '-o', out],
-                           cwd=ROOT, capture_output=True, text=True)
-        os.remove(raw)
-        if r.returncode != 0:
-            sys.exit(f'terser failed on bundle {target}:\n' + r.stderr.strip()[:400])
-        print(f'  {os.path.getsize(out):>9} {bundle_file(target)}'
-              f'  ({len(srcs)} files)')
-    # ...and the development page, which is index.html with the web bundle
-    # expanded. Written every build so it cannot lag the manifest.
-    dev = render_dev()
-    open(os.path.join(ROOT, DEV_HTML), 'w').write(dev)
-    print(f'  {len(dev):>9} {DEV_HTML}  ({dev.count("<script src=") } tags)')
+# --- building, and proving the committed bundles are what the sources build to
+#
+# THE GATE TESTED WHATEVER WAS LAST COMMITTED. The browser tests load
+# py2Dmol/resources/bundles/, and nothing compared those files with their
+# sources: a rebuild of every fork commit found 74 of 110 whose committed
+# bundles differed from what that commit's own sources build to, and changing
+# the label size in src/parts/labels.js without rebuilding passed the fast
+# gate, the full gate and CI. Three pieces close that (decision Q2: the
+# bundles are release artefacts kept in git, one command writes them in a
+# commit of their own, and every gate builds into a temporary folder):
+#
+#   build --out DIR   builds into DIR and writes nothing inside the checkout.
+#   release           THE ONE COMMAND THAT WRITES THE COMMITTED BUNDLES: all
+#                     five, dev.html when it changes, and RECORD, which says
+#                     what they were built from and with. `build` with no
+#                     --out is the same command, because that is the name
+#                     tests/run.sh and every note in this tree type.
+#   verify [--fast]   --fast recomputes RECORD's input digests from the
+#                     checkout and checks each bundle's sha256 against it: no
+#                     minifier, 0.05 s here. Without --fast it
+#                     also rebuilds every bundle into a temporary folder, in
+#                     parallel, and compares bytes.
+#
+# AND THE MINIFIER IS PINNED. `npx terser` resolved the package from the
+# registry on every call, so the bytes depended on the day: 5.49.2 to 5.51.4
+# reproduce the committed bundles, 5.31.3 does not. package-lock.json names
+# the version, `npm ci` installs it into node_modules/, and only that copy is
+# run - a missing or different one is a failure that says `npm ci`, never a
+# quiet fallback to whatever npx finds.
+RECORD = f'{BUNDLE_DIR}/build-digest.txt'
+TERSER_ARGS = ['-c', '-m']
+REGENERATE = ('npm ci && python3 tools/bundle.py release, then commit'
+              f' {BUNDLE_DIR}/ (and {DEV_HTML}, if it changed) in a commit of its own')
+
+
+def sha256(data):
+    import hashlib
+    if isinstance(data, str):
+        data = data.encode('utf-8')
+    return hashlib.sha256(data).hexdigest()
+
+
+def pinned_terser():
+    """The terser version package-lock.json pins, or None with the reason."""
+    import json
+    lock = os.path.join(ROOT, 'package-lock.json')
+    if not os.path.exists(lock):
+        return None, ('package-lock.json is missing - it pins the terser the'
+                      ' bundles are built with')
+    try:
+        pkgs = json.load(open(lock, encoding='utf-8')).get('packages', {})
+        return pkgs['node_modules/terser']['version'], None
+    except (ValueError, KeyError, TypeError):
+        return None, 'package-lock.json does not pin terser (no node_modules/terser entry)'
+
+
+def find_terser():
+    """(binary, version, None) for the installed terser if it is the pinned one,
+    else (None, None, the reason)."""
+    import json
+    want, why = pinned_terser()
+    if not want:
+        return None, None, why
+    binary = os.path.join(ROOT, 'node_modules', '.bin', 'terser')
+    meta = os.path.join(ROOT, 'node_modules', 'terser', 'package.json')
+    if not (os.path.exists(binary) and os.path.exists(meta)):
+        return None, None, f'terser {want} is not installed in node_modules/ - run: npm ci'
+    have = json.load(open(meta, encoding='utf-8')).get('version')
+    if have != want:
+        return None, None, (f'node_modules/ has terser {have} and package-lock.json'
+                            f' pins {want} - run: npm ci')
+    return binary, want, None
+
+
+def terser_binary():
+    binary, version, why = find_terser()
+    if why:
+        sys.exit('FAIL: ' + why)
+    return binary, version
+
+
+def bundle_inputs(targets):
+    """Per target: its files, and the exact text terser is given. Plus each file's text."""
+    texts = {}
+    out = {}
+    for target in targets:
+        paths = bundle_paths(target)
+        for p in paths:
+            if p not in texts:
+                texts[p] = source_for_bundle(p)
+        out[target] = (paths, '\n'.join(texts[p] for p in paths))
+    return out, texts
+
+
+def minify_one(target, text, outdir, terser):
+    raw = os.path.join(outdir, target + '.js')
+    out = os.path.join(outdir, os.path.basename(bundle_file(target)))
+    with open(raw, 'w', encoding='utf-8') as f:
+        f.write(text)
+    r = subprocess.run([terser, raw] + TERSER_ARGS + ['-o', out],
+                       cwd=ROOT, capture_output=True, text=True)
+    os.remove(raw)
+    if r.returncode != 0:
+        raise RuntimeError(f'terser failed on bundle {target}:\n' + r.stderr.strip()[:400])
+    return out
+
+
+def default_workers(n):
+    return max(1, min(n, (os.cpu_count() or 3) - 2))
+
+
+def build_into(outdir, targets=None, workers=None, terser=None):
+    """Build bundles and dev.html into outdir, in parallel. Writes nothing else.
+
+    Returns {target: {files, order, input, path}}, the per-file texts, and the
+    pinned terser version, which is what the record is made from.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    terser, version = terser or terser_binary()
+    outdir = os.path.abspath(outdir)
+    targets = list(targets or BUNDLES)
+    inputs, texts = bundle_inputs(targets)
+    os.makedirs(outdir, exist_ok=True)
+    with ThreadPoolExecutor(max_workers=workers or default_workers(len(targets))) as ex:
+        futures = {t: ex.submit(minify_one, t, inputs[t][1], outdir, terser) for t in targets}
+        try:
+            paths = {t: f.result() for t, f in futures.items()}
+        except RuntimeError as e:
+            sys.exit(str(e))
+    built = {t: {'files': len(inputs[t][0]), 'order': sha256('\n'.join(inputs[t][0])),
+                 'input': sha256(inputs[t][1]), 'path': paths[t]} for t in targets}
+    with open(os.path.join(outdir, DEV_HTML), 'w', encoding='utf-8') as f:
+        f.write(render_dev())
+    return built, texts, version
+
+
+def record_text(built, texts, version):
+    lines = [
+        "# What the bundles in this folder were built from, and with. Written by",
+        "# `python3 tools/bundle.py release` together with the bundles; do not edit.",
+        "# The fast gate recomputes every source and input digest from the checkout",
+        "# and checks each bundle against its output digest. The full gate and CI",
+        "# also rebuild every bundle into a temporary folder and compare bytes.",
+        "format 1",
+        "terser " + ' '.join([version] + TERSER_ARGS),
+    ]
+    lines += [f"source {sha256(texts[m.path])} {m.path}" for m in MODULES if m.path in texts]
+    for t in BUNDLES:
+        b = built[t]
+        lines.append(f"bundle {t} files={b['files']} order={b['order']}"
+                     f" input={b['input']} output={b['output']}")
+    return '\n'.join(lines) + '\n'
+
+
+def read_record():
+    """RECORD parsed, or None with the reason."""
+    path = os.path.join(ROOT, RECORD)
+    if not os.path.exists(path):
+        return None, f'{RECORD} is missing - it records what the bundles were built from'
+    rec = {'format': None, 'terser': None, 'sources': {}, 'bundles': {}}
+    for n, line in enumerate(open(path, encoding='utf-8').read().splitlines(), 1):
+        if not line or line.startswith('#'):
+            continue
+        word, _, rest = line.partition(' ')
+        if word == 'format':
+            rec['format'] = rest
+        elif word == 'terser':
+            rec['terser'] = rest.split()
+        elif word == 'source':
+            digest, _, p = rest.partition(' ')
+            rec['sources'][p] = digest
+        elif word == 'bundle' and rest.split() and all('=' in f for f in rest.split()[1:]):
+            name, *fields = rest.split()
+            rec['bundles'][name] = dict(f.split('=', 1) for f in fields)
+        else:
+            return None, f'{RECORD} line {n} is not a line this format has: {line[:60]!r}'
+    if rec['format'] != '1':
+        return None, f'{RECORD} is format {rec["format"]!r}; this tool reads format 1'
+    return rec, None
+
+
+def stale_inputs(rec):
+    """What the fast gate can say without a minifier: the record against the checkout."""
+    bad = []
+    want, why = pinned_terser()
+    if not want:
+        bad.append(why)
+    elif rec['terser'] != [want] + TERSER_ARGS:
+        bad.append(f"the bundles were built with terser {' '.join(rec['terser'] or ['?'])}"
+                   f" and package-lock.json pins {' '.join([want] + TERSER_ARGS)}")
+    inputs, texts = bundle_inputs(BUNDLES)
+    for target, (paths, text) in inputs.items():
+        r = rec['bundles'].get(target)
+        name = bundle_file(target)
+        if r is None:
+            bad.append(f"{name}: {RECORD} has no line for it")
+            continue
+        if sha256(text) != r.get('input'):
+            changed = [p for p in paths if rec['sources'].get(p) != sha256(texts[p])]
+            why = []
+            if changed:
+                why.append('built from an older ' + ', '.join(changed))
+            if sha256('\n'.join(paths)) != r.get('order'):
+                why.append(f"its file list or load order changed in tools/bundle.py"
+                           f" ({r.get('files', '?')} files then, {len(paths)} now)")
+            bad.append(f"{name} is older than its sources: " + ('; '.join(why) or
+                       'the text terser is given changed'))
+        f = os.path.join(ROOT, name)
+        if not os.path.exists(f):
+            bad.append(f"{name} is missing")
+        elif sha256(open(f, 'rb').read()) != r.get('output'):
+            bad.append(f"{name} is not the file {RECORD} describes - edited by hand,"
+                       " or written by something other than `release`")
+    for target in rec['bundles']:
+        if target not in BUNDLES:
+            bad.append(f"{RECORD} records a bundle {target!r} that tools/bundle.py does not build")
+    return bad
+
+
+def verify(fast=False, workers=None):
+    import time
+    t0 = time.time()
+    rec, why = read_record()
+    bad = [why] if why else stale_inputs(rec)
+    rebuilt = ''
+    terser, version, tool = (None, None, None) if fast else find_terser()
+    if tool:
+        print(f'FAIL: {tool} (the full gate rebuilds every bundle with it)')
+    elif not fast:
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix='py2dmol-bundles-') as tmp:
+            built, _, version = build_into(tmp, list(BUNDLES), workers, (terser, version))
+            for target in BUNDLES:
+                name = bundle_file(target)
+                new = open(built[target]['path'], 'rb').read()
+                path = os.path.join(ROOT, name)
+                old = open(path, 'rb').read() if os.path.exists(path) else None
+                if old is None:
+                    if why:     # otherwise stale_inputs has said so already
+                        bad.append(f"{name} is missing")
+                    continue
+                if new != old:
+                    at = next((i for i, (a, b) in enumerate(zip(new, old)) if a != b),
+                              min(len(new), len(old)))
+                    bad.append(f"{name} ({target}) is not what its sources build to:"
+                               f" committed {len(old)} bytes, rebuilt {len(new)},"
+                               f" first difference at byte {at}")
+        rebuilt = f', rebuilt byte for byte with terser {version}'
+    for b in bad:
+        print('FAIL: ' + b)
+    if bad:
+        print('  regenerate: ' + REGENERATE)
+    if bad or tool:
+        return 1
+    print(f"OK: the {len(BUNDLES)} bundles match {RECORD}"
+          f"{rebuilt} ({time.time() - t0:.2f} s)")
+    return 0
+
+
+def release(workers=None):
+    """THE ONE COMMAND THAT WRITES THE COMMITTED BUNDLES - see the note above."""
+    import shutil
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='py2dmol-bundles-') as tmp:
+        built, texts, version = build_into(tmp, list(BUNDLES), workers)
+        os.makedirs(os.path.join(ROOT, BUNDLE_DIR), exist_ok=True)
+        for target in BUNDLES:
+            name = bundle_file(target)
+            dst = os.path.join(ROOT, name)
+            new = open(built[target]['path'], 'rb').read()
+            built[target]['output'] = sha256(new)
+            same = os.path.exists(dst) and open(dst, 'rb').read() == new
+            if not same:
+                shutil.copyfile(built[target]['path'], dst)
+            print(f"  {len(new):>9} {name}  ({built[target]['files']} files)"
+                  f"{'' if same else '  REWRITTEN'}")
+        dev = open(os.path.join(tmp, DEV_HTML), encoding='utf-8').read()
+    for path, text in ((DEV_HTML, dev), (RECORD, record_text(built, texts, version))):
+        full = os.path.join(ROOT, path)
+        same = os.path.exists(full) and open(full, encoding='utf-8').read() == text
+        if not same:
+            with open(full, 'w', encoding='utf-8') as f:
+                f.write(text)
+        print(f"  {len(text):>9} {path}{'' if same else '  REWRITTEN'}")
+    print(f"built with terser {version}. Commit {BUNDLE_DIR}/ (and {DEV_HTML}, if it"
+          " changed) in a commit of its own.")
+    return 0
+
+
+def build(args):
+    """`build --out DIR [targets]` builds into DIR; bare `build` is `release`."""
+    out, workers, targets = None, None, []
+    it = iter(args)
+    for a in it:
+        if a == '--out':
+            out = next(it, None)
+        elif a == '--workers':
+            workers = int(next(it, '0')) or None
+        else:
+            targets.append(a)
+    unknown = [t for t in targets if t not in BUNDLES]
+    if unknown:
+        sys.exit(f'no such bundle: {unknown}; the bundles are {list(BUNDLES)}')
+    if out is None:
+        if targets:
+            sys.exit('building some bundles needs --out DIR: the committed ones are'
+                     ' written together, with their record, by `release`')
+        return release(workers)
+    real = os.path.realpath(out)
+    if real in (os.path.realpath(ROOT), os.path.realpath(os.path.join(ROOT, BUNDLE_DIR))):
+        sys.exit(f'--out {out} is where the committed files live; the one command'
+                 ' that writes them is: python3 tools/bundle.py release')
+    built, _, version = build_into(out, targets or None, workers)
+    for t, b in built.items():
+        print(f"  {os.path.getsize(b['path']):>9} {b['path']}  ({b['files']} files)")
+    print(f"  {os.path.getsize(os.path.join(out, DEV_HTML)):>9}"
+          f" {os.path.join(out, DEV_HTML)}  (terser {version})")
     return 0
 
 
@@ -639,11 +942,11 @@ def check():
     # two pages cannot drift in markup - only in the tag block, which is derived.
     dev_path = os.path.join(ROOT, DEV_HTML)
     if not os.path.exists(dev_path):
-        bad.append(f"{DEV_HTML} is missing - run: python3 tools/bundle.py build")
+        bad.append(f"{DEV_HTML} is missing - run: python3 tools/bundle.py release")
     elif open(dev_path).read() != render_dev():
         bad.append(f"{DEV_HTML} is not what index.html regenerates to - it was"
                    " edited by hand, or index.html changed without a rebuild."
-                   " Run: python3 tools/bundle.py build")
+                   " Run: python3 tools/bundle.py release")
 
     # ...and the web bundle IS index.html's tag list, minus what cannot be
     # concatenated. A deployed page serving a bundle that omits a file the dev
@@ -709,7 +1012,7 @@ def check():
         f = os.path.join(ROOT, bundle_file(target))
         if not os.path.exists(f):
             bad.append(f"{bundle_file(target)} has not been built"
-                       " - run: python3 tools/bundle.py build")
+                       " - run: python3 tools/bundle.py release")
     # ...AND NOTHING MINIFIED OUTSIDE bundles/. Everything that ships is a
     # bundle, so a .min.js beside a source file is a leftover - it will not be
     # rebuilt, nothing loads it, and it is indistinguishable from something that
@@ -733,7 +1036,7 @@ def check():
 
 def minify():
     """Kept as a name people type; building the bundles is the same job now."""
-    return build()
+    return release()
 
 
 def show():
@@ -748,5 +1051,12 @@ if __name__ == '__main__':
     cmd = sys.argv[1] if len(sys.argv) > 1 else 'check'
     args = sys.argv[2:]
     if cmd == 'build':
-        sys.exit(build(args or None))
+        sys.exit(build(args))
+    if cmd in ('release', 'verify'):
+        workers = None
+        if '--workers' in args:
+            workers = int(args[args.index('--workers') + 1])
+        if cmd == 'release':
+            sys.exit(release(workers))
+        sys.exit(verify(fast='--fast' in args, workers=workers))
     sys.exit({'check': check, 'minify': minify, 'show': show}[cmd]())
