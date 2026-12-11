@@ -50,6 +50,30 @@ window.wireEmbedUI = wireEmbedUI;
 
 let seq = 0;
 
+// THE LATEST REQUEST ON AN ELEMENT WINS. show, showAsync and mountGridAsync
+// each take the next number for their element when they start, and an
+// asynchronous one looks again when its parse is done: if a newer request has
+// taken the element meanwhile, it mounts nothing and rejects with an
+// AbortError. Before, whichever parse finished LAST was mounted, and mounting
+// disposes what the element holds - so an older showAsync resolving after a
+// newer call put the old structure back and killed the new viewer, and a host
+// that destroys stale results then cleared the element (finding R2). A newer
+// request wins whether or not it succeeds: one whose parse throws still leaves
+// the older one superseded. A WeakMap, so an element that leaves the page
+// takes its number with it.
+const _mountRequests = new WeakMap();
+const _claimMount = (el) => {
+    const n = (_mountRequests.get(el) || 0) + 1;
+    _mountRequests.set(el, n);
+    return n;
+};
+const _superseded = (what) => {
+    const message = what + ': superseded by a newer mount on the same element';
+    return typeof DOMException === 'function'
+        ? new DOMException(message, 'AbortError')
+        : Object.assign(new Error(message), { name: 'AbortError' });
+};
+
 /**
  * Put a structure on the page.
  *
@@ -87,6 +111,7 @@ function show(target, text, options) {
     const opts = options || {};
     if (opts.async) return showAsync(el, text, opts);
 
+    _claimMount(el);
     const id = el.id || ('py2dmol_embed_' + (++seq));
     el.id = id;
     const frames = framesFromText(text, opts);
@@ -100,9 +125,11 @@ async function showAsync(target, text, options) {
         throw new Error('py2Dmol.showAsync: needs the text of a PDB/mmCIF file or BinaryCIF bytes');
     }
     const opts = options || {};
+    const request = _claimMount(el);
     const id = el.id || ('py2dmol_embed_' + (++seq));
     el.id = id;
     const frames = await framesFromTextAsync(text, opts);
+    if (_mountRequests.get(el) !== request) throw _superseded('py2Dmol.showAsync');
     return _mountFrames(el, id, frames, opts);
 }
 
@@ -113,6 +140,14 @@ async function mountGridAsync(items, options) {
     if (typeof window !== 'undefined' && window.py2dmolWorkers && globalOpts.prewarm !== false) {
         window.py2dmolWorkers.prewarm(Math.min(list.length || 4, 8));
     }
+    // One number per ELEMENT, however many items name it: a grid that puts
+    // two items in one element is not a newer request on itself.
+    const requests = new Map();
+    for (const item of list) {
+        const t = typeof item.target === 'string' ? document.getElementById(item.target) : item.target;
+        if (t && !requests.has(t)) requests.set(t, _claimMount(t));
+    }
+    const superseded = (t) => _mountRequests.get(t) !== requests.get(t);
     const parsedTasks = list.map((item) => {
         const merged = Object.assign({}, globalOpts, item.options || {});
         const payload = item.data !== undefined ? item.data : item.text;
@@ -121,6 +156,12 @@ async function mountGridAsync(items, options) {
     const resolved = new Array(list.length);
     const pending = parsedTasks.map((p, idx) => p.then((val) => { resolved[idx] = val; }));
     await Promise.all(pending);
+    // Superseded while parsing: mount none of it. A newer request that takes
+    // an element during the time slices below stops the grid there instead;
+    // what is already mounted was still the latest for its own element.
+    for (const t of requests.keys()) {
+        if (superseded(t)) throw _superseded('py2Dmol.mountGridAsync');
+    }
 
     const renderers = new Array(list.length);
     let idx = 0;
@@ -135,6 +176,7 @@ async function mountGridAsync(items, options) {
             const tgt = typeof entry.item.target === 'string'
                 ? document.getElementById(entry.item.target) : entry.item.target;
             if (!tgt) throw new Error('py2Dmol.mountGridAsync: missing target at index ' + idx);
+            if (superseded(tgt)) throw _superseded('py2Dmol.mountGridAsync');
             const id = tgt.id || ('py2dmol_embed_' + (++seq));
             tgt.id = id;
             renderers[idx] = _mountFrames(tgt, id, entry.frames, entry.merged);
