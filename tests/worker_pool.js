@@ -9,8 +9,35 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
+const zlib = require('zlib');
+const crypto = require('crypto');
 
 const ROOT = path.dirname(__dirname);
+
+// EVERY CHECK RUNS, OR THE RUN FAILS. The BinaryCIF parity check used to read
+// its input from a sibling checkout of bcif-lite and was skipped without one,
+// and the run still passed, printing "8/9 checks OK" - which is how CI and
+// every fresh clone ran it. The input is committed now (tests/fixtures/bcif/,
+// provenance in SOURCES.txt), a missing or altered file fails by name, and a
+// count short of EXPECTED_CHECKS fails the run.
+const EXPECTED_CHECKS = 9;
+const BCIF_FIXTURES = path.join(__dirname, 'fixtures', 'bcif');
+
+function readBcifFixture(name) {
+    const rel = 'tests/fixtures/bcif/' + name + '.gz';
+    const gz = path.join(BCIF_FIXTURES, name + '.gz');
+    if (!fs.existsSync(gz)) throw new Error('missing fixture ' + rel + ' (see tests/fixtures/bcif/SOURCES.txt)');
+    let want = null;
+    for (const line of fs.readFileSync(path.join(BCIF_FIXTURES, 'SHA256SUMS'), 'utf8').split('\n')) {
+        const m = line.match(/^([0-9a-f]{64})\s+(\S+)$/);
+        if (m && m[2] === name) want = m[1];
+    }
+    if (!want) throw new Error('tests/fixtures/bcif/SHA256SUMS has no line for ' + name);
+    const raw = zlib.gunzipSync(fs.readFileSync(gz));
+    const got = crypto.createHash('sha256').update(raw).digest('hex');
+    if (got !== want) throw new Error(rel + ' does not hold the file SHA256SUMS names (sha256 ' + got + ')');
+    return raw;
+}
 
 function loadEnv(workerMode) {
     const ctxObj = {
@@ -329,9 +356,8 @@ function bcifStrCol(name, strs, IntDataType, literalQuestionMark) {
     assert(statsAfterParse.transferredBytes > 0, 'Expected positive transferredBytes');
 
     // 2. BinaryCIF live worker parseAndConvertBCIF parity check
-    const bcifPath = path.resolve(ROOT, '../bcif-lite/tests/fixtures/1cbs_full.bcif');
-    if (fs.existsSync(bcifPath)) {
-        const bcifRaw = new envOk.Uint8Array(fs.readFileSync(bcifPath));
+    {
+        const bcifRaw = new envOk.Uint8Array(readBcifFixture('1cbs_full.bcif'));
         const beforeFallbacks = envOk.py2dmolWorkers.getStats().fallbackCount;
         const wBcif = await envOk.py2dmolWorkers.parseTextAsync(bcifRaw, { biounit: true });
         const afterFallbacks = envOk.py2dmolWorkers.getStats().fallbackCount;
@@ -726,5 +752,9 @@ function bcifStrCol(name, strs, IntDataType, literalQuestionMark) {
         passed++;
     }
 
-    console.log(`worker_pool.js: ${passed}/9 checks OK`);
+    if (passed !== EXPECTED_CHECKS) {
+        console.error(`worker_pool.js: FAIL: ${passed} checks ran, expected ${EXPECTED_CHECKS} - a pass must mean every check ran (update EXPECTED_CHECKS when adding one)`);
+        process.exit(1);
+    }
+    console.log(`worker_pool.js: ${passed}/${EXPECTED_CHECKS} checks OK`);
 })();

@@ -5,11 +5,34 @@ const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 const zlib = require('zlib');
+const crypto = require('crypto');
 const { performance } = require('perf_hooks');
 
 const ROOT = path.dirname(__dirname);
-const BCIF_FIXTURES = path.resolve(ROOT, '../bcif-lite/tests/fixtures');
-const MOLSTAR_EXAMPLES = path.resolve(ROOT, '../_OTHERS/molstar/data/examples');
+
+// THE REAL FILES ARE COMMITTED, SO THE REAL-FILE CHECKS ALWAYS RUN. They used
+// to be read from sibling checkouts of bcif-lite and Mol*, and without them
+// this test ran its synthetic inputs alone and still passed, printing
+// "synthetic-only" - which is how CI and every fresh clone ran it. The inputs
+// are in tests/fixtures/bcif/ now (provenance and licences in SOURCES.txt),
+// and a missing or altered file fails the run by name.
+const BCIF_FIXTURES = path.join(__dirname, 'fixtures', 'bcif');
+
+function readBcifFixture(name) {
+    const rel = 'tests/fixtures/bcif/' + name + '.gz';
+    const gz = path.join(BCIF_FIXTURES, name + '.gz');
+    if (!fs.existsSync(gz)) throw new Error('missing fixture ' + rel + ' (see tests/fixtures/bcif/SOURCES.txt)');
+    let want = null;
+    for (const line of fs.readFileSync(path.join(BCIF_FIXTURES, 'SHA256SUMS'), 'utf8').split('\n')) {
+        const m = line.match(/^([0-9a-f]{64})\s+(\S+)$/);
+        if (m && m[2] === name) want = m[1];
+    }
+    if (!want) throw new Error('tests/fixtures/bcif/SHA256SUMS has no line for ' + name);
+    const raw = zlib.gunzipSync(fs.readFileSync(gz));
+    const got = crypto.createHash('sha256').update(raw).digest('hex');
+    if (got !== want) throw new Error(rel + ' does not hold the file SHA256SUMS names (sha256 ' + got + ')');
+    return raw;
+}
 
 function loadSourceModules() {
     const noopEl = () => ({
@@ -610,38 +633,29 @@ async function runTests() {
     assert.strictEqual(qMarkFrames[0].coords.length, 1, 'String ? coordinate row must be dropped instead of becoming x=0');
     assert(Math.abs(qMarkFrames[0].coords[0][0] - 5.25) < 1e-4);
 
-    // 3. Optional real external fixtures when sibling repos are present on disk
-    let extNote = 'synthetic-only';
-    const cif1cbs = path.join(BCIF_FIXTURES, '1cbs_updated.cif');
-    const bcif1cbs = path.join(BCIF_FIXTURES, '1cbs_full.bcif');
-    const afPath = path.join(BCIF_FIXTURES, 'AF-P04637-F1-model_v6.bcif');
-    if (fs.existsSync(cif1cbs) && fs.existsSync(bcif1cbs) && fs.existsSync(afPath)) {
-        const cifText = fs.readFileSync(cif1cbs, 'utf8');
-        const bcifBytesReal = new Uint8Array(fs.readFileSync(bcif1cbs));
-        const cifFrame = py2Dmol.frameFromText(cifText);
-        const bcifFrame = py2Dmol.frameFromBinary(bcifBytesReal);
-        assert.strictEqual(bcifFrame.coords.length, cifFrame.coords.length);
-        for (let i = 0; i < cifFrame.coords.length; i++) {
-            for (let k = 0; k < 3; k++) {
-                assert(Math.abs(bcifFrame.coords[i][k] - cifFrame.coords[i][k]) < 1e-3);
-            }
-        }
-        const afBytes = new Uint8Array(fs.readFileSync(afPath));
-        const t0 = performance.now();
-        const afFrame = py2Dmol.frameFromBinary(afBytes);
-        const parseMs = performance.now() - t0;
-        assert.strictEqual(afFrame.coords.length, 393);
-        extNote = `1CBS=${cifFrame.coords.length}, AF-P04637=${parseMs.toFixed(2)}ms`;
-        const biounitPath = path.join(MOLSTAR_EXAMPLES, '21nr.bcif');
-        if (fs.existsSync(biounitPath)) {
-            const buBytes = new Uint8Array(fs.readFileSync(biounitPath));
-            const bioFrames = py2Dmol.framesFromBinary(buBytes, { biounit: true });
-            assert(bioFrames[0].coords.length > 500);
-            extNote += `, 21nr=${bioFrames[0].coords.length}`;
+    // 3. Real files, committed under tests/fixtures/bcif/: mmCIF against
+    // BinaryCIF of one entry, an AlphaFold model, and an entry with an assembly
+    const cifText = readBcifFixture('1cbs_updated.cif').toString('utf8');
+    const bcifBytesReal = new Uint8Array(readBcifFixture('1cbs_full.bcif'));
+    const cifFrame = py2Dmol.frameFromText(cifText);
+    const bcifFrame = py2Dmol.frameFromBinary(bcifBytesReal);
+    assert.strictEqual(bcifFrame.coords.length, cifFrame.coords.length);
+    for (let i = 0; i < cifFrame.coords.length; i++) {
+        for (let k = 0; k < 3; k++) {
+            assert(Math.abs(bcifFrame.coords[i][k] - cifFrame.coords[i][k]) < 1e-3);
         }
     }
+    const afBytes = new Uint8Array(readBcifFixture('AF-P04637-F1-model_v6.bcif'));
+    const t0 = performance.now();
+    const afFrame = py2Dmol.frameFromBinary(afBytes);
+    const parseMs = performance.now() - t0;
+    assert.strictEqual(afFrame.coords.length, 393);
+    const buBytes = new Uint8Array(readBcifFixture('21nr.bcif'));
+    const bioFrames = py2Dmol.framesFromBinary(buBytes, { biounit: true });
+    assert(bioFrames[0].coords.length > 500);
+    const realNote = `1CBS=${cifFrame.coords.length}, AF-P04637=${parseMs.toFixed(2)}ms, 21nr=${bioFrames[0].coords.length}`;
 
-    console.log(`OK: py2Dmol BCIF self-contained + M3 hardening passed (${extNote})`);
+    console.log(`OK: py2Dmol BCIF self-contained + M3 hardening + real files passed (${realNote})`);
 }
 
 runTests().catch((err) => {
