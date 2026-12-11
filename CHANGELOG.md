@@ -21,6 +21,16 @@ operator `A_2`. They call it `A|2` now, take the operator's id from the file
 rather than counting the operators, and keep the plain chain name under
 operator `1` alone. A selector written against `A_2` stops matching.
 
+**A superseded `showAsync()` now rejects with an `AbortError`.** When a newer
+`show()`, `showAsync()` or `mountGridAsync()` claims the same element before an
+older `showAsync()` has finished parsing, the older call mounts nothing and its
+promise rejects with a `DOMException` named `AbortError`; it used to resolve
+with a viewer. `mountGridAsync()` does the same when any of its elements is
+claimed by a newer request. A host that awaits these calls without catching
+now sees an unhandled rejection where it saw none. Catch it and ignore it when
+`err.name === 'AbortError'`, the way a `fetch` cancelled with an
+`AbortController` is handled: the newer request is the one on screen.
+
 ### Fixed
 
 **`showAsync` draws covalent links to ligands.** The worker dropped every
@@ -60,6 +70,34 @@ workers, which turns the pool off after its first attempt), every surface build
 left its entry in the list of builds in progress, holding the finished mesh, for
 the life of the page: 120 builds kept 120 entries and 26 MB. The entry is now
 removed when the build finishes, with a worker or without one.
+
+**The newest request on an element is what it shows.** Two calls on one element
+used to race: whichever parse finished last was mounted, and mounting disposes
+what the element holds. So an older `showAsync()` that resolved after a newer
+call put the old structure back and killed the newer viewer; a sync `show()`
+made while an async one was parsing was replaced the same way; and a host that
+destroys stale results, as UniWeave's stage does, then cleared the element and
+was left showing nothing. Each element now keeps a request number, and only
+the latest request mounts.
+
+**A disposed viewer is let go, and draws nothing.** A viewer mounted without
+controls watches its host element for size changes, and `dispose()` left that
+observer connected. The host outlives every viewer mounted into it, so each
+disposed renderer stayed alive with its frames and its canvas: twenty
+structure changes on one element kept twenty of them and took the heap from
+9 MB to 44, and the next resize of the host drew all twenty. `dispose()`
+disconnects it now, and `render()` on a disposed viewer returns without
+drawing, whoever calls it.
+
+**`controls: true` gives back what it took, too.** The notebook's shell, which
+`py2Dmol.show(el, text, {controls: true})` mounts, took a window listener, five
+document listeners, five capture listeners on the host, an observer on the
+page body and a BroadcastChannel, and `dispose()` returned none of them: each
+disposed viewer stayed alive, a click anywhere ran its handlers, a mouseup
+reached its slider, and every change to the page woke its observer. The first
+such viewer on a page was also held for good by the slider readout's document
+listener. All of them are released by `dispose()` now. A page that never calls
+`dispose()`, a notebook among them, behaves as before.
 
 ## 2.0.0
 
