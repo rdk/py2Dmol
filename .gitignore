@@ -21,6 +21,11 @@ implementation_plan.md
 # against (tools/sync_bcif_lite.py verify). Ignored with every other .json, it
 # was never committed, so the decoder's hand edits went unrecorded.
 !src/io/bcif.vendor.json
+# ...and the pinned build tools. tools/bundle.py minifies with the terser that
+# package-lock.json names (`npm ci` installs it), so a rebuild gives the bytes
+# that are committed; `npx terser` took whatever the registry served that day.
+!/package.json
+!/package-lock.json
 node_modules/
 *.egg-info/
 

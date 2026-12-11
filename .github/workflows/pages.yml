@@ -32,6 +32,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install the pinned bundle minifier (terser, from package-lock.json)
+        run: npm ci
+
       - name: Run full verification gate
         run: ./tools/check.sh
 
