@@ -1014,12 +1014,248 @@ function makeRenderer(frames) {
         assert.strictEqual(JSON.stringify(cm.normCategoryMap({ 1: false })), '{"1":false}');
     }
 
+    // 11. H1: a mesh is reused only for the atoms it was built from.
+    // The frame half of the shared-mesh key (_coordsStamp) hashed the rounded trace, the heavy
+    // atoms when kept, and the first and last character of each residue type and chain. Mode A
+    // (collectModeAAtoms) also rebuilds every side-chain atom from the side-chain table and reads
+    // the residue names, so frames that differ only there shared one key: a second viewer was
+    // handed the first viewer's mesh, and a trajectory step that moved only side chains kept the
+    // old one. Each case compares the mesh the renderer serves with an independent build of the
+    // same frame, after checking that the two frames' own builds differ, so that a reused mesh
+    // cannot pass for a correct one. (renderer/p3_surface_collision.js in the dev notes.)
+    const tick = () => new Promise((res) => setImmediate(res));
+    const slotOf = (rr) => rr._surfaceLayers.get('default');
+    {
+        const zlib = require('zlib');
+        const bytesOf = (a) => Buffer.from(a.buffer, a.byteOffset, a.byteLength);
+        const sameMesh = (a, b) => !!(a && b && a.vertexCount === b.vertexCount
+            && bytesOf(a.positions).equals(bytesOf(b.positions)));
+        // what setSurface's own synchronous branch builds, with no cache in the way
+        const indep = (frame, st) => mesher.buildGaussianSurface(
+            mesher.collectModeAAtoms(frame, { excludeLigands: st.excludeLigands, includeShortPeptides: st.includeShortPeptides, chains: st.chains }),
+            { sigma: st.sigma, iso: st.iso, spacing: st.spacing, softProbe: st.softProbe, adaptSmall: st.adaptSmall, caOnly: st.caOnly, noWorker: true, cancelKey: null });
+
+        // The first twelve residues of 1FBL (100 to 111, TRP 109 among them), written out as PDB so
+        // that side chains can be edited atom by atom.
+        const cif = zlib.gunzipSync(fs.readFileSync(path.join(ROOT, 'examples/data/p2rank-1fbl/1fbl.cif.gz'))).toString('utf8');
+        const cols = [];
+        const atoms = [];
+        for (const line of cif.split('\n')) {
+            if (line.startsWith('_atom_site.')) { cols.push(line.trim().slice('_atom_site.'.length)); continue; }
+            if (!line.startsWith('ATOM ')) continue;
+            const t = line.trim().split(/\s+/);
+            const at = (k) => t[cols.indexOf(k)];
+            const resi = +at('auth_seq_id');
+            if (resi >= 112) break;
+            atoms.push({ el: at('type_symbol'), name: at('label_atom_id'), resn: at('label_comp_id'),
+                chain: at('auth_asym_id'), resi, x: +at('Cartn_x'), y: +at('Cartn_y'), z: +at('Cartn_z') });
+        }
+        assert.strictEqual(new Set(atoms.map((a) => a.resi)).size, 12, '1FBL fragment holds twelve residues');
+        const pdbLines = (list) => list.map((a, i) => 'ATOM  ' + String(i + 1).padStart(5) + ' '
+            + (a.name.length < 4 ? ' ' + a.name.padEnd(3) : a.name) + ' ' + a.resn.padStart(3) + ' ' + a.chain[0]
+            + String(a.resi).padStart(4) + '    ' + a.x.toFixed(3).padStart(8) + a.y.toFixed(3).padStart(8)
+            + a.z.toFixed(3).padStart(8) + '  1.00 50.00          ' + a.el.padStart(2)).join('\n');
+        const framesOf = (text) => {
+            const p = sandbox.parsePDB(text, {});
+            return p.models.map((m) => sandbox.convertParsedToFrameData(m, p.modresMap, null, false, p.conectMap, p.structConn, null, {}));
+        };
+        const BB = new Set(['N', 'CA', 'C', 'O', 'OXT', 'CB']);
+        // a chi1 rotamer change: every atom beyond CB turned 120 degrees about CA->CB
+        const repack = (list) => {
+            const byRes = new Map();
+            for (const a of list) { if (!byRes.has(a.resi)) byRes.set(a.resi, {}); byRes.get(a.resi)[a.name] = a; }
+            const c = Math.cos(2 * Math.PI / 3), s = Math.sin(2 * Math.PI / 3);
+            return list.map((a) => {
+                const r = byRes.get(a.resi);
+                if (BB.has(a.name) || !r.CA || !r.CB) return a;
+                let ux = r.CB.x - r.CA.x, uy = r.CB.y - r.CA.y, uz = r.CB.z - r.CA.z;
+                const ul = Math.hypot(ux, uy, uz); ux /= ul; uy /= ul; uz /= ul;
+                const vx = a.x - r.CB.x, vy = a.y - r.CB.y, vz = a.z - r.CB.z, d = ux * vx + uy * vy + uz * vz;
+                return Object.assign({}, a, {
+                    x: r.CB.x + vx * c + (uy * vz - uz * vy) * s + ux * d * (1 - c),
+                    y: r.CB.y + vy * c + (uz * vx - ux * vz) * s + uy * d * (1 - c),
+                    z: r.CB.z + vz * c + (ux * vy - uy * vx) * s + uz * d * (1 - c),
+                });
+            });
+        };
+        const toAla = (list, resi) => list.filter((a) => a.resi !== resi || BB.has(a.name))
+            .map((a) => (a.resi === resi ? Object.assign({}, a, { resn: 'ALA' }) : a));
+        const [WT] = framesOf(pdbLines(atoms) + '\nEND\n');
+        const [REP] = framesOf(pdbLines(repack(atoms)) + '\nEND\n');
+        const [MUT] = framesOf(pdbLines(toAla(atoms, 109)) + '\nEND\n');
+        const [CAO] = framesOf(pdbLines(atoms.filter((a) => a.name === 'CA')) + '\nEND\n');
+        for (const [nm, f] of [['repack', REP], ['W109A', MUT], ['C-alpha', CAO]]) {
+            assert.strictEqual(JSON.stringify(f.coords), JSON.stringify(WT.coords), `H1 ${nm}: same trace as the wild type`);
+        }
+
+        // A repacked chain and a point mutant, each in a second viewer beside the wild type.
+        const rWT = makeRenderer([WT]);
+        const mWT = await rWT.setSurface({});
+        for (const [nm, f] of [['repacked chain', REP], ['point mutant W109A', MUT]]) {
+            const own = indep(f, slotOf(rWT));
+            assert(!sameMesh(own, mWT), `H1 ${nm}: its own build differs from the wild type's`);
+            const m = await makeRenderer([f]).setSurface({});
+            assert(m !== mWT && sameMesh(m, own),
+                `H1 ${nm}: the second viewer serves ${m && m.vertexCount} vertices, its own build has ${own.vertexCount}`);
+        }
+
+        // One viewer, a two-model file whose second model repacks the side chains: the step must
+        // rebuild. Its own spacing keeps the cases above out of the cache.
+        {
+            const [f0, f1] = framesOf('MODEL        1\n' + pdbLines(atoms) + '\nENDMDL\nMODEL        2\n'
+                + pdbLines(repack(atoms)) + '\nENDMDL\nEND\n');
+            const rr = makeRenderer([f0, f1]);
+            const m0 = await rr.setSurface({ spacing: 1.3 });
+            const own1 = indep(f1, slotOf(rr));
+            assert(!sameMesh(own1, m0), 'H1 trajectory step: the two models make different meshes');
+            rr.currentFrame = 1;
+            rr.coords = f1.coords;
+            rr._syncSurfaceForCurrentFrame();
+            await tick();
+            const m1 = slotOf(rr).mesh;
+            assert(sameMesh(m1, own1), `H1 trajectory step: frame 1 serves ${m1 && m1.vertexCount} vertices, its own build has ${own1.vertexCount}`);
+        }
+
+        // UniWeave's pinned card: a C-alpha payload gets a surface, then the full payload arrives.
+        {
+            const opts = { preset: 'standard', atomSource: 'auto', spacing: 1.2 };
+            const mCa = await makeRenderer([CAO]).setSurface(opts);
+            const rFull = makeRenderer([WT]);
+            const mFull = await rFull.setSurface(opts);
+            const own = indep(WT, slotOf(rFull));
+            assert(!sameMesh(own, mCa), 'H1 C-alpha then full: the two payloads make different meshes');
+            assert(mFull && !mFull.caOnly && sameMesh(mFull, own),
+                `H1 C-alpha then full: the full payload serves ${mFull && mFull.vertexCount} vertices (caOnly ${mFull && mFull.caOnly}), its own build has ${own.vertexCount}`);
+        }
+
+        // The plan's synthetic case: four residues and one side-chain atom, 2 A or 5 A out.
+        {
+            const mk = (off) => ({
+                coords: [[0, 0, 0], [3.8, 0, 0], [7.6, 0, 0], [11.4, 0, 0]],
+                chains: ['A', 'A', 'A', 'A'],
+                position_types: ['P', 'P', 'P', 'P'],
+                position_names: ['ALA', 'ALA', 'ALA', 'ALA'],
+                sidechains: {
+                    pos: new Int32Array([1]), frameOf: new Int32Array([-1]), coef: new Float32Array([0, off, 0]),
+                    bonds: new Int32Array(0), toBackbone: new Int32Array(0), names: ['CB'], elements: ['C'], onBackbone: new Uint8Array([0]),
+                },
+            });
+            const fA = mk(2);
+            const mA = await makeRenderer([fA]).setSurface({});
+            const mB = await makeRenderer([mk(5)]).setSurface({});
+            assert.strictEqual(mA && mA.vertexCount, 356, 'H1 synthetic: the 2 A side chain builds 356 vertices');
+            assert.strictEqual(mB && mB.vertexCount, 384, 'H1 synthetic: the 5 A side chain is served its own 384 vertices');
+            // The memo is keyed by the coordinate array, so a frame that shares that array and not
+            // the side-chain table must not be handed the other frame's stamp.
+            const shared = Object.assign(mk(5), { coords: fA.coords });
+            const mS = await makeRenderer([shared]).setSurface({});
+            assert.strictEqual(mS && mS.vertexCount, 384, 'H1 synthetic: a frame sharing only the coordinate array gets its own stamp');
+        }
+
+        // Smaller differences the stamp must see, on four more residues: a residue name alone (a
+        // D-residue mirrors its synthesized backbone), chain labels that differ only in a middle
+        // character, two coefficients with their signs flipped (which a plain FNV word hash
+        // cancels), and the name of an on-backbone side-chain atom (only an 'N' there stops Mode A
+        // synthesizing that residue's N).
+        {
+            const base = (over) => Object.assign({
+                coords: [[0, 30, 0], [3.8, 30, 0], [7.6, 30, 0], [11.4, 30, 0]],
+                chains: ['A10', 'A10', 'A10', 'A10'],
+                position_types: ['P', 'P', 'P', 'P'],
+                position_names: ['ALA', 'ALA', 'ALA', 'ALA'],
+                sidechains: null,
+            }, over);
+            const sc = (c, name = 'CB', onBackbone = 0, pos = 1) => ({ pos: new Int32Array([pos]), frameOf: new Int32Array([-1]),
+                coef: new Float32Array(c), names: [name], onBackbone: new Uint8Array([onBackbone]) });
+            const pairs = [
+                ['a D-residue name', base({}), base({ position_names: ['ALA', 'DAL', 'ALA', 'ALA'] })],
+                ['chain labels A10 and A20', base({}), base({ chains: ['A10', 'A10', 'A20', 'A20'] })],
+                ['two coefficient signs', base({ sidechains: sc([0.5, 2, 1.5]) }), base({ sidechains: sc([0.5, -2, -1.5]) })],
+                ['an on-backbone atom name', base({ sidechains: sc([-1.2, 0.8, 0], 'N', 1, 2) }),
+                    base({ sidechains: sc([-1.2, 0.8, 0], 'CD', 1, 2) })],
+            ];
+            for (const [nm, f1, f2] of pairs) {
+                const r1 = makeRenderer([f1]);
+                const m1 = await r1.setSurface({ preset: 'coarse' });
+                const own2 = indep(f2, slotOf(r1));
+                assert(!sameMesh(own2, m1), `H1 ${nm}: the two frames make different meshes`);
+                const m2 = await makeRenderer([f2]).setSurface({ preset: 'coarse' });
+                assert(sameMesh(m2, own2), `H1 ${nm}: the second viewer serves ${m2 && m2.vertexCount} vertices, its own build has ${own2.vertexCount}`);
+            }
+        }
+    }
+
+    // 12. H1: one stamp per new trajectory step, none on a second pass or a camera render.
+    // The stamp's memo was written onto the frame object, and _resolvedFrame (core/mol.js) builds
+    // a new copy of the frame on every call, so the memo never hit: a step hashed the frame once in
+    // the sync and again in setSurface, in a second pass through the trajectory as in the first
+    // (renderer/p3f_stamp_recompute.js). The renderer here resolves frames with the shipped
+    // _resolvedFrame, copy and all; window.__surfaceStamps counts the stamps actually computed.
+    {
+        const L = require('./lift.js');
+        const lifted = vm.runInContext(`({ ${L.method('_resolvedFrame')} })`, sandbox);
+        const stamps = () => sandbox.__surfaceStamps || 0;
+        const model = (dx) => ({
+            coords: [[dx, 0, 0], [3.8 + dx, 0, 0], [7.6 + dx, 0, 0], [11.4 + dx, 0, 0]],
+            chains: ['A', 'A', 'A', 'A'],
+            position_types: ['P', 'P', 'P', 'P'],
+            position_names: ['ALA', 'SER', 'ALA', 'ALA'],
+            sidechains: {
+                pos: new Int32Array([1, 1]), frameOf: new Int32Array([-1, -1]), coef: new Float32Array([0, 1.5, 0, 0, 2.4, 0.8]),
+                names: ['CB', 'OG'], onBackbone: new Uint8Array([0, 0]),
+            },
+        });
+        const playthrough = async (frames, alignTransform) => {
+            const rr = makeRenderer(frames);
+            rr._resolvedFrame = lifted._resolvedFrame;
+            rr._resolvePlddtData = () => null;
+            if (alignTransform) rr.objectsData.obj1.alignTransform = alignTransform;
+            const step = async (k) => {
+                rr.currentFrame = k;
+                rr.coords = frames[k].coords;
+                const s0 = stamps();
+                rr._syncSurfaceForCurrentFrame();
+                await tick();
+                return stamps() - s0;
+            };
+            rr.coords = frames[0].coords;
+            await rr.setSurface({});
+            await step(0);
+            const first = [];
+            for (let k = 1; k < frames.length; k++) first.push(await step(k));
+            const second = [];
+            for (let k = 0; k < frames.length; k++) second.push(await step(k));
+            const s0 = stamps();
+            const mesh = slotOf(rr).mesh;
+            const renders = rr.renders.length;
+            for (let i = 0; i < 30; i++) rr._syncSurfaceForCurrentFrame();
+            await tick();
+            return { first, second, camera: stamps() - s0, cameraKept: slotOf(rr).mesh === mesh && rr.renders.length === renders };
+        };
+        const shifting = [0, 1, 2, 3, 4, 5].map((k) => model(20 + 0.3 * k));
+        const identical = [0, 1, 2, 3, 4, 5].map(() => model(40));
+        const sh = await playthrough(shifting);
+        assert.deepStrictEqual(sh.first, [1, 1, 1, 1, 1], `H1 models 0.3 A apart: one stamp per new step (got ${sh.first})`);
+        assert.deepStrictEqual(sh.second, [0, 0, 0, 0, 0, 0], `H1 models 0.3 A apart: no stamp in a second pass (got ${sh.second})`);
+        assert(sh.camera === 0 && sh.cameraKept, `H1 camera renders compute no stamp and rebuild nothing (${sh.camera} stamps)`);
+        const id = await playthrough(identical);
+        assert.deepStrictEqual(id.first, [1, 1, 1, 1, 1], `H1 identical models: one stamp per new step (got ${id.first})`);
+        assert.deepStrictEqual(id.second, [0, 0, 0, 0, 0, 0], `H1 identical models: no stamp in a second pass (got ${id.second})`);
+        // An aligned object's frame is a new copy of every array on each call (_transformedFrame),
+        // which no memo can recognise, so a second pass still costs one stamp per step. The sync
+        // hands the frame it stamped to setSurface, which is what keeps it at one rather than two.
+        const al = await playthrough(shifting, { t: [1, -2, 0.5], u: [0, -1, 0, 1, 0, 0, 0, 0, 1] });
+        assert.deepStrictEqual(al.first, [1, 1, 1, 1, 1], `H1 aligned object: one stamp per new step (got ${al.first})`);
+        assert.deepStrictEqual(al.second, [1, 1, 1, 1, 1, 1], `H1 aligned object: one stamp per step in a second pass (got ${al.second})`);
+    }
+
     console.log('PASS Mode A backbone, PRO dedupe, cis-Pro, D-AA, nucleic, ligands & caOnly');
     console.log('PASS Mode B PDB/CIF/BCIF keepHeavyAtoms, altLoc/HOH filtering & transforms');
     console.log('PASS Gaussian mesher EXP_LUT, owner weights, Uint16/32, CCW winding & large-chain guard');
     console.log('PASS Channel-independent cached IDW weights with NaN safety');
     console.log('PASS PointCloud signed/high categories, NaN filter, surface projection & 3D-DDA picking');
     console.log('PASS Colormaps, multi-surface slots, scalar-field isosurfaces, clip planes & 3D shapes');
+    console.log('PASS Surface reuse matches independent builds; one stamp per new trajectory step');
     console.log('surface_mesher: ok');
 })().catch((err) => {
     console.error(err);
