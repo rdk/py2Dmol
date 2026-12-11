@@ -58,6 +58,24 @@ from a `develop` commit, or vendoring its embed bundle, can give bundles that la
 that commit's sources. Install or vendor from `main` or a tag, or run
 `npm ci && python3 tools/bundle.py release` in the checkout first.
 
+**The BinaryCIF decoder is bcif-lite 0.2.0, which refuses some files the old
+copy read.** `src/io/bcif.js` is generated from bcif-lite's tag `v0.2.0` again,
+instead of being a copy of bcif-lite 0.1.0 with fixes made here. The size
+limits, the FixedPoint and IntervalQuantization guards and the NaN reading of
+`toFloat32Array(true)` are bcif-lite's own now, with the same defaults. A file
+whose run lengths or packed integers do not add up to the sizes it declares, or
+whose row count is negative or not a whole number, now fails to load with an
+error; the old copy cut the excess or left zeros. Error messages read
+differently, for example `id RunLength srcSize 50000000 exceeds safe limit
+65536 (maxElements)`. Code that calls `bcifLite` directly sees three more
+changes. A column's `int()` returns a value beyond 32 bits as it is instead of
+wrapping it. `maxElements` and `maxTotalElements` must be numbers of at least
+1, or `Infinity` for no cap; the old copy ignored zero, negative and
+non-numeric values, and turned `Infinity` into a cap of 0. And a global
+`TextDecoder` is required, as in every browser and in Node 11 and later. To
+change the decoder, fix it in bcif-lite, then run
+`python3 tools/sync_bcif_lite.py sync --ref <tag>`.
+
 ### Fixed
 
 **A surface is rebuilt when only side chains or residue names differ.** A mesh
