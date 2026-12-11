@@ -118,24 +118,7 @@ const EXPECTED = {
 // row is one row of the loader comparison table (refactoring plan, frames
 // note, "The two loaders compared"), by its finding.
 const EXPECTED_FAILURES = [
-    // L1: main-thread BinaryCIF ignores the assembly, so 1FBL keeps 400
-    // positions where text and the worker build 800, and 4INS keeps 104 where
-    // they keep 52. Every other check of those cases waits on this one.
-    { fixture: '1FBL', format: 'bcif', options: 'default', check: 'positions', packet: 'H2', finding: 'L1' },
-    { fixture: '4INS', format: 'bcif', options: 'default', check: 'positions', packet: 'H2', finding: 'L1' },
-    // L4: the worker names assembly copies `A_2`, the main thread `A|2`.
-    { fixture: '1FBL', format: '*', options: 'default', check: 'chains', packet: 'H2', finding: 'L4' },
-    // L2: the worker drops every link whose partner is not a polymer.
-    { fixture: '1BBH', format: '*', options: '*', check: 'covalent links', packet: 'H2', finding: 'L2' },
-    { fixture: '1A09', format: '*', options: '*', check: 'covalent links', packet: 'H2', finding: 'L2' },
-    // L3: the worker leaves the dictionary's metal bonds out, so a haem's list
-    // is incomplete and the renderer falls back to distance inside it.
-    { fixture: '1BBH', format: '*', options: '*', check: 'drawn bonds', packet: 'H2', finding: 'L3' },
-    { fixture: '4HHB', format: '*', options: '*', check: 'drawn bonds', packet: 'H2', finding: 'L3' },
-    // L7: the two side-chain builders use different C-alpha step limits.
-    { fixture: '4HHB', format: '*', options: '*', check: 'side-chain table', packet: 'H2', finding: 'L7' },
     // L5: with the assembly applied, the declaration covers the first copy.
-    // (On BinaryCIF this also waits for H2's L1, which builds the copies.)
     { fixture: '1FBL', format: '*', options: 'default', check: 'declared disulfides', packet: 'U5', finding: 'L5' },
     // L6: the worker carries no disulfide declaration at all.
     { fixture: '1FBL', format: '*', options: '*', check: 'disulfide parity', packet: 'A1', finding: 'L6' },
