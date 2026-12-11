@@ -31,6 +31,24 @@ now sees an unhandled rejection where it saw none. Catch it and ignore it when
 `err.name === 'AbortError'`, the way a `fetch` cancelled with an
 `AbortController` is handled: the newer request is the one on screen.
 
+**State files that carry maps are larger.** `save_state` now writes every map
+a frame carries, not only the PAE, and with them `pae_n`, `align` and
+`allow_reflection` (see the PAE entry under Fixed). A 500-frame, 400-residue
+trajectory with a PAE and a contact map on every frame went from 84.6 MB to
+142.0 MB, 68% larger; a file with no maps grows by a few bytes a frame. Files
+written before this change load as they did, and their frames come back with
+no alignment request, as they always have. Nothing needs doing; to keep a file
+small, pass `add()` only the maps you want saved.
+
+**`load_state` refuses a file of a format version it does not know.** It read
+every file as version 2.0 whatever the file said, so a file from a later
+format would have been misread without a word. A file whose `version` is not
+"2.0" now raises `ValueError` naming the version, before the viewer changes.
+Files with no version, written before versions were recorded, load as before,
+and `save_state` still writes "2.0", because an older reader ignores the fields
+this release adds. A refused file needs the py2Dmol that wrote it, or a later
+one.
+
 ### Fixed
 
 **A surface is rebuilt when only side chains or residue names differ.** A mesh
@@ -107,6 +125,48 @@ grew without bound: about 450 frames after 40 cycles of three four-frame
 objects. `clear()` now drops the cache with the objects, and `load_state` drops
 the entries of the objects it replaces. Colours are unchanged; the cache only
 saves rescanning frames.
+
+**A viewer that loads a state file keeps its own ID.** `load_state` took the
+whole saved configuration, including the ID of the viewer that wrote the file,
+so two viewers that loaded one file shared an ID, and a viewer already on
+screen sent its later updates to a viewer that was not on the page.
+
+**A state file that cannot be loaded leaves the viewer as it was.**
+`load_state` emptied the viewer before it read the file, so a file that failed
+part of the way through left an empty object named `0` in place of the
+viewer's scene. The whole file is now read first, and a file that cannot be
+loaded raises `ValueError` naming the file, the object and the frame. A
+missing file or one that is not JSON still prints an error and changes
+nothing.
+
+**A saved PAE loads again, with its maps and its alignment flags.**
+`save_state` writes each frame's PAE as base64 text, and `load_state` handed
+that text to `add()`, which takes numbers, so every state file with a PAE that
+Python had written failed with "could not convert string to float". The writer
+also left out `pae_n` (the residue count of a resampled PAE), every map but the
+PAE, and the request to superpose the frames, so a trajectory came back
+unaligned even when it loaded. The saved PAE and maps now go into the frame as
+they were written, after a check that each is base64 of a square matrix of
+bytes, and `pae_n`, `maps`, `align` and `allow_reflection` are written and read
+back. A nested matrix of numbers, the old spelling, still loads.
+
+**A session saved by the web app loads with its PAE and maps.** The web app
+saves a frame's PAE, and often its maps, as a flat list of the matrix's bytes.
+`load_state` handed that list to `add()`, which warned that it was not a 2D
+matrix and dropped it. The list is now read as those bytes, the way the web
+app's own panel reads it, with the session's `pae_n` and each map's own scale
+and labels. A list that is not a square number of whole numbers from 0 to 255
+is refused with `ValueError`.
+
+**A state file loaded into a viewer on screen reaches it in one update, or not
+at all.** `load_state` added the file to a viewer on screen frame by frame, one
+output per frame, on top of whatever the page showed, and a page can be added
+to but not emptied, so a viewer showing another scene drew a mixture of the
+two. When the page shows nothing yet, or the start of the restored scene (a
+reload of the same file), it is now sent what it lacks in one update: 200
+frames of 400 positions went from 200 outputs and 2.9 MB to one output of
+2.0 MB. When it shows anything else, nothing is sent: a note says the screen
+keeps its scene, and `show()` displays the restored one.
 
 ## 2.0.0
 

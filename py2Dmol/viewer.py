@@ -790,6 +790,115 @@ def _encode_map(matrix, vmin, vmax, cap):
     return base64.b64encode(scaled.flatten().tobytes()).decode('ascii'), n
 
 
+# --- READING A SAVED MATRIX BACK -------------------------------------------
+#
+# A state file stores the PAE and every map the way a frame holds them, as
+# base64 text of the scaled bytes that _encode_map made, with the residue
+# count beside it. load_state puts that text into the frame as it is: handing
+# it to add(), which wants numbers, is how every saved PAE came to fail with
+# "could not convert string to float". The web app writes the same bytes as a
+# flat list of numbers (Array.from of its Uint8Array, src/app/session.js),
+# which is read as those bytes, as panels/heatmap.js reads it. The old
+# spelling, a nested matrix of numbers, is still read through add(), which
+# encodes it.
+
+# THE FORMAT VERSIONS load_state READS, beside a file with no version at all,
+# which is what files from before versions were recorded have. Python and the
+# web app both write "2.0"; the fields added since (pae_n, maps, align,
+# allow_reflection) are ones an older reader skips, so they did not need a new
+# number. A file of any other version is refused before the viewer changes: a
+# reader cannot know what a later format changed the meaning of, and reading
+# it as 2.0 anyway is how a file comes to be misread without a word.
+_STATE_VERSIONS = ("2.0",)
+
+
+def _saved_matrix(data, what):
+    """A saved matrix in the form a frame holds it: base64 text of its bytes.
+
+    Checked, not trusted: text that is not base64 of a square of bytes is
+    refused with ValueError naming `what`, so a damaged file fails before the
+    viewer loading it changes, not in the browser.
+    """
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except ValueError as e:                    # binascii.Error is a ValueError
+        raise ValueError(f"{what} is not base64 text ({e})") from None
+    side = int(round(len(raw) ** 0.5))
+    if not raw or side * side != len(raw):
+        raise ValueError(f"{what} holds {len(raw)} bytes, which is not a square"
+                         " matrix")
+    return data
+
+
+def _is_flat(data):
+    """Is `data` a flat list of numbers, the web app's spelling of the bytes?"""
+    return (isinstance(data, list) and len(data) > 0
+            and not isinstance(data[0], (list, tuple, dict, str)))
+
+
+def _flat_bytes(data, what):
+    """The web app's flat list of a matrix's bytes, as base64 text.
+
+    Refused with ValueError naming `what` unless every entry is a whole number
+    from 0 to 255 and there is a square number of them.
+    """
+    try:
+        arr = np.asarray(data, dtype=float)
+    except (TypeError, ValueError):
+        arr = None
+    if (arr is None or arr.ndim != 1 or not np.all(np.isfinite(arr))
+            or np.any(arr != np.round(arr)) or arr.min() < 0 or arr.max() > 255):
+        raise ValueError(f"{what} is a flat list that is not bytes (whole"
+                         " numbers from 0 to 255)")
+    text = base64.b64encode(arr.astype(np.uint8).tobytes()).decode("ascii")
+    return _saved_matrix(text, what)
+
+
+def _saved_count(value, what):
+    """A saved residue count (`pae_n`, a map's `n`), as an int above zero."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError, OverflowError):
+        n = None
+    if isinstance(value, bool) or n is None or n != value or n < 1:
+        raise ValueError(f"{what} must be a whole number above zero, got {value!r}")
+    return n
+
+
+def _read_saved_maps(maps):
+    """A saved frame's `maps`, as (what add() must encode, what is encoded).
+
+    An entry whose data is base64 text, or the web app's flat list of bytes,
+    is kept as it was saved, its data checked (and the list turned into text)
+    and its `n` checked by _saved_count. Any other entry, a nested matrix of
+    numbers above all, goes to add()'s `maps=`, which encodes it with its
+    options as it would for any caller.
+    """
+    if not maps:
+        return None, {}
+    if not isinstance(maps, dict):
+        raise ValueError(f"maps is a {type(maps).__name__}, not an object")
+    numeric, encoded = {}, {}
+    for key, entry in maps.items():
+        opts = entry if isinstance(entry, dict) else {"data": entry}
+        data = opts.get("data")
+        if isinstance(data, str):
+            if not data:
+                continue
+            text = _saved_matrix(data, f"map {key!r}")
+        elif _is_flat(data):
+            text = _flat_bytes(data, f"map {key!r}")
+        else:
+            numeric[key] = entry
+            continue
+        out = dict(opts)
+        out["data"] = text
+        if out.get("n"):            # 0 or absent is "unknown" to the panel too
+            out["n"] = _saved_count(out["n"], f"map {key!r}'s n")
+        encoded[key] = out
+    return numeric or None, encoded
+
+
 _SIDECHAIN_BACKBONE = frozenset(('N', 'CA', 'C', 'O', 'OXT'))
 
 
@@ -5224,9 +5333,15 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                 if "plddts" in frame:
                     frame_data["plddts"] = [round(p) for p in frame["plddts"]]
 
-                # Copy other fields
+                # Copy other fields. THE PAE TRAVELS WITH ITS RESIDUE COUNT, ITS
+                # SIBLING MAPS AND THE ALIGNMENT REQUEST: a list without
+                # `pae_n` turns a resampled matrix's residue count into its
+                # cell count, one without `maps` drops every map but the PAE,
+                # and one without `align` reloads a trajectory that no longer
+                # superposes. All four are stored as the frame holds them.
                 for key in ["chains", "position_types", "position_names", "residue_numbers",
-                             "position_elements", "bonds", "scatter", "color", "pae"]:
+                             "position_elements", "bonds", "scatter", "color", "pae",
+                             "pae_n", "maps", "align", "allow_reflection"]:
                     if key in frame:
                         frame_data[key] = frame[key]
 
@@ -5329,48 +5444,55 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         
         print(f"State saved to {filepath}")
 
-    def load_state(self, filepath):
-        """
-        Loads a saved viewer state from a JSON file.
+    def _read_state(self, state_data):
+        """Everything load_state installs, read out of a state file's data.
 
-        Args:
-            filepath (str): Path to the state file to load.
+        Touches nothing on this viewer. The objects are built by a viewer of
+        their own, through add(), exactly as load_state used to build them in
+        place, and the settings are collected beside them. Raises ValueError
+        (or the TypeError, KeyError... of a malformed file) on anything it
+        cannot read, naming the object and frame.
         """
-        try:
-            with open(filepath, 'r') as f:
-                state_data = json.load(f)
-        except FileNotFoundError:
-            print(f"Error: State file '{filepath}' not found.")
-            return
-        except json.JSONDecodeError:
-            print(f"Error: State file '{filepath}' is not valid JSON.")
-            return
-        
-        # Clear existing objects, and their frame-colour scans (see clear())
-        self.objects = []
-        self._current_object_data = None
-        self._frame_colors_cache.clear()
+        if not isinstance(state_data, dict):
+            raise ValueError(f"the file holds a JSON {type(state_data).__name__},"
+                             " not a state object")
+        version = state_data.get("version")
+        if version is not None and version not in _STATE_VERSIONS:
+            raise ValueError(
+                f"it is format version {version!r}, and this py2Dmol reads"
+                f" version{'s' if len(_STATE_VERSIONS) > 1 else ''}"
+                f" {', '.join(_STATE_VERSIONS)} and files with no version")
+        staging = view()
+        # add() reads two settings from the config, the overlay flag and the
+        # map size, and it read the receiver's while it built in place. It
+        # still does.
+        staging.config = copy.deepcopy(self.config)
+        objects = state_data.get("objects")
+        if objects is not None and not isinstance(objects, list):
+            raise ValueError("'objects' is not a list")
+        for obj_data in objects or []:
+            if (not isinstance(obj_data, dict) or not obj_data.get("name")
+                    or not obj_data.get("frames")):
+                print(f"Warning: Skipping invalid object in state file: {obj_data}")
+                continue
+            obj_name = obj_data["name"]
 
-        # Restore objects
-        if "objects" in state_data and isinstance(state_data["objects"], list):
-            for obj_data in state_data["objects"]:
-                if not obj_data.get("name") or not obj_data.get("frames"):
-                    print(f"Warning: Skipping invalid object in state file: {obj_data}")
-                    continue
-                
-                # Get object-level defaults (may be None)
-                obj_chains = obj_data.get("chains")
-                obj_position_types = obj_data.get("position_types")
-                
-                self.new_obj(obj_data["name"], scatter_config=obj_data.get("scatter_config"))
-                
-                for frame_data in obj_data["frames"]:
+            # Get object-level defaults (may be None)
+            obj_chains = obj_data.get("chains")
+            obj_position_types = obj_data.get("position_types")
+
+            staging.new_obj(obj_name, scatter_config=obj_data.get("scatter_config"))
+
+            for i, frame_data in enumerate(obj_data["frames"]):
+                try:
                     # Convert frame data to numpy arrays
                     coords = np.array(frame_data.get("coords", []))
 
                     if len(coords) == 0:
                         print(f"Warning: Skipping frame with no coordinates")
                         continue
+                    if coords.ndim != 2 or coords.shape[1] != 3:
+                        raise ValueError(f"coords must be N x 3, got shape {coords.shape}")
 
                     # Frame-level data takes precedence over object-level
                     chains = frame_data.get("chains") if "chains" in frame_data else obj_chains
@@ -5379,60 +5501,102 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                     position_names = frame_data.get("position_names")
                     residue_numbers = frame_data.get("residue_numbers")
                     position_elements = frame_data.get("position_elements")
-                    pae = np.array(frame_data["pae"]) if "pae" in frame_data else None
                     scatter = frame_data.get("scatter")  # Load scatter data [x, y]
                     bonds = frame_data.get("bonds")
                     color = frame_data.get("color")  # Extract frame-level color if present
 
+                    # THE PAE AND THE MAPS GO INTO THE FRAME AS THEY WERE
+                    # SAVED (see _saved_matrix), the web app's flat list of
+                    # bytes as the same text. A nested matrix of numbers, the
+                    # old spelling, still goes through add().
+                    pae, pae_text = frame_data.get("pae"), None
+                    if isinstance(pae, str):
+                        pae_text = _saved_matrix(pae, "the PAE") if pae else None
+                        pae = None
+                    elif _is_flat(pae):
+                        pae_text, pae = _flat_bytes(pae, "the PAE"), None
+                    maps, maps_text = _read_saved_maps(frame_data.get("maps"))
+
                     # add() will apply defaults for None values
-                    self.add(
+                    staging.add(
                         coords,
                         plddts if plddts is not None and len(plddts) > 0 else None,
                         chains,
                         position_types,
                         pae=pae,
+                        maps=maps,
                         scatter=scatter,
                         name=None,
-                        align=False,  # Don't re-align loaded data
+                        # ...and the request to superpose, as it was saved.
+                        # Python no longer moves a frame for it (the browser
+                        # fits each frame to the one before), so this restores
+                        # the request, not a second alignment. A file that
+                        # predates the field asks for none, as it always did.
+                        align=bool(frame_data.get("align", False)),
+                        allow_reflection=bool(frame_data.get("allow_reflection", False)),
                         position_names=position_names,
                         residue_numbers=residue_numbers,
                         position_elements=position_elements,
                         bonds=bonds,
                         color=color  # Pass frame-level color to add()
                     )
-                
-                # Restore object-level data
+                    frame = staging._current_object_data[-1]
+                    if pae_text is not None:
+                        frame["pae"] = pae_text
+                    # ...with the residue count the file gives, which is the
+                    # count before resampling (0 or none: the panel reads the
+                    # matrix's own size, as it always has)
+                    if frame.get("pae") is not None and frame_data.get("pae_n"):
+                        frame["pae_n"] = _saved_count(frame_data["pae_n"], "pae_n")
+                    if maps_text:
+                        frame["maps"] = {**frame.get("maps", {}), **maps_text}
+                except (ValueError, TypeError, KeyError, AttributeError, IndexError) as e:
+                    raise ValueError(f"object {obj_name!r}, frame {i}: {e}") from e
+
+            # Restore object-level data
+            target = staging.objects[-1]
+            try:
                 if "contacts" in obj_data:
-                    self.objects[-1]["contacts"] = obj_data["contacts"]
+                    target["contacts"] = obj_data["contacts"]
                 if "bonds" in obj_data:
-                    self.objects[-1]["bonds"] = obj_data["bonds"]
+                    target["bonds"] = obj_data["bonds"]
                 if "color" in obj_data:
-                    self.objects[-1]["color"] = obj_data["color"]
+                    target["color"] = obj_data["color"]
                 if obj_data.get("sse"):
                     # keys come back from JSON as strings; set_ss works in ints
-                    self.objects[-1]["sse"] = {
+                    target["sse"] = {
                         int(k): v for k, v in obj_data["sse"].items()
                     }
                 if obj_data.get("pairs"):
-                    self.objects[-1]["pairs"] = {
+                    target["pairs"] = {
                         int(k): int(v) for k, v in obj_data["pairs"].items()
                     }
                 if obj_data.get("opacity"):
-                    self.objects[-1]["opacity"] = {
+                    target["opacity"] = {
                         int(k): float(v) for k, v in obj_data["opacity"].items()
                     }
                 if obj_data.get("frame_policy"):
-                    self.objects[-1]["frame_policy"] = obj_data["frame_policy"]
+                    target["frame_policy"] = obj_data["frame_policy"]
                 # Restore scatter config (prefer scatter_config, but accept legacy scatter_metadata)
                 scatter_cfg = obj_data.get("scatter_config")
                 if not scatter_cfg and obj_data.get("scatter_metadata"):
                     scatter_cfg = obj_data["scatter_metadata"]
                 if scatter_cfg:
-                    self.objects[-1]["scatter_config"] = scatter_cfg
-        
+                    target["scatter_config"] = scatter_cfg
+            except (ValueError, TypeError, KeyError, AttributeError, IndexError) as e:
+                raise ValueError(f"object {obj_name!r}: {e}") from e
+
         # Restore config (v2.0 nested format only)
+        config, viewer_fields = None, None
         if "config" in state_data:
-            self.config = state_data["config"]
+            config = state_data["config"]
+            if not isinstance(config, dict):
+                raise ValueError("'config' is not an object")
+            # ...EXCEPT THE ID, WHICH IS THE RECEIVER'S. The file carries the
+            # id of the viewer that wrote it: taken as-is, two viewers that
+            # loaded one file shared an id, and a viewer on screen addressed
+            # its updates to one that is not on the page.
+            config["viewer_id"] = self.config.get("viewer_id")
             # ...AND WHAT BELONGS TO THE VIEWER, back into the fields the
             # config is WRITTEN FROM. _display_viewer rebuilds `clip` and
             # `shown_objects` out of _clip and _shown_objects on the way out
@@ -5441,21 +5605,21 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
             # thrown away again at the next show(). `multi` needs nothing: it
             # is read from the config and re-resolved against the objects that
             # exist, which is what a standing instruction should do.
-            self._clip = self.config.get("clip")
-            self._shown_objects = self.config.get("shown_objects")
+            #
             # ...and a file written before the slots were numbered says
             # {"big": ..., "small": ...}, which is read and rewritten as a list.
-            self._slots = _normalize_slots(self.config.get("slots"))
+            #
             # ...and the side chains, which are written from _sidechains and
             # so would be popped at the next show() exactly like the two above.
-            self._sidechains = self.config.get("sidechains") or []
-            self._sent_sidechains = 0
+            viewer_fields = (config.get("clip"), config.get("shown_objects"),
+                             _normalize_slots(config.get("slots")),
+                             config.get("sidechains") or [])
             # Normalise the style, which used to name three things. A state
             # written when "richardson" was a style would otherwise be read as
             # "tube" (the only non-cartoon value) and render as the wrong thing
             # silently. Not a compatibility layer - just three lines so a stale
             # file fails visibly or correctly rather than quietly.
-            rend = self.config.setdefault("rendering", {})
+            rend = config.setdefault("rendering", {})
             if rend.get("style") == "richardson":
                 rend["style"] = "cartoon"
                 rend.setdefault("preset", "richardson")
@@ -5470,8 +5634,10 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         # viewer_state is the live record, so it wins where it says anything.
         vs = state_data.get("viewer_state")
         if isinstance(vs, dict):
-            rend = self.config.setdefault("rendering", {})
-            color_cfg = self.config.setdefault("color", {})
+            if config is None:
+                config = copy.deepcopy(self.config)
+            rend = config.setdefault("rendering", {})
+            color_cfg = config.setdefault("color", {})
             for cfg_key, state_key in _RENDER_STATE_KEYS:
                 if vs.get(state_key) is not None:
                     rend[cfg_key] = vs[state_key]
@@ -5479,29 +5645,147 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                 color_cfg["mode"] = vs["color_mode"]
             if vs.get("colorblind_mode") is not None:
                 color_cfg["colorblind"] = vs["colorblind_mode"]
-        
+
         # PLUGIN PAYLOADS come back VERBATIM, whether or not this process knows the
         # plugin: a state file is a document, and loading it in a session that
-        # lacks a plugin must not quietly destroy that plugin's data. One warning
-        # for the unknown ones, naming them.
-        self._plugins = {}
+        # lacks a plugin must not quietly destroy that plugin's data.
+        plugins = {}
         plugs = state_data.get("plugins")
         if isinstance(plugs, dict):
             for pname, pdata in plugs.items():
-                self._plugins[pname] = copy.deepcopy(pdata)
-            unknown = sorted(n for n in self._plugins if n not in _known_plugin_names())
-            if unknown:
-                import warnings
-                warnings.warn(
-                    "state file carries payloads for plugin%s %s, which %s not"
-                    " registered in this process (py2Dmol.register_plugin); %s kept"
-                    " as-is and written back by save_state(), but nothing will draw"
-                    " them until the plugin is registered" % (
-                        "s" if len(unknown) > 1 else "",
-                        ", ".join(repr(n) for n in unknown),
-                        "are" if len(unknown) > 1 else "is",
-                        "they are" if len(unknown) > 1 else "it is"),
-                    stacklevel=2)
+                plugins[pname] = copy.deepcopy(pdata)
+
+        return {"objects": staging.objects,
+                "current": staging._current_object_data,
+                "config": config, "viewer_fields": viewer_fields,
+                "plugins": plugins}
+
+    def _page_shows_start_of(self, replaced):
+        """Does the page show the start of the scene this viewer now holds?
+
+        The page holds what was sent of `replaced`, the objects load_state
+        took out: the first _sent_frame_count[name] frames of each, in the
+        order they were sent, and objects whose metadata alone was sent. It
+        shows the start of the new scene when the new scene has those objects
+        first, in that order, each beginning with the same frames. An empty
+        page shows the start of any scene.
+        """
+        sent = list(self._sent_frame_count)
+        sent += [n for n in self._sent_metadata if n not in self._sent_frame_count]
+        if [o.get("name") for o in self.objects[:len(sent)]] != sent:
+            return False
+        old = {o.get("name"): o.get("frames", []) for o in replaced}
+        for obj in self.objects[:len(sent)]:
+            k = self._sent_frame_count.get(obj["name"], 0)
+            if k and old.get(obj["name"], [])[:k] != obj["frames"][:k]:
+                return False
+        return True
+
+    def load_state(self, filepath):
+        """
+        Loads a saved viewer state from a JSON file.
+
+        The whole file is read before the viewer changes: a file that cannot
+        be loaded raises ValueError and leaves the viewer as it was. A file
+        that is missing or is not JSON prints an error and changes nothing.
+
+        Reads format version 2.0, which save_state writes, and files with no
+        version, which are older. A file of any other version raises
+        ValueError naming it, before the viewer changes.
+
+        A viewer already on screen is sent the restored scene in one update
+        when it shows the start of that scene (nothing yet, or the same
+        scene). Otherwise the screen keeps the scene it had, a note says so,
+        and the next show() displays the restored one: a viewer on the page
+        can be added to but not emptied.
+
+        Args:
+            filepath (str): Path to the state file to load.
+        """
+        try:
+            with open(filepath, 'r') as f:
+                state_data = json.load(f)
+        except FileNotFoundError:
+            print(f"Error: State file '{filepath}' not found.")
+            return
+        except json.JSONDecodeError:
+            print(f"Error: State file '{filepath}' is not valid JSON.")
+            return
+
+        # EVERYTHING IS READ BEFORE ANYTHING IS REPLACED. This used to empty
+        # the viewer and then parse, so a file that failed half-way (every PAE
+        # Python itself had saved did) left an empty object named `0` where
+        # the viewer's own scene had been. The file is read into a scene of
+        # its own, and the viewer takes it only once all of it has been read.
+        try:
+            scene = self._read_state(state_data)
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError) as e:
+            raise ValueError(f"State file '{filepath}' could not be loaded, and"
+                             f" the viewer was not changed: {e}") from e
+
+        replaced = self.objects
+        self.objects = scene["objects"]
+        self._current_object_data = scene["current"]
+        # ...and the colour scans of the objects it replaces (see clear()).
+        # Both scenes were alive while the file was read, so the new objects
+        # never take the old ones' ids, and an entry left here would keep the
+        # whole old scene in memory.
+        self._frame_colors_cache.clear()
+        if scene["config"] is not None:
+            self.config = scene["config"]
+        if scene["viewer_fields"] is not None:
+            (self._clip, self._shown_objects, self._slots,
+             self._sidechains) = scene["viewer_fields"]
+            self._sent_sidechains = 0
+        self._plugins = scene["plugins"]
+        # One warning for the plugins this process does not know, naming them.
+        unknown = sorted(n for n in self._plugins if n not in _known_plugin_names())
+        if unknown:
+            import warnings
+            warnings.warn(
+                "state file carries payloads for plugin%s %s, which %s not"
+                " registered in this process (py2Dmol.register_plugin); %s kept"
+                " as-is and written back by save_state(), but nothing will draw"
+                " them until the plugin is registered" % (
+                    "s" if len(unknown) > 1 else "",
+                    ", ".join(repr(n) for n in unknown),
+                    "are" if len(unknown) > 1 else "is",
+                    "they are" if len(unknown) > 1 else "it is"),
+                stacklevel=2)
+
+        # A VIEWER ON SCREEN CAN BE ADDED TO BUT NOT EMPTIED. The notebook
+        # bridge (parts/ui.js) appends frames and objects to a viewer on the
+        # page and patches their metadata; nothing in it removes an object or
+        # a frame. So the page is brought to the restored scene, in one update,
+        # only when it shows the start of that scene: nothing yet, or the same
+        # scene. Anything else sent there would be drawn on top of what it
+        # shows, a mixture of two scenes, so nothing is: the page keeps its
+        # scene, the viewer stops counting as shown (clear()'s precedent), and
+        # the next show() publishes the restored one. load_state used to add()
+        # the file frame by frame, one output per frame, onto whatever the
+        # page held.
+        if self._is_live:
+            if self._page_shows_start_of(replaced):
+                handle = self._latest_output_handle
+                self._send_incremental_update()
+                # ...and a later replace() leaves that update alone. With
+                # persistence on, replace() rewrites the output of the last
+                # update that carried frames, and this one can carry the whole
+                # file: rewritten, a reopened notebook would replay one frame
+                # where the file had hundreds. With no handle, replace() writes
+                # an output of its own.
+                if self._latest_output_handle is not handle:
+                    self._latest_output_handle = None
+            else:
+                self._sent_plugins = {}
+                self._sent_plugin_sources = {}
+                self._is_live = False
+                self._sent_frame_count = {}
+                self._sent_metadata = {}
+                print("Note: the viewer on screen still shows its previous scene."
+                      " A viewer on the page can be added to but not emptied, and"
+                      " this file's scene does not begin with what it shows;"
+                      " show() displays the restored scene.")
 
         # State loaded - user must call show() to display
         if not self.objects:
