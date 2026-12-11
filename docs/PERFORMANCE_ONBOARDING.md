@@ -16,7 +16,7 @@ A single change in `src/` ships into five bundles (`notebook`, `web`, `embed`, `
 
 ### Common Failure Modes to Watch For
 
-- **Stale bundles**: Editing `src/` without running `python3 tools/bundle.py build` causes tests against `py2Dmol/resources/bundles/*.min.js` (and `examples/*.html`) to measure old code.
+- **Stale bundles**: The committed `py2Dmol/resources/bundles/*.min.js` are release artefacts and may be older than `src/` (decision Q2). `./tools/check.sh` tests bundles it builds from the sources, but anything else that loads them (a single test, `examples/*.html`, a benchmark) measures old code unless it runs through `tools/staged.sh` or after a local `python3 tools/bundle.py build`, whose output you do not commit.
 - **Shared-GL context hijacking**: Leaving default `gpuDirectMode: 'auto'` on dozens of single/mini viewers triggers `prewarmVO()` (`viewportOverlayShown`), stealing shared presentation from explicit `gpuDirectGroup` containers or causing `appResizes > 0`.
 - **Sync drag starvation or missing motion tier**: Trailing `setTimeout` debouncing on `onCameraChange` starves peer panes until `mouseup`, while omitting `noteMotion(160)` on synced `setCamera` calls forces full-resolution AO/shading passes on peers on every drag tick.
 - **Per-frame CPU/GPU leaks**: Triggering `faceBuildsDelta > 0` or `gl.bufferData > 0` during camera motion or hover sweeps (`stateTex` RG8 regression), breaking 2-manifold topology (`openEdges > 0`), skipping alpha-discard checks in depth-only surface prepasses, or leaving `schedulerRafTicks > 0` at idle.
@@ -37,7 +37,7 @@ Pick the tier that covers your edits via [`tools/bench.sh`](../tools/bench.sh) o
 
 ### Individual Tools & Commands
 
-- Rebuild bundles after editing `src/`: `python3 tools/bundle.py build && python3 tools/bundle.py check`
+- Run one test on bundles built from your `src/`: `tools/staged.sh python3 tests/<test>.py`. To benchmark, rebuild in place with `python3 tools/bundle.py build && python3 tools/bundle.py check` and leave the rebuilt bundles out of your commit: only a release commit carries them.
 - Hardware GPU showcase sync test: `python3 tests/showcase_sync_browser.py --gpu auto` (or `--gpu metal|egl|vulkan|swiftshader`; `--hw` maps to `--gpu auto`)
 - Committed CPU surface baseline check/update: `node tests/surface_bench.js --check-ref tests/baselines/surface_cpu_baseline.json --max-regression-pct 15` (auto-skips the timing guard on mismatched CPU hosts while still enforcing geometry/IDW parity; pass `--strict-host` to force, or refresh intentionally via `node tests/surface_bench.js --save-summary tests/baselines/surface_cpu_baseline.json`)
 - WebGL2 surface parity + timing gate: `/mnt/ssd2/uniweave/uniweave-web/.venv/bin/python tests/surface_gpu_bench.py --save-ref <dir>` and `--check-ref <dir> --max-regression-pct 15` (`--no-hw` for software-only hosts; `--no-sw` for HW-only surface timings)
@@ -141,7 +141,7 @@ Reducing visual fidelity to hit a frame-time target is a **bug**, not an optimiz
 
 1. **Define target + guardrails**: State the target metric, target backend (`CPU`, `SwiftShader`, `EGL/Vulkan`), and confirm upfront whether **any** visual-quality change is permitted (default: **strict parity only**).
 2. **Capture baseline**: Save clean CPU/GPU refs and record current `HEAD` via `bench_suite.py --record`.
-3. **Iterate with one hypothesis per commit**: Edit `src/` -> rebuild (`python3 tools/bundle.py build`) -> run fast targeted check + `--max-regression-pct 15` parity check -> **keep** only if target improves beyond noise AND parity + invariants pass; otherwise `git checkout -- .` immediately.
+3. **Iterate with one hypothesis per commit**: Edit `src/` -> rebuild locally (`python3 tools/bundle.py build`, not committed) -> run fast targeted check + `--max-regression-pct 15` parity check -> **keep** only if target improves beyond noise AND parity + invariants pass; otherwise `git checkout -- .` immediately.
 4. **Promote through full cross-scenario gate**: Run `./tools/check.sh`, `tests/showcase_sync_browser.py --hw`, full `bench_suite.py --versions worktree --parity-baseline 2328361 --compare <baseline_sha> --max-regression-pct 15 --assert-invariants`, and inspect light/dark PNG renders before keeping.
 5. **Document findings**: Summarize kept optimizations, failed/reverted ideas, exact before/after environment specs, and lessons learned (see [SURFACE_PERFORMANCE.md](SURFACE_PERFORMANCE.md) for the house template).
 

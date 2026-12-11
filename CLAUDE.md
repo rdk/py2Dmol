@@ -126,8 +126,9 @@ one bundle whose page needs two `<script>` tags, and they are `index.html`'s two
 scripts: `align/align.js`, which can never be concatenated, and
 `bundles/py2Dmol.web.min.js`. `dev.html` is the same page with the bundle expanded into
 its twenty-six loose sources — edit-and-reload with real line numbers — and it
-is **generated**: `bundle.py build` writes it and `check` fails if it is not
-what regeneration produces, so the two cannot drift in markup.
+is **generated**: `bundle.py dev` writes it (so does `release`) and `check`
+fails if it is not what regeneration produces, so the two cannot drift in
+markup.
 
 `embed.html` is the third page and it is the embed's documentation — which
 makes it the embed's specification: `tests/embed.py` reads the calls out of it
