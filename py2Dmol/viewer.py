@@ -2095,7 +2095,7 @@ class view:
             
             persistence=False:
                 - Updates mailbox cell using update_display()
-                - JavaScript replaces ALL frames → streaming mode
+                - JavaScript replaces LAST frame only (same as persistence=True)
 
         Args:
             object_name: Name of object to update
@@ -3350,13 +3350,11 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
     def replace(self, coords, plddts=None, chains=None, position_types=None, pae=None, scatter=None,
                 name=None, align=True, position_names=None, residue_numbers=None, atom_types=None, contacts=None, bonds=None, color=None, scatter_config=None, allow_reflection=False, position_elements=None, sidechain_atoms=None, maps=None):
         """
-        Replace frame(s) for an object (streaming mode).
+        Replace the last frame of an object in streaming mode (appending if empty).
 
-        Behavior depends on persistence setting:
-        - persistence=False: Replaces ALL frames → always 1 frame (no history)
-        - persistence=True: Replaces LAST frame only → builds up trajectory over time
-        
-        Optimized for real-time visualization where you want to update incrementally.
+        Replaces the last frame in both persistence modes (persistence=False
+        and persistence=True), matching the browser handler, while cell
+        persistence still controls output delivery.
         """
         # Ensure live viewer exists
         if not self._is_live:
@@ -3413,16 +3411,16 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         # Emit replace update
         self._send_replace_update(name, frame_data, meta)
 
-        # Update local frame storage based on persistence mode
-        if self._persistence:
-            # persistence=True: Replace only the last frame (build trajectory)
-            if len(target_obj["frames"]) > 0:
-                target_obj["frames"][-1] = frame_data
-            else:
-                target_obj["frames"] = [frame_data]
+        # Mutate target_obj["frames"] in place so _current_object_data stays
+        # aliased when target_obj is self.objects[-1], replacing the last frame
+        # in both persistence modes (Q4) and updating _sent_frame_count when
+        # appending into an empty object.
+        frames = target_obj["frames"]
+        if frames:
+            frames[-1] = frame_data
         else:
-            # persistence=False: Replace all frames (streaming mode, no history)
-            target_obj["frames"] = [frame_data]
+            frames.append(frame_data)
+        self._sent_frame_count[name] = len(frames)
 
     def _positions_on_object(self, verb, name, chain, position, target_obj=None):
         """(the object, the position indices) for a per-object setter.
