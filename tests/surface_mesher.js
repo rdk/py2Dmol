@@ -195,10 +195,20 @@ function makeRenderer(frames) {
     const fTrans = alignPart.proto._transformedFrame(fHeavy, xf);
     assert(Math.abs(fTrans.heavyAtoms.coords[0] - 5.0) < 1e-5, 'heavyAtoms transformed cleanly');
 
+    // CIF and BCIF from the fixtures tests/bcif.js reads (tests/fixtures/bcif/,
+    // provenance in SOURCES.txt). These two read ../bcif-lite and were skipped,
+    // silently, wherever that sibling checkout was missing: in CI, and in the
+    // staged copy the gate runs in.
+    const zlib = require('zlib');
+    const fixture = (name) => {
+        const gz = path.join(ROOT, 'tests', 'fixtures', 'bcif', name + '.gz');
+        if (!fs.existsSync(gz)) throw new Error('missing fixture tests/fixtures/bcif/' + name + '.gz (see tests/fixtures/bcif/SOURCES.txt)');
+        return zlib.gunzipSync(fs.readFileSync(gz));
+    };
+
     // CIF both paths (direct & parseCIF)
-    const cifPath = path.resolve(ROOT, '../bcif-lite/tests/fixtures/1cbs_updated.cif');
-    if (fs.existsSync(cifPath)) {
-        const cifText = fs.readFileSync(cifPath, 'utf8');
+    {
+        const cifText = fixture('1cbs_updated.cif').toString('utf8');
         const cDef = sandbox.parseCIFFramesDirect(cifText, true);
         assert.strictEqual(cDef[0].heavyAtoms, undefined, 'Default CIF direct emits 0 heavyAtoms burden');
         const cHeavy = sandbox.parseCIFFramesDirect(cifText, true, { keepHeavyAtoms: true });
@@ -209,9 +219,8 @@ function makeRenderer(frames) {
     }
 
     // BCIF direct path
-    const bcifPath = path.resolve(ROOT, '../bcif-lite/tests/fixtures/1cbs_full.bcif');
-    if (fs.existsSync(bcifPath)) {
-        const bcifBytes = fs.readFileSync(bcifPath);
+    {
+        const bcifBytes = fixture('1cbs_full.bcif');
         const bDef = sandbox.parseBcifFramesDirect(bcifBytes, true);
         assert.strictEqual(bDef[0].heavyAtoms, undefined, 'Default BCIF emits 0 heavyAtoms burden');
         const bHeavy = sandbox.parseBcifFramesDirect(bcifBytes, true, { keepHeavyAtoms: true });
