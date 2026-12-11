@@ -796,8 +796,11 @@ def _encode_map(matrix, vmin, vmax, cap):
 # base64 text of the scaled bytes that _encode_map made, with the residue
 # count beside it. load_state puts that text into the frame as it is: handing
 # it to add(), which wants numbers, is how every saved PAE came to fail with
-# "could not convert string to float". The old spelling, a nested matrix of
-# numbers, is still read through add(), which encodes it.
+# "could not convert string to float". The web app writes the same bytes as a
+# flat list of numbers (Array.from of its Uint8Array, src/app/session.js),
+# which is read as those bytes, as panels/heatmap.js reads it. The old
+# spelling, a nested matrix of numbers, is still read through add(), which
+# encodes it.
 
 def _saved_matrix(data, what):
     """A saved matrix in the form a frame holds it: base64 text of its bytes.
@@ -817,6 +820,30 @@ def _saved_matrix(data, what):
     return data
 
 
+def _is_flat(data):
+    """Is `data` a flat list of numbers, the web app's spelling of the bytes?"""
+    return (isinstance(data, list) and len(data) > 0
+            and not isinstance(data[0], (list, tuple, dict, str)))
+
+
+def _flat_bytes(data, what):
+    """The web app's flat list of a matrix's bytes, as base64 text.
+
+    Refused with ValueError naming `what` unless every entry is a whole number
+    from 0 to 255 and there is a square number of them.
+    """
+    try:
+        arr = np.asarray(data, dtype=float)
+    except (TypeError, ValueError):
+        arr = None
+    if (arr is None or arr.ndim != 1 or not np.all(np.isfinite(arr))
+            or np.any(arr != np.round(arr)) or arr.min() < 0 or arr.max() > 255):
+        raise ValueError(f"{what} is a flat list that is not bytes (whole"
+                         " numbers from 0 to 255)")
+    text = base64.b64encode(arr.astype(np.uint8).tobytes()).decode("ascii")
+    return _saved_matrix(text, what)
+
+
 def _saved_count(value, what):
     """A saved residue count (`pae_n`, a map's `n`), as an int above zero."""
     try:
@@ -831,10 +858,11 @@ def _saved_count(value, what):
 def _read_saved_maps(maps):
     """A saved frame's `maps`, as (what add() must encode, what is encoded).
 
-    An entry whose data is base64 text is kept as it was saved, its data
-    checked by _saved_matrix and its `n` by _saved_count. Any other entry, a
-    nested matrix of numbers above all, goes to add()'s `maps=`, which encodes
-    it with its options as it would for any caller.
+    An entry whose data is base64 text, or the web app's flat list of bytes,
+    is kept as it was saved, its data checked (and the list turned into text)
+    and its `n` checked by _saved_count. Any other entry, a nested matrix of
+    numbers above all, goes to add()'s `maps=`, which encodes it with its
+    options as it would for any caller.
     """
     if not maps:
         return None, {}
@@ -844,13 +872,17 @@ def _read_saved_maps(maps):
     for key, entry in maps.items():
         opts = entry if isinstance(entry, dict) else {"data": entry}
         data = opts.get("data")
-        if not isinstance(data, str):
+        if isinstance(data, str):
+            if not data:
+                continue
+            text = _saved_matrix(data, f"map {key!r}")
+        elif _is_flat(data):
+            text = _flat_bytes(data, f"map {key!r}")
+        else:
             numeric[key] = entry
             continue
-        if not data:
-            continue
         out = dict(opts)
-        out["data"] = _saved_matrix(data, f"map {key!r}")
+        out["data"] = text
         if out.get("n"):            # 0 or absent is "unknown" to the panel too
             out["n"] = _saved_count(out["n"], f"map {key!r}'s n")
         encoded[key] = out
@@ -5458,12 +5490,15 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                     color = frame_data.get("color")  # Extract frame-level color if present
 
                     # THE PAE AND THE MAPS GO INTO THE FRAME AS THEY WERE
-                    # SAVED (see _saved_matrix). A nested matrix of numbers,
-                    # the old spelling, still goes through add().
+                    # SAVED (see _saved_matrix), the web app's flat list of
+                    # bytes as the same text. A nested matrix of numbers, the
+                    # old spelling, still goes through add().
                     pae, pae_text = frame_data.get("pae"), None
                     if isinstance(pae, str):
                         pae_text = _saved_matrix(pae, "the PAE") if pae else None
                         pae = None
+                    elif _is_flat(pae):
+                        pae_text, pae = _flat_bytes(pae, "the PAE"), None
                     maps, maps_text = _read_saved_maps(frame_data.get("maps"))
 
                     # add() will apply defaults for None values

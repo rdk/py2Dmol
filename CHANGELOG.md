@@ -48,6 +48,14 @@ they were written, after a check that each is base64 of a square matrix of
 bytes, and `pae_n`, `maps`, `align` and `allow_reflection` are written and read
 back. A nested matrix of numbers, the old spelling, still loads.
 
+**A session saved by the web app loads with its PAE and maps.** The web app
+saves a frame's PAE, and often its maps, as a flat list of the matrix's bytes.
+`load_state` handed that list to `add()`, which warned that it was not a 2D
+matrix and dropped it. The list is now read as those bytes, the way the web
+app's own panel reads it, with the session's `pae_n` and each map's own scale
+and labels. A list that is not a square number of whole numbers from 0 to 255
+is refused with `ValueError`.
+
 ## 2.0.0
 
 280 commits since `v1.6.5`. The major number is not for the size of it — it is

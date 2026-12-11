@@ -297,6 +297,78 @@ if len(bad) == n0:
     print("a map that is not base64 is refused, naming it, and changes nothing")
 
 
+# --- A SESSION SAVED BY THE WEB APP LOADS WITH ITS PAE AND MAPS -------------
+# src/app/session.js writes the PAE as a flat list of its scaled bytes
+# (Array.from of a Uint8Array), pae_n beside it, and each map's data as base64
+# text or as such a flat list, with its own n, vmin, vmax, labels and the older
+# per_unit. The reader gave the flat PAE to add(), which warned that it was not
+# a 2D matrix and dropped it.
+WEB_CONFIG = {        # window.viewerConfig in src/app/main.js, as session.js saves it
+    "selection": {"enabled": True},
+    "display": {"size": [600, 600], "rotate": False, "autoplay": False,
+                "controls": True, "box": True},
+    "rendering": {"shadow": True, "outline": "full", "width": 3.0,
+                  "style": "cartoon", "preset": "richardson", "ortho": 0.5,
+                  "cyclic": False},
+    "color": {"mode": "auto", "colorblind": False},
+    "heatmap": {"enabled": True, "size": 300},
+    "scatter": {"enabled": False, "size": 340, "xlabel": None, "ylabel": None,
+                "xlim": None, "ylim": None},
+    "overlay": {"enabled": False},
+    "ui": {"biounit": True, "loadLigands": True, "filterAdditives": True},
+    "viewer_id": "standalone-viewer-1"}
+web = {"version": "2.0", "config": WEB_CONFIG, "current_object": "web",
+       "viewer_state": {"current_object_name": "web"}, "selections_by_object": {},
+       "objects": [{"name": "web", "frames": [
+           {"coords": [[0, 0, 0], [3.8, 0, 0]], "pae": [0, 16, 16, 0], "pae_n": 2,
+            "maps": {"contact": {"data": "AP//AA==", "n": 2, "vmin": 0, "vmax": 1,
+                                 "xlabel": "Residue", "ylabel": "Residue"},
+                     "custom": {"data": [0, 255, 128, 0], "n": 2, "per_unit": 8}},
+            "name": "model_0.pdb"},
+           {"coords": [[0, 0, 1], [3.8, 0, 1]], "pae": [0, 8, 8, 0], "pae_n": 2,
+            "name": "model_1.pdb"}]}]}
+json.dump(web, open(path("web.json"), "w"))
+want = [{"pae": "ABAQAA==", "pae_n": 2,
+         "maps": {"contact": web["objects"][0]["frames"][0]["maps"]["contact"],
+                  "custom": {"data": "AP+AAA==", "n": 2, "per_unit": 8}}},
+        {"pae": "AAgIAA==", "pae_n": 2, "maps": None}]
+n0 = len(bad)
+wv = py2Dmol.view()
+try:
+    _, printed = quiet(wv.load_state, path("web.json"))
+    frames = wv.objects[0]["frames"]
+except Exception as e:  # noqa: BLE001
+    printed, frames = "", []
+    fail(f"the web session did not load: {type(e).__name__}: {str(e)[:200]}")
+for i, w in enumerate(want[:len(frames)]):
+    got = {k: frames[i].get(k) for k in w}
+    if got != w:
+        fail(f"web session frame {i} loaded as {short(got)}, wanted {short(w)}")
+if "Warning" in printed:
+    fail(f"loading the web session warned: {printed.strip()[:200]}")
+if len(bad) == n0:
+    print("a session saved by the web app loads with its flat PAE, pae_n and"
+          " both forms of map")
+# ...and a flat list that is not a square of bytes is refused like damaged
+# text, before the viewer changes
+n0 = len(bad)
+for label, pae_list in (("out of range", [0, 300, 300, 0]), ("not square", [0, 16, 0])):
+    doc = json.loads(json.dumps(web))
+    doc["objects"][0]["frames"][1]["pae"] = pae_list
+    json.dump(doc, open(path("web_bad.json"), "w"))
+    before = snapshot(wv)
+    try:
+        quiet(wv.load_state, path("web_bad.json"))
+        fail(f"a flat PAE that is {label} loaded")
+    except ValueError as e:
+        if "frame 1" not in str(e):
+            fail(f"the error for a flat PAE that is {label} does not name the"
+                 f" frame: {str(e)[:300]}")
+    if snapshot(wv) != before:
+        fail(f"a failed load of a flat PAE that is {label} changed the viewer")
+if len(bad) == n0:
+    print("a flat PAE that is not a square of bytes is refused and changes nothing")
+
 # --- 500 FRAMES WITH A PAE AND A MAP: FILE SIZE, LOAD TIME, PEAK MEMORY -----
 # The scene of the performance review (perf-review/py/m_state.py): 400
 # residues with chains, types, names, numbers and pLDDTs on every frame, and a
