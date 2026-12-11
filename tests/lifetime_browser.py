@@ -11,6 +11,12 @@ window listener, five document listeners, five capture listeners on the host, a
 body observer, a resize observer and a channel behind, and all twelve disposed
 renderers of twelve mounts stayed alive (R4).
 
+And two requests on one element: on 8a76624 whichever parse finished last was
+mounted, disposing the newer viewer to make room, so an older showAsync that
+resolved after a newer call put the old structure back, and UniWeave's mount
+effect then cleared the stage (R2). The newest request wins now, and the call it
+supersedes rejects with an AbortError.
+
 The page loads the COMMITTED embed bundle,
 py2Dmol/resources/bundles/py2Dmol.embed.min.js, so rebuild it after a source
 change (python3 tools/bundle.py build embed). The structures are generated in
@@ -229,6 +235,13 @@ const heapMB = () => +(performance.memory.usedJSHeapSize / 1048576).toFixed(1);
 const errors = () => window.__testErrors.filter((e) => !__BENIGN__.some((b) => e.includes(b)));
 const hostA = document.getElementById('hostA');
 const hostB = document.getElementById('hostB');
+const until = async (cond, ms = 10000) => {
+    const t0 = performance.now();
+    while (!cond()) {
+        if (performance.now() - t0 > ms) throw new Error('timed out waiting for ' + cond);
+        await sleep(10);
+    }
+};
 const UW = { controls: false, play: false, box: false, rotate: false };
 const destroyLikeUniWeave = (v, el) => {
     if (v) {
@@ -408,6 +421,193 @@ return out;
 """]
 
 
+# Two requests on one element, in every order they can finish in: the newest is
+# what the element shows, and the older call rejects with an AbortError.
+# Structures are told apart by their position counts: 393 is the older request,
+# 142 the newer one, 2505 a structure big enough to be the slow parse.
+MOUNTS = [r"""
+const A = __makeCIF(393, 'older');
+const B = __makeCIF(142, 'newer');
+const big = __makeCIF(2505, 'big');
+const host = hostA;
+const reg = () => (window.py2dmol_viewers[host.id] || {}).renderer || null;
+const nPos = (r) => (r && r.coords ? r.coords.length : null);
+const settle = (p) => p.then((v) => ({ ok: true, v }), (e) => ({ ok: false, name: e && e.name, message: e && e.message }));
+const outcome = (s) => (s.ok ? 'resolved' : s.name);
+const live = (r) => !!(r && !r._disposed && r.canvas && r.canvas.isConnected);
+const clear = (el = host) => {
+    const r = el._py2dmolRenderer || (el === host ? reg() : null);
+    if (r && !r._disposed) r.dispose();
+    el.innerHTML = '';
+};
+const gateParses = () => {
+    // Holds each parse until released, keyed by its text: parse order is not
+    // call order. Only the resolution is held; the parse itself is the real one.
+    const W = window.py2dmolWorkers, real = W.parseTextAsync, gates = new Map();
+    W.parseTextAsync = async function (text, o, fb) {
+        const frames = await real.call(W, text, o, fb);
+        await new Promise((res) => gates.set(text, res));
+        return frames;
+    };
+    return { gates, restore: () => { W.parseTextAsync = real; } };
+};
+const out = {};
+
+// THE NATURAL RACE ON A COLD POOL, first, so no parse has started a worker.
+out.statsBefore = py2Dmol.workerStats();
+{
+    const order = [];
+    const t0 = performance.now();
+    const mark = (name) => (s) => { order.push([name, +(performance.now() - t0).toFixed(1)]); return s; };
+    const pBig = settle(py2Dmol.showAsync(host, big, UW)).then(mark('big'));
+    const pSmall = settle(py2Dmol.showAsync(host, B, UW)).then(mark('newer'));
+    const [sBig, sSmall] = await Promise.all([pBig, pSmall]);
+    await raf();
+    out.naturalCold = { order, big: outcome(sBig), newer: outcome(sSmall), shown: nPos(reg()),
+        newerLive: sSmall.ok && live(sSmall.v), workersBefore: out.statsBefore.workersCreated };
+    clear();
+}
+// ...and warm, five times over.
+{
+    const runs = [];
+    for (let i = 0; i < 5; i++) {
+        const order = [];
+        const p1 = settle(py2Dmol.showAsync(host, big, UW)).then((s) => { order.push('big'); return s; });
+        const p2 = settle(py2Dmol.showAsync(host, B, UW)).then((s) => { order.push('newer'); return s; });
+        const [s1, s2] = await Promise.all([p1, p2]);
+        await raf();
+        runs.push({ order: order.join('>'), big: outcome(s1), newer: outcome(s2), shown: nPos(reg()), newerLive: s2.ok && live(s2.v) });
+        clear();
+    }
+    out.naturalWarm = runs;
+}
+
+// THE NEWER PARSE RESOLVING FIRST, held so it does.
+{
+    const g = gateParses();
+    try {
+        const pA = settle(py2Dmol.showAsync(host, A, UW));
+        const pB = settle(py2Dmol.showAsync(host, B, UW));
+        await until(() => g.gates.size >= 2);
+        g.gates.get(B)();
+        const sB = await pB;
+        const afterNewer = nPos(reg());
+        g.gates.get(A)();
+        const sA = await pA;
+        await raf();
+        out.newerFirst = { newer: outcome(sB), older: outcome(sA), olderMessage: sA.message || null,
+            shownAfterNewer: afterNewer, shown: nPos(reg()), newerLive: sB.ok && live(sB.v) };
+    } finally { g.restore(); }
+    clear();
+}
+
+// ...AND THE OLDER ONE FIRST: superseded already, so it mounts nothing, and
+// the element does not flash the structure nobody wants any more.
+{
+    const g = gateParses();
+    try {
+        const pA = settle(py2Dmol.showAsync(host, A, UW));
+        const pB = settle(py2Dmol.showAsync(host, B, UW));
+        await until(() => g.gates.size >= 2);
+        g.gates.get(A)();
+        const sA = await pA;
+        const afterOlder = nPos(reg());
+        g.gates.get(B)();
+        const sB = await pB;
+        await raf();
+        out.olderFirst = { newer: outcome(sB), older: outcome(sA), shownAfterOlder: afterOlder,
+            shown: nPos(reg()), newerLive: sB.ok && live(sB.v) };
+    } finally { g.restore(); }
+    clear();
+}
+
+// AN ASYNCHRONOUS CALL, THEN A SYNCHRONOUS ONE on the same element.
+{
+    const g = gateParses();
+    try {
+        const pA = settle(py2Dmol.showAsync(host, A, UW));
+        const rB = py2Dmol.show(host, B, UW);
+        await until(() => g.gates.size >= 1);
+        g.gates.get(A)();
+        const sA = await pA;
+        await raf();
+        out.asyncThenSync = { older: outcome(sA), shown: nPos(reg()), newerLive: live(rB) };
+    } finally { g.restore(); }
+    clear();
+}
+
+// A GRID superseded on one of its elements while it parses mounts none of it...
+{
+    hostB.innerHTML = '';
+    const pGrid = settle(py2Dmol.mountGridAsync([
+        { target: hostA, text: big }, { target: hostB, text: A }], UW));
+    const rB = py2Dmol.show(hostA, B, UW);
+    const sGrid = await pGrid;
+    await raf();
+    out.gridSuperseded = { grid: outcome(sGrid), shownA: nPos(reg()), newerLive: live(rB),
+        canvasesB: hostB.querySelectorAll('canvas').length };
+    clear(); clear(hostB);
+    // ...one nobody supersedes mounts as it did...
+    const sPlain = await settle(py2Dmol.mountGridAsync([
+        { target: hostA, text: B }, { target: hostB, text: A }], UW));
+    out.gridPlain = { grid: outcome(sPlain), shown: sPlain.ok ? sPlain.v.map(nPos) : null,
+        live: sPlain.ok ? sPlain.v.map(live) : null };
+    clear(); clear(hostB);
+    // ...and naming one element twice is not a newer request on itself.
+    const sTwice = await settle(py2Dmol.mountGridAsync([
+        { target: hostA, text: A }, { target: hostA, text: B }], UW));
+    out.gridSameElementTwice = { grid: outcome(sTwice), shown: nPos(reg()) };
+    clear();
+}
+
+// UNIWEAVE'S MOUNT EFFECT, copied from uniweave-web b713d758
+// (frontend/src/components/lab/Py2DmolStage.tsx, the effect at L261-L443 with its
+// stale-resolve branch at L315-L320 and its catch at L412-L418): a big
+// structure goes to showAsync, the reader picks another before it parses, and
+// the next one is small enough for show().
+{
+    const stage = { viewerRef: null, events: [], libError: null };
+    const effect = (structureText, useWorker) => {
+        const st = { cancelled: false };
+        st.done = Promise.resolve().then(async () => {
+            if (st.cancelled) return;
+            destroyLikeUniWeave(stage.viewerRef, host); stage.viewerRef = null;
+            const viewer = useWorker ? await py2Dmol.showAsync(host, structureText, UW)
+                                     : py2Dmol.show(host, structureText, UW);
+            if (st.cancelled) { stage.events.push('stale mount resolved -> destroy'); destroyLikeUniWeave(viewer, host); return; }
+            stage.viewerRef = viewer; stage.events.push('committed ' + nPos(viewer));
+        }).catch((err) => {
+            if (!st.cancelled) stage.libError = String(err && err.name);
+            else stage.events.push('rejection ignored (cancelled): ' + (err && err.name));
+        });
+        st.cleanup = () => { st.cancelled = true; destroyLikeUniWeave(stage.viewerRef, host); stage.viewerRef = null; };
+        return st;
+    };
+    const e1 = effect(big, true);
+    await sleep(0);
+    e1.cleanup();
+    const e2 = effect(B, false);
+    await e2.done; await e1.done; await sleep(50); await raf();
+    out.uniweave = { events: stage.events, libError: stage.libError, shown: nPos(stage.viewerRef),
+        viewerLive: live(stage.viewerRef), canvases: host.querySelectorAll('canvas').length };
+    destroyLikeUniWeave(stage.viewerRef, host);
+}
+out.errors = errors();
+
+// A HOST THAT DOES NOT CATCH, last: what it sees now is an unhandled rejection.
+{
+    const before = window.__testErrors.length;
+    py2Dmol.showAsync(host, big, UW);
+    const rB = py2Dmol.show(host, B, UW);
+    await until(() => window.__testErrors.length > before || nPos(reg()) === 2505, 5000).catch(() => {});
+    await sleep(100);
+    out.fireAndForget = { pageErrors: window.__testErrors.slice(before), shown: nPos(reg()), newerLive: live(rB) };
+    clear();
+}
+return out;
+"""]
+
+
 def collect_garbage(ws):
     """A full collection, asked for over CDP. NOT gc() from the page: called
     from the page's own JavaScript, a collection runs with that JavaScript on
@@ -503,6 +703,45 @@ def check_listeners(res):
     assert not res["errors"], f"page errors: {res['errors']}"
 
 
+def check_mounts(res):
+    cold, warm = res["naturalCold"], res["naturalWarm"]
+    print(f"   cold pool (workers before: {cold['workersBefore']}): settled {cold['order']}, big {cold['big']},"
+          f" newer {cold['newer']}, shown {cold['shown']}")
+    print("   warm pool:", "; ".join(f"{r['order']} -> {r['shown']}" for r in warm))
+    for name in ("newerFirst", "olderFirst", "asyncThenSync", "gridSuperseded", "gridPlain", "gridSameElementTwice", "uniweave", "fireAndForget"):
+        print(f"   {name}:", json.dumps(res[name], sort_keys=True))
+    assert cold["workersBefore"] == 0, f"the cold case ran on a warm pool: {res['statsBefore']}"
+    for case in [cold] + warm:
+        assert case["shown"] == 142 and case["newerLive"], f"R2: the newer request is not what the element shows: {case}"
+        assert case["big"] == "AbortError" and case["newer"] == "resolved", f"R2: the superseded call did not reject with AbortError: {case}"
+    n = res["newerFirst"]
+    assert n["shownAfterNewer"] == 142 and n["shown"] == 142 and n["newerLive"], f"R2: the older parse resolving last replaced the newer viewer: {n}"
+    assert n["newer"] == "resolved" and n["older"] == "AbortError", f"R2: the superseded call did not reject with AbortError: {n}"
+    assert "superseded" in (n["olderMessage"] or ""), f"the AbortError does not say why: {n}"
+    o = res["olderFirst"]
+    assert o["shownAfterOlder"] is None and o["shown"] == 142 and o["newerLive"], (
+        f"a superseded call that finished first still mounted: {o}")
+    assert o["newer"] == "resolved" and o["older"] == "AbortError", f"the superseded call did not reject with AbortError: {o}"
+    a = res["asyncThenSync"]
+    assert a["shown"] == 142 and a["newerLive"] and a["older"] == "AbortError", f"R2: an async call replaced the sync one after it: {a}"
+    g = res["gridSuperseded"]
+    assert g["grid"] == "AbortError" and g["shownA"] == 142 and g["newerLive"] and g["canvasesB"] == 0, (
+        f"R2: a superseded grid mounted: {g}")
+    assert res["gridPlain"] == {"grid": "resolved", "shown": [142, 393], "live": [True, True]}, (
+        f"a grid nobody superseded did not mount: {res['gridPlain']}")
+    assert res["gridSameElementTwice"] == {"grid": "resolved", "shown": 142}, (
+        f"a grid naming one element twice superseded itself: {res['gridSameElementTwice']}")
+    u = res["uniweave"]
+    assert u["libError"] is None, f"UniWeave's mount effect would show an error: {u}"
+    assert u["viewerLive"] and u["shown"] == 142 and u["canvases"] >= 1, f"UniWeave's mount effect lost the new viewer: {u}"
+    assert u["events"] == ["committed 142", "rejection ignored (cancelled): AbortError"], f"unexpected mount effect events: {u}"
+    f = res["fireAndForget"]
+    assert f["shown"] == 142 and f["newerLive"], f"R2: an uncaught older call replaced the newer viewer: {f}"
+    assert len(f["pageErrors"]) == 1 and f["pageErrors"][0].startswith("unhandledrejection: AbortError"), (
+        f"a superseded call nobody catches should surface as one unhandled AbortError: {f}")
+    assert not res["errors"], f"page errors: {res['errors']}"
+
+
 def main():
     httpd, http_port = start_server()
     cdp_port = free_port()
@@ -531,6 +770,7 @@ def main():
         ws.call("Emulation.setDeviceMetricsOverride", width=1000, height=700, deviceScaleFactor=1, mobile=False)
         results["retention"] = run_page(ws, http_port, RETENTION, what="retention")
         results["listeners"] = run_page(ws, http_port, LISTENERS, instrument=True, what="listeners")
+        results["mounts"] = run_page(ws, http_port, MOUNTS, what="mounts")
     finally:
         if ws and ws.s:
             try:
@@ -555,6 +795,8 @@ def main():
          "dispose(): 20 structure changes keep at most one renderer, the heap flat, no render after a resize, a second viewer drawing (R3)"),
         ("listeners", check_listeners,
          "dispose(): every listener, observer and channel a mount takes is given back, with controls and without (R4)"),
+        ("mounts", check_mounts,
+         "the latest request on an element wins, and a superseded call rejects with AbortError (R2)"),
     ):
         try:
             check(results[name])

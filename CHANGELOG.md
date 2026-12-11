@@ -2,7 +2,28 @@
 
 ## Unreleased (py2Dmol-uw)
 
+### Breaking
+
+**A superseded `showAsync()` now rejects with an `AbortError`.** When a newer
+`show()`, `showAsync()` or `mountGridAsync()` claims the same element before an
+older `showAsync()` has finished parsing, the older call mounts nothing and its
+promise rejects with a `DOMException` named `AbortError`; it used to resolve
+with a viewer. `mountGridAsync()` does the same when any of its elements is
+claimed by a newer request. A host that awaits these calls without catching
+now sees an unhandled rejection where it saw none. Catch it and ignore it when
+`err.name === 'AbortError'`, the way a `fetch` cancelled with an
+`AbortController` is handled: the newer request is the one on screen.
+
 ### Fixed
+
+**The newest request on an element is what it shows.** Two calls on one element
+used to race: whichever parse finished last was mounted, and mounting disposes
+what the element holds. So an older `showAsync()` that resolved after a newer
+call put the old structure back and killed the newer viewer; a sync `show()`
+made while an async one was parsing was replaced the same way; and a host that
+destroys stale results, as UniWeave's stage does, then cleared the element and
+was left showing nothing. Each element now keeps a request number, and only
+the latest request mounts.
 
 **A disposed viewer is let go, and draws nothing.** A viewer mounted without
 controls watches its host element for size changes, and `dispose()` left that
