@@ -17,7 +17,7 @@ for arg in "$@"; do
   esac
 done
 
-echo "[1/6] Typography & cursor hygiene"
+echo "[1/7] Typography & cursor hygiene"
 python3 - <<'PY'
 import pathlib, re, sys
 
@@ -51,16 +51,23 @@ if bad:
 print("  hygiene: ok")
 PY
 
-echo "[2/6] Bundle manifest check"
+echo "[2/7] Bundle manifest check"
 python3 tools/bundle.py check
 
-echo "[3/6] BinaryCIF decoder: the committed file is the recorded one"
+# Before anything loads a bundle: the committed bundles are what the sources
+# build to. --fast compares the sources with the record the release step
+# wrote; the full gate rebuilds all five into a temporary folder (with the
+# terser `npm ci` installs) and compares bytes.
+echo "[3/7] Bundle freshness: the committed bundles are what the sources build to"
+if [ "$FAST" -eq 1 ]; then python3 tools/bundle.py verify --fast; else python3 tools/bundle.py verify; fi
+
+echo "[4/7] BinaryCIF decoder: the committed file is the recorded one"
 python3 tools/sync_bcif_lite.py verify
 
-echo "[4/6] Packaging check"
+echo "[5/7] Packaging check"
 python3 tests/packaging.py
 
-echo "[5/6] Node unit & parity tests"
+echo "[6/7] Node unit & parity tests"
 node tests/bundles.js
 node tests/surface_mesher.js
 node tests/worker_pool.js
@@ -70,11 +77,11 @@ node tests/bcif.js
 if [ "$FAST" -eq 1 ]; then node tests/loaders.js --fast; else node tests/loaders.js; fi
 
 if [ "$FAST" -eq 0 ]; then
-  echo "[6/6] Headless WebGL2 browser checks"
+  echo "[7/7] Headless WebGL2 browser checks"
   python3 tests/layers_browser.py
   python3 tests/showcase_sync_browser.py
 else
-  echo "[6/6] Headless WebGL2 browser checks (skipped via --fast)"
+  echo "[7/7] Headless WebGL2 browser checks (skipped via --fast)"
 fi
 
 if [ "$BENCH" -eq 1 ]; then
