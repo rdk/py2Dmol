@@ -12,12 +12,15 @@ IPython is stubbed with a recorder of what would be displayed, and Gemmi is
 stubbed when it is not installed (only add_pdb() reads it).
 """
 import contextlib
+import gc
 import io
 import json
 import os
 import shutil
 import sys
 import tempfile
+import time
+import tracemalloc
 import types
 
 EMITTED = []          # (display_id, html) of every output the viewers emit
@@ -169,6 +172,185 @@ if stale_cache(holder):
          " the objects it replaced")
 if len(bad) == n0:
     print(f"a good file replaces what the viewer held: {got}")
+
+
+# --- A SAVED PAE COMES BACK, WITH ITS MAPS AND ITS ALIGNMENT FLAGS ----------
+# The writer copied a fixed list of frame fields that left out `pae_n`, `maps`
+# and `align`, and the reader handed the saved PAE, base64 text, to add(),
+# which wants numbers: every PAE Python had saved failed with ValueError.
+def short(x):
+    r = repr(x)
+    return r if len(r) <= 60 else r[:57] + "..."
+
+
+def first_difference(a, b):
+    """Where viewer b's objects differ from viewer a's, or None."""
+    if [o["name"] for o in a.objects] != [o["name"] for o in b.objects]:
+        return (f"objects {[o['name'] for o in a.objects]} came back as"
+                f" {[o['name'] for o in b.objects]}")
+    for o1, o2 in zip(a.objects, b.objects):
+        if len(o1["frames"]) != len(o2["frames"]):
+            return (f"{o1['name']!r} had {len(o1['frames'])} frames and came"
+                    f" back with {len(o2['frames'])}")
+        for i, (f1, f2) in enumerate(zip(o1["frames"], o2["frames"])):
+            for key in sorted(set(f1) | set(f2)):
+                if f1.get(key) != f2.get(key):
+                    return (f"{o1['name']!r} frame {i}: {key} was"
+                            f" {short(f1.get(key))}, came back {short(f2.get(key))}")
+    return None
+
+
+def build(n, frames=1, align=True, allow_reflection=False, styled=False):
+    rng = np.random.default_rng(n + frames)
+    coords = rng.normal(size=(n, 3)) * 10
+    m = (np.array([[0.0, 2.0], [2.0, 0.0]]) if n == 2
+         else rng.uniform(0, 30, size=(n, n)))
+    v = py2Dmol.view()
+    for i in range(frames):
+        cmap = {"data": (m + i) / 31.0}
+        if styled:
+            cmap.update(vmin=0, vmax=1.2, colors=["#ffffff", "#253494"],
+                        xlabel="Residue", ylabel="Residue")
+        quiet(v.add, coords + i, pae=m + i, maps={"contact": cmap},
+              align=align, allow_reflection=allow_reflection)
+    return v
+
+
+n0 = len(bad)
+for label, kw in (("two_residue", dict(n=2)),
+                  ("fifty", dict(n=50, styled=True)),
+                  ("three_frames", dict(n=50, frames=3)),
+                  ("downsampled_400", dict(n=400)),
+                  ("not_aligned", dict(n=20, align=False)),
+                  ("reflection", dict(n=20, frames=2, allow_reflection=True))):
+    src = build(**kw)
+    quiet(src.save_state, path(label + ".json"))
+    saved = json.load(open(path(label + ".json")))["objects"][0]["frames"][0]
+    want = ["pae", "pae_n", "maps"] + (["align"] if kw.get("align", True) else [])
+    want += ["allow_reflection"] if kw.get("allow_reflection") else []
+    if [k for k in want if k not in saved]:
+        fail(f"{label}: the file's frame has {sorted(saved)}, missing"
+             f" {[k for k in want if k not in saved]}")
+    dst = py2Dmol.view()
+    try:
+        quiet(dst.load_state, path(label + ".json"))
+    except Exception as e:  # noqa: BLE001
+        fail(f"{label}: load_state raised {type(e).__name__}: {str(e)[:200]}")
+        continue
+    diff = first_difference(src, dst)
+    if diff:
+        fail(f"{label}: {diff}")
+        continue
+    f0 = dst.objects[0]["frames"][0]
+    print(f"{label}: {len(dst.objects[0]['frames'])} frame(s), PAE of"
+          f" {f0['pae_n']} residues in {len(f0['pae'])} characters, maps"
+          f" {sorted(f0['maps'])}, align {f0.get('align', False)},"
+          f" allow_reflection {f0.get('allow_reflection', False)}: came back"
+          " exactly")
+# ...and into a viewer that already holds something, which the old reader
+# left holding an empty object named `0`
+holder = py2Dmol.view()
+quiet(holder.add, helix(5), name="keepme")
+try:
+    quiet(holder.load_state, path("fifty.json"))
+    diff = first_difference(build(n=50, styled=True), holder)
+except Exception as e:  # noqa: BLE001
+    diff = f"load_state raised {type(e).__name__}: {str(e)[:200]}"
+if diff:
+    fail(f"loading fifty.json into a viewer holding `keepme`: {diff}")
+# ...and the old spelling, a nested matrix of floats, still loads through
+# add()'s numeric path, a nested map with it
+legacy = {"version": "2.0", "objects": [{"name": "leg", "frames": [
+    {"coords": [[0, 0, 0], [3.8, 0, 0]], "pae": [[0.0, 2.0], [2.0, 0.0]],
+     "maps": {"contact": {"data": [[0, 1], [1, 0]], "vmin": 0, "vmax": 1}}}]}]}
+json.dump(legacy, open(path("legacy.json"), "w"))
+leg = py2Dmol.view()
+try:
+    quiet(leg.load_state, path("legacy.json"))
+    f0 = leg.objects[0]["frames"][0]
+except Exception as e:  # noqa: BLE001
+    f0 = {"error": f"{type(e).__name__}: {str(e)[:200]}"}
+want = {"pae": "ABAQAA==", "pae_n": 2,
+        "maps": {"contact": {"data": "AP//AA==", "n": 2, "vmin": 0.0, "vmax": 1.0}}}
+if {k: f0.get(k) for k in want} != want:
+    fail(f"a nested PAE and map loaded as"
+         f" {short({k: f0.get(k) for k in want})}, wanted {want}")
+if len(bad) == n0:
+    print("a nested PAE and map, the old spelling, still load")
+# ...and a damaged map is refused like a damaged PAE, naming the map, with
+# the viewer left as it was
+n0 = len(bad)
+doc = json.load(open(path("fifty.json")))
+data = doc["objects"][0]["frames"][0]["maps"]["contact"]["data"]
+doc["objects"][0]["frames"][0]["maps"]["contact"]["data"] = "!" + data[1:]
+json.dump(doc, open(path("bad_map.json"), "w"))
+before = snapshot(holder)
+try:
+    quiet(holder.load_state, path("bad_map.json"))
+    fail("a map that is not base64 loaded")
+except ValueError as e:
+    if "'contact'" not in str(e):
+        fail(f"the error for a damaged map does not name it: {str(e)[:300]}")
+if snapshot(holder) != before:
+    fail("a failed load of a damaged map changed the viewer")
+if len(bad) == n0:
+    print("a map that is not base64 is refused, naming it, and changes nothing")
+
+
+# --- 500 FRAMES WITH A PAE AND A MAP: FILE SIZE, LOAD TIME, PEAK MEMORY -----
+# The scene of the performance review (perf-review/py/m_state.py): 400
+# residues with chains, types, names, numbers and pLDDTs on every frame, and a
+# 400 x 400 PAE and contact map on every frame, the worst case. Each matrix is
+# stored as base64 of its bytes, resampled to the panel's 300 cells.
+N, F = 400, 500
+rng = np.random.default_rng(0)
+base = np.cumsum(rng.normal(size=(N, 3)) * 2.2, axis=0)
+pae = rng.uniform(0, 30, size=(N, N))
+cmap = rng.uniform(0, 1, size=(N, N))
+meta = dict(chains=["A"] * N, position_types=["P"] * N,
+            position_names=["ALA"] * N, residue_numbers=list(range(1, N + 1)))
+plddt = rng.uniform(30, 100, size=N)
+big = py2Dmol.view()
+for i in range(F):
+    quiet(big.add, base + rng.normal(size=(N, 3)) * 0.3, plddts=plddt, **meta,
+          pae=pae, maps={"contact": cmap})
+t0 = time.perf_counter()
+quiet(big.save_state, path("big.json"))
+save_s = time.perf_counter() - t0
+size = os.path.getsize(path("big.json"))
+del big
+loads = []
+for _ in range(3):
+    gc.collect()
+    t0 = time.perf_counter()
+    dst = py2Dmol.view()
+    try:
+        quiet(dst.load_state, path("big.json"))
+    except Exception:  # noqa: BLE001
+        pass                     # reported once, by the traced load below
+    loads.append(time.perf_counter() - t0)
+    del dst
+gc.collect()
+tracemalloc.start()
+start = tracemalloc.get_traced_memory()[0]
+dst = py2Dmol.view()
+try:
+    quiet(dst.load_state, path("big.json"))
+except Exception as e:  # noqa: BLE001
+    fail(f"the {F}-frame file did not load: {type(e).__name__}: {str(e)[:200]}")
+held, peak = tracemalloc.get_traced_memory()
+tracemalloc.stop()
+frames = dst.objects[0]["frames"] if dst.objects else []
+if len(frames) != F or not all(f.get("pae") and f.get("pae_n") == N
+                               and "contact" in (f.get("maps") or {}) for f in frames):
+    fail(f"the {F}-frame file loaded {len(frames)} frames, not all with a PAE"
+         f" of {N} residues and a contact map")
+print(f"{F} frames x {N} residues, a PAE and a map on each: file"
+      f" {size / 2**20:.1f} MB ({size:,} bytes), saved in {save_s:.2f} s, loaded in"
+      f" {min(loads):.2f} s (best of 3: {', '.join('%.2f' % t for t in loads)}),"
+      f" peak {(peak - start) / 2**20:.0f} MB traced during the load,"
+      f" {(held - start) / 2**20:.0f} MB held after")
+del dst, frames
 
 shutil.rmtree(TMP, ignore_errors=True)
 if bad:

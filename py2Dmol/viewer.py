@@ -790,6 +790,73 @@ def _encode_map(matrix, vmin, vmax, cap):
     return base64.b64encode(scaled.flatten().tobytes()).decode('ascii'), n
 
 
+# --- READING A SAVED MATRIX BACK -------------------------------------------
+#
+# A state file stores the PAE and every map the way a frame holds them, as
+# base64 text of the scaled bytes that _encode_map made, with the residue
+# count beside it. load_state puts that text into the frame as it is: handing
+# it to add(), which wants numbers, is how every saved PAE came to fail with
+# "could not convert string to float". The old spelling, a nested matrix of
+# numbers, is still read through add(), which encodes it.
+
+def _saved_matrix(data, what):
+    """A saved matrix in the form a frame holds it: base64 text of its bytes.
+
+    Checked, not trusted: text that is not base64 of a square of bytes is
+    refused with ValueError naming `what`, so a damaged file fails before the
+    viewer loading it changes, not in the browser.
+    """
+    try:
+        raw = base64.b64decode(data, validate=True)
+    except ValueError as e:                    # binascii.Error is a ValueError
+        raise ValueError(f"{what} is not base64 text ({e})") from None
+    side = int(round(len(raw) ** 0.5))
+    if not raw or side * side != len(raw):
+        raise ValueError(f"{what} holds {len(raw)} bytes, which is not a square"
+                         " matrix")
+    return data
+
+
+def _saved_count(value, what):
+    """A saved residue count (`pae_n`, a map's `n`), as an int above zero."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError, OverflowError):
+        n = None
+    if isinstance(value, bool) or n is None or n != value or n < 1:
+        raise ValueError(f"{what} must be a whole number above zero, got {value!r}")
+    return n
+
+
+def _read_saved_maps(maps):
+    """A saved frame's `maps`, as (what add() must encode, what is encoded).
+
+    An entry whose data is base64 text is kept as it was saved, its data
+    checked by _saved_matrix and its `n` by _saved_count. Any other entry, a
+    nested matrix of numbers above all, goes to add()'s `maps=`, which encodes
+    it with its options as it would for any caller.
+    """
+    if not maps:
+        return None, {}
+    if not isinstance(maps, dict):
+        raise ValueError(f"maps is a {type(maps).__name__}, not an object")
+    numeric, encoded = {}, {}
+    for key, entry in maps.items():
+        opts = entry if isinstance(entry, dict) else {"data": entry}
+        data = opts.get("data")
+        if not isinstance(data, str):
+            numeric[key] = entry
+            continue
+        if not data:
+            continue
+        out = dict(opts)
+        out["data"] = _saved_matrix(data, f"map {key!r}")
+        if out.get("n"):            # 0 or absent is "unknown" to the panel too
+            out["n"] = _saved_count(out["n"], f"map {key!r}'s n")
+        encoded[key] = out
+    return numeric or None, encoded
+
+
 _SIDECHAIN_BACKBONE = frozenset(('N', 'CA', 'C', 'O', 'OXT'))
 
 
@@ -5224,9 +5291,15 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                 if "plddts" in frame:
                     frame_data["plddts"] = [round(p) for p in frame["plddts"]]
 
-                # Copy other fields
+                # Copy other fields. THE PAE TRAVELS WITH ITS RESIDUE COUNT, ITS
+                # SIBLING MAPS AND THE ALIGNMENT REQUEST: a list without
+                # `pae_n` turns a resampled matrix's residue count into its
+                # cell count, one without `maps` drops every map but the PAE,
+                # and one without `align` reloads a trajectory that no longer
+                # superposes. All four are stored as the frame holds them.
                 for key in ["chains", "position_types", "position_names", "residue_numbers",
-                             "position_elements", "bonds", "scatter", "color", "pae"]:
+                             "position_elements", "bonds", "scatter", "color", "pae",
+                             "pae_n", "maps", "align", "allow_reflection"]:
                     if key in frame:
                         frame_data[key] = frame[key]
 
@@ -5380,10 +5453,18 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                     position_names = frame_data.get("position_names")
                     residue_numbers = frame_data.get("residue_numbers")
                     position_elements = frame_data.get("position_elements")
-                    pae = np.array(frame_data["pae"]) if "pae" in frame_data else None
                     scatter = frame_data.get("scatter")  # Load scatter data [x, y]
                     bonds = frame_data.get("bonds")
                     color = frame_data.get("color")  # Extract frame-level color if present
+
+                    # THE PAE AND THE MAPS GO INTO THE FRAME AS THEY WERE
+                    # SAVED (see _saved_matrix). A nested matrix of numbers,
+                    # the old spelling, still goes through add().
+                    pae, pae_text = frame_data.get("pae"), None
+                    if isinstance(pae, str):
+                        pae_text = _saved_matrix(pae, "the PAE") if pae else None
+                        pae = None
+                    maps, maps_text = _read_saved_maps(frame_data.get("maps"))
 
                     # add() will apply defaults for None values
                     staging.add(
@@ -5392,15 +5473,32 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                         chains,
                         position_types,
                         pae=pae,
+                        maps=maps,
                         scatter=scatter,
                         name=None,
-                        align=False,  # Don't re-align loaded data
+                        # ...and the request to superpose, as it was saved.
+                        # Python no longer moves a frame for it (the browser
+                        # fits each frame to the one before), so this restores
+                        # the request, not a second alignment. A file that
+                        # predates the field asks for none, as it always did.
+                        align=bool(frame_data.get("align", False)),
+                        allow_reflection=bool(frame_data.get("allow_reflection", False)),
                         position_names=position_names,
                         residue_numbers=residue_numbers,
                         position_elements=position_elements,
                         bonds=bonds,
                         color=color  # Pass frame-level color to add()
                     )
+                    frame = staging._current_object_data[-1]
+                    if pae_text is not None:
+                        frame["pae"] = pae_text
+                    # ...with the residue count the file gives, which is the
+                    # count before resampling (0 or none: the panel reads the
+                    # matrix's own size, as it always has)
+                    if frame.get("pae") is not None and frame_data.get("pae_n"):
+                        frame["pae_n"] = _saved_count(frame_data["pae_n"], "pae_n")
+                    if maps_text:
+                        frame["maps"] = {**frame.get("maps", {}), **maps_text}
                 except (ValueError, TypeError, KeyError, AttributeError, IndexError) as e:
                     raise ValueError(f"object {obj_name!r}, frame {i}: {e}") from e
 

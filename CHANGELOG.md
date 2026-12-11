@@ -2,6 +2,17 @@
 
 ## Unreleased (py2Dmol-uw)
 
+### Breaking
+
+**State files that carry maps are larger.** `save_state` now writes every map
+a frame carries, not only the PAE, and with them `pae_n`, `align` and
+`allow_reflection` (see the PAE entry under Fixed). A 500-frame, 400-residue
+trajectory with a PAE and a contact map on every frame went from 84.6 MB to
+142.0 MB, 68% larger; a file with no maps grows by a few bytes a frame. Files
+written before this change load as they did, and their frames come back with
+no alignment request, as they always have. Nothing needs doing; to keep a file
+small, pass `add()` only the maps you want saved.
+
 ### Fixed
 
 **`clear()` lets go of the frames it removes.** A viewer that had been shown
@@ -25,6 +36,17 @@ viewer's scene. The whole file is now read first, and a file that cannot be
 loaded raises `ValueError` naming the file, the object and the frame. A
 missing file or one that is not JSON still prints an error and changes
 nothing.
+
+**A saved PAE loads again, with its maps and its alignment flags.**
+`save_state` writes each frame's PAE as base64 text, and `load_state` handed
+that text to `add()`, which takes numbers, so every state file with a PAE that
+Python had written failed with "could not convert string to float". The writer
+also left out `pae_n` (the residue count of a resampled PAE), every map but the
+PAE, and the request to superpose the frames, so a trajectory came back
+unaligned even when it loaded. The saved PAE and maps now go into the frame as
+they were written, after a check that each is base64 of a square matrix of
+bytes, and `pae_n`, `maps`, `align` and `allow_reflection` are written and read
+back. A nested matrix of numbers, the old spelling, still loads.
 
 ## 2.0.0
 
