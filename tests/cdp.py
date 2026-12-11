@@ -126,9 +126,21 @@ def launch(port, profile, extra_args=None):
     subprocess.run(["pkill", "-9", "-f", "user-data-dir=" + profile],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     shutil.rmtree(profile, ignore_errors=True)
+    # AND A FRESH PROFILE ASKS THE DESKTOP FOR THINGS, WHICH MAKES THE RESULT
+    # DEPEND ON THE DESKTOP. Chromium asks the Secret Service for a cookie key,
+    # and while the keyring is locked that request waits for an unlock prompt
+    # nobody answers: no loopback page loads (file:// still does), and
+    # tests/layers_browser.py died on Page.navigate after 60 s - with the
+    # keyring locked on 10 December, and again on 11 December. CI has no desktop
+    # session, so it never saw this. `--password-store=basic` keeps the key in
+    # the profile instead, and the other two switch off the component updater
+    # and Chromium's own background requests to Google's servers, which a test
+    # run has no use for.
     cmd = [chrome_binary(),
         "--headless=new", "--user-data-dir=" + profile, "--no-first-run",
-        "--hide-scrollbars", "--remote-debugging-port=%d" % port]
+        "--hide-scrollbars", "--remote-debugging-port=%d" % port,
+        "--password-store=basic", "--disable-background-networking",
+        "--disable-component-update"]
     if extra_args:
         cmd.extend(list(extra_args))
     cmd.append("about:blank")
