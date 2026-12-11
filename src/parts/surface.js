@@ -425,74 +425,171 @@ function _normalizeExplicitAtoms(atoms, owners, chains) {
     return { _expId: _nextExplicitId++, coords, owners: ownArr, chains: chArr, chainNames: chDict, caOnly: false, nResidues: n };
 }
 
+// THE STAMP IS THE FRAME HALF OF THE SHARED-MESH KEY, SO IT COVERS EVERYTHING THE MESHER READS.
+// Two frames with one stamp share one mesh: across viewers through SHARED_SURFACE_CACHE, and
+// across a trajectory step through _syncSurfaceForCurrentFrame. It used to hash the rounded trace,
+// the heavy atoms when kept, and the first and last character of each residue type and chain,
+// while collectModeAAtoms (surface/mesher.js) also rebuilds every side-chain atom from the
+// side-chain table and reads the residue names. A rotamer repack, a point mutant, a trajectory
+// step that moved only side chains and a C-alpha payload followed by the full chain were each
+// served a mesh built for other atoms: 7,902 vertices where the frame's own build has 8,300.
+//
+// Hashed: positions rounded to 0.01 A (the trace and the kept heavy atoms, a tolerance far under
+// any grid spacing), every character of every string Mode A or Mode B compares (residue types and
+// names, chains, side-chain atom names, heavy-atom chain names), the side-chain table's integer
+// columns, and its coefficients by their bits. Not hashed, because neither mode reads them:
+// elements, bonds, toBackbone.
+//
+// One running word hash. Plain FNV-1a over words only moves bits upwards, so two words that
+// differ in their top bit alone (a float's sign) leave states that differ there alone, and a
+// second such pair cancels the first. The shift folds the top bits back down on every word.
+function _mixWord(h, v) {
+    h = Math.imul(h ^ v, 16777619);
+    return h ^ (h >>> 15);
+}
+
+// Words a sequence needs besides its values: an absent array, a hole, the end of a string. All
+// are above 0xFFFF, so none can be read as a character.
+const STAMP_ABSENT = 0x7e0001;
+const STAMP_HOLE = 0x7e0002;
+const STAMP_STR_END = 0x10000;
+const STAMP_NULL = 0x10001;
+const STAMP_UNDEFINED = 0x10002;
+const STAMP_OTHER_END = 0x10003;
+
 function _hashStrArr(h, arr) {
-    if (!arr || !arr.length) return h;
-    h = Math.imul(h ^ arr.length, 16777619) >>> 0;
-    for (let i = 0; i < arr.length; i++) {
-        const s = arr[i];
-        if (!s) continue;
-        h = Math.imul(h ^ s.charCodeAt(0), 16777619) >>> 0;
-        if (s.length > 1) h = Math.imul(h ^ s.charCodeAt(s.length - 1), 16777619) >>> 0;
+    if (!arr) return _mixWord(h, STAMP_ABSENT);
+    const n = arr.length;
+    h = _mixWord(h, n);
+    for (let i = 0; i < n; i++) {
+        let s = arr[i];
+        let end = STAMP_STR_END;
+        if (typeof s !== 'string') {
+            if (s === null) { h = _mixWord(h, STAMP_NULL); continue; }
+            if (s === undefined) { h = _mixWord(h, STAMP_UNDEFINED); continue; }
+            // Mode A compares neighbouring chains with ===, so 1 and '1' are different chains
+            s = String(s);
+            end = STAMP_OTHER_END;
+        }
+        for (let j = 0; j < s.length; j++) h = _mixWord(h, s.charCodeAt(j));
+        h = _mixWord(h, end);
     }
     return h;
 }
 
+function _hashIntArr(h, arr) {
+    if (!arr) return _mixWord(h, STAMP_ABSENT);
+    const n = arr.length;
+    h = _mixWord(h, n);
+    for (let i = 0; i < n; i++) h = _mixWord(h, arr[i]);
+    return h;
+}
+
+function _hashRoundedFlat(h, arr) {
+    if (!arr) return _mixWord(h, STAMP_ABSENT);
+    const n = arr.length;
+    h = _mixWord(h, n);
+    for (let i = 0; i < n; i++) {
+        const v = arr[i];
+        h = _mixWord(h, Number.isFinite(v) ? Math.round(v * 100) : STAMP_HOLE);
+    }
+    return h;
+}
+
+const _stampF64 = new Float64Array(1);
+const _stampF64Words = new Int32Array(_stampF64.buffer);
+
+// The coefficients, once, by their bits: a single pass over an integer view of the same memory
+// when they are a 4- or 8-byte typed array (a float32 is one word, a float64 two), and one float64
+// at a time otherwise, so a plain array from a host is covered too.
+function _hashFloatBits(h, arr) {
+    if (!arr) return _mixWord(h, STAMP_ABSENT);
+    h = _mixWord(h, arr.length);
+    const bpe = ArrayBuffer.isView(arr) ? arr.BYTES_PER_ELEMENT : 0;
+    if ((bpe === 4 || bpe === 8) && (arr.byteOffset & 3) === 0) {
+        const words = new Int32Array(arr.buffer, arr.byteOffset, arr.length * (bpe >> 2));
+        for (let i = 0; i < words.length; i++) h = _mixWord(h, words[i]);
+        return h;
+    }
+    for (let i = 0; i < arr.length; i++) {
+        _stampF64[0] = arr[i];
+        h = _mixWord(_mixWord(h, _stampF64Words[0]), _stampF64Words[1]);
+    }
+    return h;
+}
+
+// THE MEMO IS KEPT AGAINST THE STORED ARRAYS, NOT ON THE FRAME OBJECT. _resolvedFrame (core/mol.js)
+// returns a new copy of the frame on every call, sharing the stored arrays, so a memo written onto
+// the frame was never found again: every trajectory step hashed its frame once in the sync and
+// again in setSurface, on a second pass through the trajectory as on the first. It is keyed by the
+// coordinate array and holds while every other array and value the stamp read is the same.
+const STAMP_MEMO = new WeakMap();
+
+function _stampInputs(coords, heavy, frame) {
+    const sc = frame ? frame.sidechains : null;
+    return [
+        coords.length, coords[0], coords[coords.length - 1],
+        heavy, heavy && heavy.coords, heavy && heavy.coords && heavy.coords.length, heavy && heavy.owners,
+        heavy && heavy.chains, heavy && heavy.chainNames, heavy && heavy.nResidues, heavy && heavy.caOnly,
+        frame && frame.position_types, frame && frame.chains, frame && frame.position_names,
+        sc, sc && sc.pos, sc && sc.frameOf, sc && sc.onBackbone, sc && sc.names, sc && sc.coef,
+    ];
+}
+
 function _coordsStamp(coords, heavy, frame) {
     if (!coords || !coords.length) return '0';
-    const n = coords.length;
-    const hCoords = heavy && heavy.coords ? heavy.coords : null;
-    const hLen = hCoords ? hCoords.length : 0;
-    const pTypes = frame ? frame.position_types : null;
-    const fChains = frame ? frame.chains : null;
-    const c0 = coords[0];
-    const cLast = coords[n - 1];
-    const cached = frame && frame._surfStampCache;
-    if (cached && cached.coords === coords && cached.heavy === heavy && cached.hCoords === hCoords
-        && cached.pTypes === pTypes && cached.fChains === fChains
-        && cached.n === n && cached.hLen === hLen && cached.c0 === c0 && cached.cLast === cLast) {
-        return cached.stamp;
+    const inputs = _stampInputs(coords, heavy, frame);
+    const memo = STAMP_MEMO.get(coords);
+    if (memo) {
+        let same = true;
+        for (let i = 0; i < inputs.length && same; i++) same = memo.inputs[i] === inputs[i];
+        if (same) return memo.stamp;
     }
-    let h = 2166136261 >>> 0;
-    h = Math.imul(h ^ n, 16777619) >>> 0;
+    // HOW MANY STAMPS ARE ACTUALLY COMPUTED, beside window.__faceBuilds for the cartoon mesh. A
+    // memo hit is not counted, so a probe can read the cost per trajectory step.
+    if (typeof window !== 'undefined') window.__surfaceStamps = (window.__surfaceStamps || 0) + 1;
+    const n = coords.length;
+    let h = _mixWord(2166136261 | 0, n);
     for (let i = 0; i < n; i++) {
         const p = coords[i];
-        if (!p) continue;
-        const x = Array.isArray(p) ? p[0] : p.x;
-        const y = Array.isArray(p) ? p[1] : p.y;
-        const z = Array.isArray(p) ? p[2] : p.z;
+        let x = NaN, y = NaN, z = NaN;
+        if (p) {
+            if (Array.isArray(p)) { x = p[0]; y = p[1]; z = p[2]; } else { x = p.x; y = p.y; z = p.z; }
+        }
         if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
-            h = Math.imul(h ^ Math.round(x * 100), 16777619) >>> 0;
-            h = Math.imul(h ^ Math.round(y * 100), 16777619) >>> 0;
-            h = Math.imul(h ^ Math.round(z * 100), 16777619) >>> 0;
+            h = _mixWord(h, Math.round(x * 100));
+            h = _mixWord(h, Math.round(y * 100));
+            h = _mixWord(h, Math.round(z * 100));
+        } else {
+            // the mesher skips it, but which position it is still matters
+            h = _mixWord(h, STAMP_HOLE);
         }
     }
-    if (heavy && hCoords) {
-        h = Math.imul(h ^ hLen, 16777619) >>> 0;
-        for (let i = 0; i < hLen; i++) {
-            const v = hCoords[i];
-            if (Number.isFinite(v)) h = Math.imul(h ^ Math.round(v * 100), 16777619) >>> 0;
-        }
-        const hOwn = heavy.owners;
-        if (hOwn && hOwn.length) {
-            h = Math.imul(h ^ hOwn.length, 16777619) >>> 0;
-            for (let i = 0; i < hOwn.length; i++) h = Math.imul(h ^ hOwn[i], 16777619) >>> 0;
-        }
-        const hCh = heavy.chains;
-        if (hCh && hCh.length) {
-            h = Math.imul(h ^ hCh.length, 16777619) >>> 0;
-            for (let i = 0; i < hCh.length; i++) h = Math.imul(h ^ hCh[i], 16777619) >>> 0;
-        }
+    if (heavy) {
+        h = _hashRoundedFlat(h, heavy.coords);
+        h = _hashIntArr(h, heavy.owners);
+        h = _hashIntArr(h, heavy.chains);
         h = _hashStrArr(h, heavy.chainNames);
-        h = Math.imul(h ^ (heavy.nResidues | 0), 16777619) >>> 0;
+        h = _mixWord(h, heavy.nResidues | 0);
+        h = _mixWord(h, heavy.caOnly ? 1 : 0);
+    } else {
+        h = _mixWord(h, STAMP_ABSENT);
     }
-    h = _hashStrArr(h, pTypes);
-    h = _hashStrArr(h, fChains);
-    const stamp = `${n}:${h}:${hLen}`;
-    if (frame && typeof frame === 'object') {
-        try {
-            frame._surfStampCache = { coords, heavy, hCoords, pTypes, fChains, n, hLen, c0, cLast, stamp };
-        } catch (_) {}
+    h = _hashStrArr(h, frame ? frame.position_types : null);
+    h = _hashStrArr(h, frame ? frame.chains : null);
+    h = _hashStrArr(h, frame ? frame.position_names : null);
+    const sc = frame ? frame.sidechains : null;
+    if (sc) {
+        h = _hashIntArr(h, sc.pos);
+        h = _hashIntArr(h, sc.frameOf);
+        h = _hashIntArr(h, sc.onBackbone);
+        h = _hashStrArr(h, sc.names);
+        h = _hashFloatBits(h, sc.coef);
+    } else {
+        h = _mixWord(h, STAMP_ABSENT);
     }
+    const stamp = `${n}:${h >>> 0}:${heavy && heavy.coords ? heavy.coords.length : 0}`;
+    STAMP_MEMO.set(coords, { inputs, stamp });
     return stamp;
 }
 
@@ -818,7 +915,7 @@ function _lookupSurfaceSlot(renderer, idOrArg, explicitId) {
 (window.py2dmolMolParts = window.py2dmolMolParts || []).push({
     name: 'surface',
     proto: {
-        async setSurface(idOrOpts = {}, maybeOpts) {
+        async setSurface(idOrOpts = {}, maybeOpts, syncFrame) {
             const { id, opts } = _resolveSlotArgs(idOrOpts, maybeOpts);
             const rawOpts = (opts === undefined && typeof idOrOpts !== 'string') ? {} : opts;
             if (rawOpts === false || (rawOpts && rawOpts.enabled === false)) {
@@ -837,7 +934,12 @@ function _lookupSurfaceSlot(renderer, idOrArg, explicitId) {
             const st = _normSurfaceStyle(rawOpts || {}, prev, id);
             st.enabled = true;
 
-            const frame = st.source === 'isosurface' ? null : _getCanonicalSurfaceFrame(this);
+            // THE SURFACE SYNC HANDS OVER THE FRAME IT HAS JUST STAMPED (the third argument; every
+            // other caller passes two). Resolving it again would give an aligned object a new copy
+            // of every array (_transformedFrame), which the stamp memo cannot recognise, so the
+            // step was hashed twice. With the sync's own frame the key below is a memo hit.
+            const frame = st.source === 'isosurface' ? null
+                : (syncFrame !== undefined ? syncFrame : _getCanonicalSurfaceFrame(this));
             const isoKeyObj = st.source === 'isosurface'
                 ? (this._isoCacheKey || (this._isoCacheKey = {}))
                 : null;
@@ -945,26 +1047,32 @@ function _lookupSurfaceSlot(renderer, idOrArg, explicitId) {
                             noWorker: false,
                             cancelKey: null,
                         };
-                        let pRef = null;
-                        pRef = (async () => {
-                            try {
-                                let built = null;
-                                if (workers && typeof workers.buildSurfaceAsync === 'function' && workers.isSupported()) {
-                                    built = await workers.buildSurfaceAsync(atomData, buildOpts);
-                                } else if (mesher && typeof mesher.buildGaussianSurface === 'function') {
-                                    built = mesher.buildGaussianSurface(atomData, buildOpts);
-                                }
-                                if (built) {
-                                    if (!built._id) built._id = _nextMeshId++;
-                                    _putSharedMesh(key, built);
-                                }
-                                return built;
-                            } finally {
-                                if (SHARED_INFLIGHT.get(key) === pRef) SHARED_INFLIGHT.delete(key);
+                        const pRef = (async () => {
+                            let built = null;
+                            if (workers && typeof workers.buildSurfaceAsync === 'function' && workers.isSupported()) {
+                                built = await workers.buildSurfaceAsync(atomData, buildOpts);
+                            } else if (mesher && typeof mesher.buildGaussianSurface === 'function') {
+                                built = mesher.buildGaussianSurface(atomData, buildOpts);
                             }
+                            if (built) {
+                                if (!built._id) built._id = _nextMeshId++;
+                                _putSharedMesh(key, built);
+                            }
+                            return built;
                         })();
+                        // THE PENDING ENTRY IS REMOVED WHEN THE BUILD SETTLES, BY A HANDLER ATTACHED AFTER IT
+                        // IS STORED. The build used to remove it in its own finally. With no worker to hand
+                        // the job to (Worker undefined, or a policy refusing blob: workers, which latches the
+                        // pool off after its first attempt) the build never awaits, so that finally ran
+                        // before the build returned: before pRef was assigned and before the entry was
+                        // stored. Nothing was removed, and each build left an entry holding its finished
+                        // mesh for the life of the page: 120 builds, 120 entries, 26 MB. The entry is still
+                        // stored as soon as the build is dispatched, so a second viewer asking for the same
+                        // key meanwhile awaits this build.
                         sharedP = pRef;
-                        SHARED_INFLIGHT.set(key, sharedP);
+                        SHARED_INFLIGHT.set(key, pRef);
+                        const settled = () => { if (SHARED_INFLIGHT.get(key) === pRef) SHARED_INFLIGHT.delete(key); };
+                        pRef.then(settled, settled);
                     }
                     mesh = await sharedP;
                 } else {
@@ -1231,7 +1339,7 @@ function _lookupSurfaceSlot(renderer, idOrArg, explicitId) {
                 st._syncCoordsRef = this.coords;
                 const key = _buildKeyFor(frame, st, this);
                 if (st.meshKey === key) continue;
-                void this.setSurface(slotId, st).catch(() => {});
+                void this.setSurface(slotId, st, frame).catch(() => {});
             }
         },
     },
