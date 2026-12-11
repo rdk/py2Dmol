@@ -74,9 +74,9 @@ SKIP_FILES = {'docs/technical_readme.md'}
 
 def tracked():
     # In a staged copy (tools/staged.sh, which tools/check.sh and tests/run.sh
-    # run in) there is no .git, and `git ls-files` there printed nothing, so
-    # this checked no file and passed. Ask the checkout the copy was made from,
-    # and fail if git lists nothing.
+    # run in) there is no .git: `git ls-files` printed nothing there, and this
+    # checked no file at all. Ask the checkout the copy was made from, and fail
+    # if git lists nothing.
     repo = os.environ.get('PY2DMOL_STAGE_OF') or ROOT
     r = subprocess.run(['git', 'ls-files'], cwd=repo, capture_output=True, text=True)
     out = r.stdout.split()

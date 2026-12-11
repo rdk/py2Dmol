@@ -28,8 +28,8 @@ if [ -z "${PY2DMOL_STAGE_OF:-}" ]; then
   if python3 tools/bundle.py verify --fast >/dev/null 2>&1; then
     echo "The committed bundles match the sources (python3 tools/bundle.py verify --fast)."
   else
-    echo "Note: the committed bundles are older than the sources. That is expected on a"
-    echo "branch; main and tags need a release commit (python3 tools/bundle.py release)."
+    echo "Note: the committed bundles are not what these sources build to. That is expected"
+    echo "on a branch; main and tags need a release commit (python3 tools/bundle.py release)."
   fi
   exec "$ROOT/tools/staged.sh" bash tools/check.sh "$@"
 fi
