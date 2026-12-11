@@ -21,6 +21,18 @@ jobs:
         python -m pip install --upgrade pip
         pip install build twine
     
+    - name: Set up Node 22
+      uses: actions/setup-node@v4
+      with:
+        node-version: "22"
+
+    # Decision Q2: a release ships the committed bundles, so they must be what
+    # the released sources build to.
+    - name: Release check (the committed bundles are what the sources build to)
+      run: |
+        npm ci
+        python3 tools/bundle.py verify
+
     - name: Build package
       run: python -m build
     

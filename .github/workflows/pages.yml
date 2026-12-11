@@ -48,6 +48,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Decision Q2: on develop the committed bundles may be older than the
+      # sources, so the site gets bundles built from the sources it deploys.
+      - name: Build the bundles from the sources
+        run: |
+          npm ci
+          python3 tools/bundle.py release
+
       - name: Assemble static site
         run: |
           rm -rf _site

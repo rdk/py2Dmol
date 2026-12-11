@@ -5,6 +5,8 @@ on:
     branches:
       - develop
       - main
+    tags:
+      - "**"
   pull_request:
 
 permissions:
@@ -30,7 +32,15 @@ jobs:
       - name: Install the pinned bundle minifier (terser, from package-lock.json)
         run: npm ci
 
-      - name: Run unit, packaging, and headless browser checks
+      # Decision Q2: the committed bundles are release artefacts. On a branch
+      # they may be older than the sources, and the gate below tests bundles it
+      # builds from the sources either way. Main and tags ship the committed
+      # ones, so there they must be current.
+      - name: Release check on main, tags and pull requests into main (the committed bundles are what the sources build to)
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || github.base_ref == 'main'
+        run: python3 tools/bundle.py verify
+
+      - name: Run unit, packaging, and headless browser checks on bundles built from the sources
         run: ./tools/check.sh
 
       - name: Run surface geometry and IDW sanity benchmark
