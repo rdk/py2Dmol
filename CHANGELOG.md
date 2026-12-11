@@ -18,6 +18,13 @@
   at 2,505, where it reused the wrong mesh. The key's memo also works now: a
   trajectory step computes it once instead of twice, and a second pass through
   the trajectory computes none.
+- **Surface builds without a worker no longer stay in memory.** Where the
+  worker pool cannot run (no `Worker`, or a Content-Security-Policy that
+  refuses `blob:` workers, which turns the pool off after its first attempt),
+  every surface build left its entry in the list of builds in progress, holding
+  the finished mesh, for the life of the page: 120 builds kept 120 entries and
+  26 MB. The entry is now removed when the build finishes, with a worker or
+  without one.
 
 ## 2.0.0
 

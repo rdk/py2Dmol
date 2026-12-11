@@ -1047,26 +1047,32 @@ function _lookupSurfaceSlot(renderer, idOrArg, explicitId) {
                             noWorker: false,
                             cancelKey: null,
                         };
-                        let pRef = null;
-                        pRef = (async () => {
-                            try {
-                                let built = null;
-                                if (workers && typeof workers.buildSurfaceAsync === 'function' && workers.isSupported()) {
-                                    built = await workers.buildSurfaceAsync(atomData, buildOpts);
-                                } else if (mesher && typeof mesher.buildGaussianSurface === 'function') {
-                                    built = mesher.buildGaussianSurface(atomData, buildOpts);
-                                }
-                                if (built) {
-                                    if (!built._id) built._id = _nextMeshId++;
-                                    _putSharedMesh(key, built);
-                                }
-                                return built;
-                            } finally {
-                                if (SHARED_INFLIGHT.get(key) === pRef) SHARED_INFLIGHT.delete(key);
+                        const pRef = (async () => {
+                            let built = null;
+                            if (workers && typeof workers.buildSurfaceAsync === 'function' && workers.isSupported()) {
+                                built = await workers.buildSurfaceAsync(atomData, buildOpts);
+                            } else if (mesher && typeof mesher.buildGaussianSurface === 'function') {
+                                built = mesher.buildGaussianSurface(atomData, buildOpts);
                             }
+                            if (built) {
+                                if (!built._id) built._id = _nextMeshId++;
+                                _putSharedMesh(key, built);
+                            }
+                            return built;
                         })();
+                        // THE PENDING ENTRY IS REMOVED WHEN THE BUILD SETTLES, BY A HANDLER ATTACHED AFTER IT
+                        // IS STORED. The build used to remove it in its own finally. With no worker to hand
+                        // the job to (Worker undefined, or a policy refusing blob: workers, which latches the
+                        // pool off after its first attempt) the build never awaits, so that finally ran
+                        // before the build returned: before pRef was assigned and before the entry was
+                        // stored. Nothing was removed, and each build left an entry holding its finished
+                        // mesh for the life of the page: 120 builds, 120 entries, 26 MB. The entry is still
+                        // stored as soon as the build is dispatched, so a second viewer asking for the same
+                        // key meanwhile awaits this build.
                         sharedP = pRef;
-                        SHARED_INFLIGHT.set(key, sharedP);
+                        SHARED_INFLIGHT.set(key, pRef);
+                        const settled = () => { if (SHARED_INFLIGHT.get(key) === pRef) SHARED_INFLIGHT.delete(key); };
+                        pRef.then(settled, settled);
                     }
                     mesh = await sharedP;
                 } else {

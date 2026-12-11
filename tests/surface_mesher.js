@@ -1249,6 +1249,96 @@ function makeRenderer(frames) {
         assert.deepStrictEqual(al.second, [1, 1, 1, 1, 1, 1], `H1 aligned object: one stamp per step in a second pass (got ${al.second})`);
     }
 
+    // 13. H1: no pending entry outlives its build, with Workers, without them, and with blob: workers
+    // refused. The pending map (SHARED_INFLIGHT) is private to surface.js, so it is found the way the
+    // browser reproduction found it: Map.prototype.set is watched for a promise stored under a surface
+    // key (each holds '|'), and every map that received one is read once the builds have settled. Each
+    // environment gets a fresh copy of the real worker pool: with a Worker that runs the pool's own
+    // worker script in a context of its own, with no Worker at all, and with a Worker whose constructor
+    // is refused the way a policy refuses a blob: URL (the pool latches itself off after that). The
+    // sections above build without a pool, so the map also holds whatever they left: none of it may stay.
+    {
+        const CtxMap = vm.runInContext('Map', sandbox);
+        const mapSet = CtxMap.prototype.set;
+        const pendingMaps = new Set();
+        CtxMap.prototype.set = function (k, v) {
+            if (typeof k === 'string' && k.includes('|') && v && typeof v.then === 'function') pendingMaps.add(this);
+            return mapSet.call(this, k, v);
+        };
+        const pendingCount = () => [...pendingMaps].reduce((n, m) => n + m.size, 0);
+        const workerRealm = {
+            console, Math, Number, String, Boolean, Array, Object, Set, Map, WeakMap, JSON, RegExp, Error, TypeError,
+            RangeError, Promise, Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array,
+            Float64Array, ArrayBuffer, DataView, TextDecoder, setTimeout, clearTimeout, performance: { now: () => Date.now() },
+        };
+        function RunningWorker() {
+            const w = this;
+            const realm = Object.assign({}, workerRealm, {
+                postMessage: (data) => setImmediate(() => { if (!w.dead && w.onmessage) w.onmessage({ data }); }),
+            });
+            realm.self = realm;
+            vm.runInNewContext(sandbox.URL.last.parts.join(''), realm, { filename: 'worker-blob.js' });
+            w.postMessage = (data) => setImmediate(() => { if (!w.dead && realm.onmessage) realm.onmessage({ data }); });
+            w.terminate = () => { w.dead = true; };
+        }
+        function RefusedWorker(url) {
+            const err = new Error(`Refused to create a worker from '${url}'`);
+            err.name = 'SecurityError';
+            throw err;
+        }
+        const BUILDS = 120;
+        const pools = [];
+        try {
+            Object.assign(sandbox, {
+                navigator: { hardwareConcurrency: 2 },
+                Blob: function Blob(parts, opts) { this.parts = parts; this.type = opts && opts.type; },
+                URL: Object.assign(function URL() {}, { last: null, createObjectURL(b) { this.last = b; return 'blob:surface-test'; }, revokeObjectURL() {} }),
+            });
+            vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/io/worker_pool.js'), 'utf8'), sandbox, { filename: 'src/io/worker_pool.js' });
+            const envs = [['Workers available', RunningWorker], ['Workers undefined', null], ['blob: workers refused', RefusedWorker]];
+            for (let e = 0; e < envs.length; e++) {
+                const [nm, WorkerCtor] = envs[e];
+                if (WorkerCtor) sandbox.Worker = WorkerCtor; else delete sandbox.Worker;
+                const pool = sandbox._createPy2dmolWorkerPool();
+                pools.push(pool);
+                sandbox.window.py2dmolWorkers = pool;
+                let built = 0;
+                for (let i = 0; i < BUILDS; i++) {
+                    const f = { coords: [[e * 500 + i * 0.37, 60, 0]], chains: ['A'], position_types: ['P'], position_names: ['ALA'], sidechains: null };
+                    const m = await makeRenderer([f]).setSurface({ preset: 'coarse' });
+                    if (m && m.vertexCount > 0) built++;
+                }
+                const stats = pool.getStats();
+                assert.strictEqual(built, BUILDS, `H1 ${nm}: every build made a mesh`);
+                assert(pendingMaps.size > 0, `H1 ${nm}: the pending map was found`);
+                assert.strictEqual(pendingCount(), 0, `H1 ${nm}: the pending map holds ${pendingCount()} entries after ${BUILDS} builds`);
+                if (nm === 'Workers available') assert(stats.completed >= BUILDS, `H1 ${nm}: the builds ran in workers (${stats.completed} completed)`);
+                else assert.strictEqual(pool.isSupported(), false, `H1 ${nm}: the pool reports no workers`);
+                if (nm === 'blob: workers refused') assert(stats.workerBlocked, `H1 ${nm}: the pool latched itself off`);
+            }
+
+            // Two viewers asking for one surface in the same tick still share one build.
+            let calls = 0;
+            sandbox.window.py2dmolWorkers = {
+                isSupported: () => true,
+                buildSurfaceAsync: async (atomData, opts) => {
+                    calls++;
+                    await tick();
+                    return mesher.buildGaussianSurface(atomData, Object.assign({}, opts, { noWorker: true }));
+                },
+            };
+            const fTwin = { coords: [[2000, 60, 0]], chains: ['A'], position_types: ['P'], position_names: ['ALA'], sidechains: null };
+            const [mT1, mT2] = await Promise.all([makeRenderer([fTwin]), makeRenderer([fTwin])].map((rr) => rr.setSurface({ preset: 'coarse' })));
+            assert(calls === 1 && mT1 && mT1 === mT2, `H1 two viewers, one surface: ${calls} builds, shared ${mT1 === mT2}`);
+            assert.strictEqual(pendingCount(), 0, 'H1 two viewers, one surface: no pending entry left');
+        } finally {
+            CtxMap.prototype.set = mapSet;
+            for (const pool of pools) pool.terminate();
+            delete sandbox.window.py2dmolWorkers;
+            for (const g of ['Worker', 'Blob', 'URL', 'navigator']) delete sandbox[g];
+        }
+    }
+
     console.log('PASS Mode A backbone, PRO dedupe, cis-Pro, D-AA, nucleic, ligands & caOnly');
     console.log('PASS Mode B PDB/CIF/BCIF keepHeavyAtoms, altLoc/HOH filtering & transforms');
     console.log('PASS Gaussian mesher EXP_LUT, owner weights, Uint16/32, CCW winding & large-chain guard');
@@ -1256,6 +1346,7 @@ function makeRenderer(frames) {
     console.log('PASS PointCloud signed/high categories, NaN filter, surface projection & 3D-DDA picking');
     console.log('PASS Colormaps, multi-surface slots, scalar-field isosurfaces, clip planes & 3D shapes');
     console.log('PASS Surface reuse matches independent builds; one stamp per new trajectory step');
+    console.log('PASS No pending surface build outlives its build, with or without Workers');
     console.log('surface_mesher: ok');
 })().catch((err) => {
     console.error(err);
