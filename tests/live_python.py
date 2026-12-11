@@ -13,9 +13,17 @@ Two halves: the frame colours the live path packs are exactly what a full
 rescan finds, through adds, set_color(frame=), a colour cleared, replace() of
 a plain and of a coloured last frame, and a second object; and 1,000 add()s at
 ~12,000 frames cost under twice what 1,000 at ~2,000 do (before: about 3x).
-No browser; IPython is stubbed.
+No browser; IPython is stubbed, and so is Gemmi when it is not installed,
+because only add_pdb() reads it and nothing here parses a file.
+
+The timed bursts run with the cyclic garbage collector frozen and off. A full
+collection walks every tracked object, and 12,000 frames are many more objects
+than 2,000, so with the collector running a late add() measured 2.2x to 3.3x
+an early one on Python 3.11 and 3.12 whatever add() itself did, and the file
+failed on code that was right. With the collector off the ratio is 1.0. What
+this measures is add()'s own walk, which the collector cannot hide.
 """
-import sys, types
+import gc, sys, types
 ip = types.ModuleType("IPython"); disp = types.ModuleType("IPython.display")
 class _H:
     def __init__(s, *a, **k): pass
@@ -25,6 +33,10 @@ for n in ("HTML", "Javascript"): setattr(disp, n, _H)
 disp.display = lambda *a, **k: _Handle(); disp.update_display = lambda *a, **k: None
 ip.display = disp; ip.get_ipython = lambda: None
 sys.modules["IPython"] = ip; sys.modules["IPython.display"] = disp
+try:
+    import gemmi  # noqa: F401
+except ImportError:
+    sys.modules["gemmi"] = types.ModuleType("gemmi")
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import numpy as np, py2Dmol
@@ -60,8 +72,12 @@ def burst(n):
     for i in range(n):
         w.add(y, scatter=[i, 0.0], align=False)
     return (time.perf_counter() - t0) / n
-burst(1000); early = burst(1000)
-burst(9000); late = burst(1000)
+gc.collect(); gc.freeze(); gc.disable()
+try:
+    burst(1000); early = burst(1000)
+    burst(9000); late = burst(1000)
+finally:
+    gc.enable(); gc.unfreeze()
 print("ms per add(): %.3f at ~2,000 frames, %.3f at ~12,000" % (early * 1e3, late * 1e3))
 if late > 2 * early:
     print("FAIL a live add() at ~12,000 frames costs %.1fx one at ~2,000 - it walks the frames already there" % (late / early))
