@@ -17,7 +17,7 @@ for arg in "$@"; do
   esac
 done
 
-echo "[1/5] Typography & cursor hygiene"
+echo "[1/6] Typography & cursor hygiene"
 python3 - <<'PY'
 import pathlib, re, sys
 
@@ -51,13 +51,16 @@ if bad:
 print("  hygiene: ok")
 PY
 
-echo "[2/5] Bundle manifest check"
+echo "[2/6] Bundle manifest check"
 python3 tools/bundle.py check
 
-echo "[3/5] Packaging check"
+echo "[3/6] BinaryCIF decoder: the committed file is the recorded one"
+python3 tools/sync_bcif_lite.py verify
+
+echo "[4/6] Packaging check"
 python3 tests/packaging.py
 
-echo "[4/5] Node unit & parity tests"
+echo "[5/6] Node unit & parity tests"
 node tests/bundles.js
 node tests/surface_mesher.js
 node tests/worker_pool.js
@@ -67,12 +70,12 @@ node tests/bcif.js
 if [ "$FAST" -eq 1 ]; then node tests/loaders.js --fast; else node tests/loaders.js; fi
 
 if [ "$FAST" -eq 0 ]; then
-  echo "[5/5] Headless WebGL2 browser checks"
+  echo "[6/6] Headless WebGL2 browser checks"
   python3 tests/layers_browser.py
   python3 tests/showcase_sync_browser.py
   python3 tests/lifetime_browser.py
 else
-  echo "[5/5] Headless WebGL2 browser checks (skipped via --fast)"
+  echo "[6/6] Headless WebGL2 browser checks (skipped via --fast)"
 fi
 
 if [ "$BENCH" -eq 1 ]; then

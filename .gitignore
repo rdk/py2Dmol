@@ -17,6 +17,10 @@ implementation_plan.md
 *.json
 !tests/baselines/
 !tests/baselines/*.json
+# ...and the BinaryCIF decoder's manifest, which the gate checks src/io/bcif.js
+# against (tools/sync_bcif_lite.py verify). Ignored with every other .json, it
+# was never committed, so the decoder's hand edits went unrecorded.
+!src/io/bcif.vendor.json
 node_modules/
 *.egg-info/
 

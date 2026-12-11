@@ -95,6 +95,35 @@ def shipped_by_setup():
     return set()
 
 
+# --- A WHEEL IS COMPARED AS PATHS UNDER py2Dmol/resources/ -------------------
+# viewer.py names a resource by its path under the resources package -
+# "bundles/py2Dmol.notebook.min.js" - so that is what a wheel member is compared
+# as. This used to strip every member to its bare file name and then look for
+# names that still carried "bundles/", so a correct wheel, with the notebook
+# script exactly where viewer.py reads it, failed. Bare names on BOTH sides
+# would pass that wheel, and also one with the script in the wrong folder, where
+# viewer.py cannot find it. wheel_fixtures() below builds those wheels, and they
+# run on every call, --wheel or not, so the comparison itself is checked each time.
+RESOURCES_PREFIX = "py2Dmol/resources/"
+NOTEBOOK_SCRIPT = "bundles/py2Dmol.notebook.min.js"
+
+
+def wheel_members(path):
+    with zipfile.ZipFile(path) as z:
+        return z.namelist()
+
+
+def resources_in_wheel(members):
+    """The wheel's files under py2Dmol/resources/, named as viewer.py names them."""
+    return {n[len(RESOURCES_PREFIX):] for n in members
+            if n.startswith(RESOURCES_PREFIX) and not n.endswith("/")}
+
+
+def not_in_wheel(opened, members):
+    have = resources_in_wheel(members)
+    return [res for res in sorted(opened) if res not in have]
+
+
 def wheel_contents():
     """Build a wheel into a temp dir and list what landed in it."""
     with tempfile.TemporaryDirectory() as d:
@@ -106,8 +135,23 @@ def wheel_contents():
         whl = [f for f in os.listdir(d) if f.endswith(".whl")]
         if not whl:
             sys.exit("build produced no wheel")
-        with zipfile.ZipFile(os.path.join(d, whl[0])) as z:
-            return {os.path.basename(n) for n in z.namelist()}, whl[0]
+        return wheel_members(os.path.join(d, whl[0])), whl[0]
+
+
+def wheel_fixtures(opened):
+    """Three small wheels: complete, the notebook script missing, and misplaced.
+
+    Built from what viewer.py opens, so they follow it. The misplaced one keeps
+    the file name and loses the bundles/ folder, which is what a comparison of
+    bare names cannot see.
+    """
+    complete = ["py2Dmol/__init__.py", "py2Dmol/viewer.py", RESOURCES_PREFIX + "__init__.py",
+                "py2dmol_uw-0.0.0.dist-info/METADATA"] + [RESOURCES_PREFIX + r for r in sorted(opened)]
+    missing = [m for m in complete if m != RESOURCES_PREFIX + NOTEBOOK_SCRIPT]
+    misplaced = missing + [RESOURCES_PREFIX + os.path.basename(NOTEBOOK_SCRIPT)]
+    return {"complete": (complete, []),
+            "notebook script missing": (missing, [NOTEBOOK_SCRIPT]),
+            "notebook script misplaced": (misplaced, [NOTEBOOK_SCRIPT])}
 
 
 opened = opened_by_viewer()
@@ -169,6 +213,26 @@ else:
                    " must agree are two that can disagree, and the wheel is"
                    " where you find out")
 
+# --- AND THE WHEEL COMPARISON CAN FAIL --------------------------------------
+# Run on every call, because --wheel needs a build backend and is not in the
+# gate: a comparison that cannot fail would pass every real wheel too.
+if NOTEBOOK_SCRIPT not in opened:
+    bad.append(f"the wheel fixtures name {NOTEBOOK_SCRIPT}, which viewer.py does not"
+               " open - point NOTEBOOK_SCRIPT at the script it inlines")
+with tempfile.TemporaryDirectory() as _d:
+    _seen = []
+    for _label, (_members, _want) in wheel_fixtures(opened).items():
+        _path = os.path.join(_d, _label.replace(" ", "-") + ".whl")
+        with zipfile.ZipFile(_path, "w") as _z:
+            for _m in _members:
+                _z.writestr(_m, "")
+        _got = not_in_wheel(opened, wheel_members(_path))
+        _seen.append(f"{_label}: " + (", ".join(_got) + " not found" if _got else "complete"))
+        if _got != _want:
+            bad.append(f"wheel fixture '{_label}': the comparison reports {_got or 'nothing missing'},"
+                       f" expected {_want or 'nothing missing'} - it would misjudge a real wheel")
+    print("  wheel fixtures: " + "; ".join(_seen))
+
 if "--wheel" in sys.argv:
     # ...and say so when the environment is answering a different question. A
     # revision-control plugin makes include_package_data sweep in every tracked
@@ -179,11 +243,11 @@ if "--wheel" in sys.argv:
         print("  note: setuptools-scm is installed here, so include_package_data"
               " pulls in every git-tracked file and this wheel cannot show a"
               " package_data omission. The release env has no plugin.")
-    have, name = wheel_contents()
+    members, name = wheel_contents()
     print(f"built {name}")
-    for res in sorted(opened):
-        if res not in have:
-            bad.append(f"{res} is declared in setup.py but did not reach the wheel")
+    for res in not_in_wheel(opened, members):
+        bad.append(f"{res} is declared in setup.py but did not reach the wheel at"
+                   f" {RESOURCES_PREFIX}{res}")
 
 for b in bad:
     print("FAIL: " + b)

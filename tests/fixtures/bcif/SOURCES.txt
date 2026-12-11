@@ -1,0 +1,33 @@
+Real-world inputs for tests/bcif.js and tests/worker_pool.js.
+
+Both tests read these files and nothing outside the repository, so a fresh clone
+runs every check. Each file is stored gzipped (gzip -9 -n) and is otherwise
+unchanged. SHA256SUMS holds the digests of the uncompressed files, and both tests
+check them before reading a file; a missing or altered file fails the test by
+name.
+
+All four were copied on 2026-12-11 from the example data of Mol*
+(https://github.com/molstar/molstar, data/examples, commit a1748dced5c8). The
+fixtures of bcif-lite (https://github.com/rdk/bcif-lite, tests/fixtures), which
+the tests used to read from a sibling checkout, are byte-identical copies of the
+first three.
+
+1cbs_full.bcif
+    PDB entry 1CBS, cellular retinoic-acid-binding protein II with all-trans
+    retinoic acid. BinaryCIF written by CoordinateServer 1.4.6.
+    wwPDB archive data, CC0 1.0.
+
+1cbs_updated.cif
+    PDB entry 1CBS as PDBe's updated mmCIF. wwPDB archive data, CC0 1.0.
+
+21nr.bcif
+    PDB entry 21NR (extended ID pdb_000021nr). BinaryCIF written by the
+    python-mmcif library. wwPDB archive data, CC0 1.0. tests/bcif.js parses it
+    with the biological assembly on.
+
+AF-P04637-F1-model_v6.bcif
+    AlphaFold DB model of human TP53 (UniProt P04637), model version 6, from
+    https://alphafold.ebi.ac.uk/files/ (AlphaFold DB, EMBL-EBI and Google
+    DeepMind). Licensed CC BY 4.0, https://creativecommons.org/licenses/by/4.0/.
+    Changes made here: gzipped, nothing else. Please cite Jumper et al.,
+    Nature 2021, and Varadi et al., Nucleic Acids Research 2024.
