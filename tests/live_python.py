@@ -64,6 +64,49 @@ for i in range(4): v.add(x); check("second object")
 v.set_color("orange", frame=1); check("second obj frame 1")
 print("frame_colors match a full rescan through every step")
 
+# ...AND WHAT THAT CACHE HOLDS IS LET GO WITH THE OBJECTS. It is keyed by
+# id(obj) and keeps the object's frames list, and only set_color emptied it,
+# so clear() left every frame of a shown viewer reachable, and a viewer shown
+# and cleared in a loop kept them all: about 450 frames after 40 cycles of
+# three four-frame objects (fewer than 480 only where an id was reused). load_state replaced the objects and kept the old ones'
+# entries the same way.
+import contextlib, io, tempfile
+def quiet(fn, *a, **k):
+    with contextlib.redirect_stdout(io.StringIO()):
+        return fn(*a, **k)
+def held(view):
+    return sum(len(t[0]) for t in view._frame_colors_cache.values())
+c = py2Dmol.view(persistence=False); c.show()
+for i in range(4): c.add(x + i)
+c.clear()
+if c._frame_colors_cache:
+    print("FAIL clear() on a live viewer left %d colour-cache entries holding %d frames" % (len(c._frame_colors_cache), held(c))); sys.exit(1)
+s = py2Dmol.view()
+for i in range(4): s.add(x + i)
+quiet(s.show); s.clear()
+if s._frame_colors_cache:
+    print("FAIL clear() after a static show() left %d frames in the colour cache" % held(s)); sys.exit(1)
+g = py2Dmol.view()
+for cycle in range(1, 41):
+    for o in range(3):
+        for i in range(4): g.add(x + i, name=f"o{cycle}_{o}")
+    quiet(g.show); g.clear()
+    if g._frame_colors_cache:
+        print("FAIL after %d show-and-clear cycles the colour cache holds %d frames" % (cycle, held(g))); sys.exit(1)
+a = py2Dmol.view()
+for i in range(4): a.add(x + i)
+quiet(a.show)
+# the replaced object is kept alive here, so its id cannot be reused by the
+# object load_state builds: an entry that survives is then visible as one
+old_obj, old_frames = a.objects[0], a.objects[0]["frames"]
+path = os.path.join(tempfile.mkdtemp(), "state.json")
+quiet(a.save_state, path); quiet(a.load_state, path); os.remove(path)
+stale = [k for k, t in a._frame_colors_cache.items()
+         if not any(id(o) == k and o["frames"] is t[0] for o in a.objects)]
+if stale or any(t[0] is old_frames for t in a._frame_colors_cache.values()):
+    print("FAIL load_state kept %d colour-cache entries of the objects it replaced" % len(stale)); sys.exit(1)
+print("clear() and load_state let go of the frames the colour cache held")
+
 import time
 w = py2Dmol.view(scatter=True, persistence=False); w.new_obj(scatter_config={"xlabel": "Step", "ylabel": "E"}); w.show()
 y = np.random.rand(34, 3) * 10
