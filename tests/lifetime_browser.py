@@ -1,11 +1,15 @@
 """What a viewer takes from the page, and gives back: headless WebGL2 checks.
 
-A mount takes things that outlive it, and the first of them is an observer on
-the host element. Its callback holds the renderer, so while it stays connected
-a disposed viewer stays alive, with its frames and its canvas, and is called
-into. Measured on 8a76624: twenty structure changes on one element left twenty
-disposed renderers alive, the heap at 44 MB against 9 MB, and one resize then
-ran 21 renders on them (finding R3).
+A mount takes things that outlive it: an observer on the host element, listeners
+on the window, the document and the host, observers on the body and a
+BroadcastChannel. Each callback holds the renderer, so whatever dispose() does
+not give back keeps a disposed viewer alive, with its frames and its canvas, and
+calls into it. Measured on 8a76624: twenty structure changes on one element left
+twenty disposed renderers alive, the heap at 44 MB against 9 MB, and one resize
+then ran 21 renders on them (finding R3). With controls on, every mount left a
+window listener, five document listeners, five capture listeners on the host, a
+body observer, a resize observer and a channel behind, and all twelve disposed
+renderers of twelve mounts stayed alive (R4).
 
 The page loads the COMMITTED embed bundle,
 py2Dmol/resources/bundles/py2Dmol.embed.min.js, so rebuild it after a source
@@ -39,6 +43,86 @@ PAGE_PATH = "/__lifetime__.html"
 # next frame. The controls shell raises it on 8a76624 already; it says nothing
 # about lifetime.
 BENIGN = ("ResizeObserver loop completed with undelivered notifications",)
+
+# Runs BEFORE the bundle, when the page asks for it: counts every long-lived
+# subscription the viewer takes and whether it is given back. It changes no
+# behaviour; the retention check still loads a page without it, so nothing the
+# instrument keeps can pass for something the viewer keeps.
+INSTRUMENT = r"""
+(function () {
+    const T = window.__track = { listeners: new Map(), once: [], mo: [], ro: [], io: [], bc: [], probeSeen: 0 };
+    const tracked = (t) => t === window || t === document
+        || (t instanceof Element && t.hasAttribute('data-track'));
+    const nameOf = (t) => (t === window ? 'window' : t === document ? 'document' : '#' + t.id);
+    const proto = EventTarget.prototype;
+    const add = proto.addEventListener;
+    const rem = proto.removeEventListener;
+    const capOf = (o) => !!(o === true || (o && typeof o === 'object' && o.capture));
+    proto.addEventListener = function (type, fn, o) {
+        if (tracked(this) && fn) {
+            const key = nameOf(this) + ':' + type + (capOf(o) ? ':capture' : '');
+            // A once listener that never fires stays registered, so it is
+            // counted apart: it can leak, and it cannot be told from here
+            // when it has fired.
+            if (o && typeof o === 'object' && o.once) T.once.push(key);
+            else {
+                if (!T.listeners.has(key)) T.listeners.set(key, new Set());
+                T.listeners.get(key).add(fn);
+            }
+        }
+        return add.call(this, type, fn, o);
+    };
+    proto.removeEventListener = function (type, fn, o) {
+        if (tracked(this) && fn) {
+            const key = nameOf(this) + ':' + type + (capOf(o) ? ':capture' : '');
+            if (T.listeners.has(key)) T.listeners.get(key).delete(fn);
+        }
+        return rem.call(this, type, fn, o);
+    };
+    // A callback counts when its records name the probe node a test adds
+    // (__probe), so a viewer's own DOM work cannot pass for a leak.
+    const sawProbe = (records) => Array.isArray(records) && records.some((r) =>
+        [...(r.addedNodes || []), ...(r.removedNodes || [])].some((n) => n.__probe));
+    const wrapObserver = (name, list, countProbe) => {
+        const Orig = window[name];
+        if (!Orig) return;
+        window[name] = class extends Orig {
+            constructor(cb, opts) {
+                const rec = { targets: new Set() };
+                super(function (...a) { if (countProbe && sawProbe(a[0])) T.probeSeen++; return cb.apply(this, a); }, opts);
+                this.__rec = rec; list.push(rec);
+            }
+            observe(t, o) { this.__rec.targets.add(t); return super.observe(t, o); }
+            unobserve(t) { this.__rec.targets.delete(t); return super.unobserve(t); }
+            disconnect() { this.__rec.targets.clear(); return super.disconnect(); }
+        };
+    };
+    wrapObserver('MutationObserver', T.mo, true);
+    wrapObserver('ResizeObserver', T.ro, false);
+    wrapObserver('IntersectionObserver', T.io, false);
+    const BC = window.BroadcastChannel;
+    if (BC) {
+        window.BroadcastChannel = class extends BC {
+            constructor(n) { super(n); this.__rec = { open: true }; T.bc.push(this.__rec); }
+            close() { this.__rec.open = false; return super.close(); }
+        };
+    }
+    // Every count, flat, so two snapshots compare key by key.
+    window.__snapshot = () => {
+        const out = {};
+        for (const [k, s] of T.listeners) if (s.size) out[k] = s.size;
+        const live = (list, pred) => list.filter((r) => r.targets.size > 0
+            && (!pred || [...r.targets].some(pred))).length;
+        out['observers:mutation'] = live(T.mo);
+        out['observers:mutation on body'] = live(T.mo, (t) => t === document.body);
+        out['observers:resize'] = live(T.ro);
+        out['observers:intersection'] = live(T.io);
+        out['channels:open'] = T.bc.filter((r) => r.open).length;
+        out['listeners:once'] = T.once.length;
+        return out;
+    };
+})();
+"""
 
 PAGE = """<!doctype html>
 <html><head><meta charset="utf-8"><title>py2Dmol lifetime</title>
@@ -87,6 +171,7 @@ window.__makeCIF = (n, tag) => {
     return L.join('\\n') + '\\n';
 };
 </script>
+<script>__INSTRUMENT__</script>
 <script src="__BUNDLE__"></script>
 </body></html>
 """
@@ -97,8 +182,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path.partition("?")[0] == PAGE_PATH:
-            body = PAGE.replace("__BUNDLE__", BUNDLE).encode("utf-8")
+        path, _, query = self.path.partition("?")
+        if path == PAGE_PATH:
+            body = (PAGE.replace("__BUNDLE__", BUNDLE)
+                    .replace("__INSTRUMENT__", INSTRUMENT if "instrument=1" in query else "")
+                    .encode("utf-8"))
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -229,6 +317,97 @@ out.errors = errors();
 return out;
 """]
 
+# The same mounts with an instrumented page: every counted subscription returns
+# to its count before the mount. Two steps, with a collection between them.
+LISTENERS_DIFF = r"""
+const P = __makeCIF(140, 'p');
+const snap = window.__snapshot;
+const diff = (a, b) => {
+    const d = {};
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+        const x = a[k] || 0, y = b[k] || 0;
+        if (x !== y) d[k] = y - x;
+    }
+    return d;
+};
+"""
+LISTENERS = [LISTENERS_DIFF + r"""
+const out = { baseline: snap() };
+L.baseline = out.baseline;
+const refs = L.ctlRefs = [];
+
+// ---- controls on: the notebook's shell, as py2Dmol.show builds it ----
+{
+    const o = { controls: true, width: 300, height: 240 };
+    const base = snap();
+    let v1 = py2Dmol.show(hostA, P, o);
+    refs.push(new WeakRef(v1));
+    await raf();
+    out.controlsMountTakes = diff(base, snap());
+    v1.dispose();
+    out.controlsAfterDispose = diff(base, snap());
+    let v2 = py2Dmol.show(hostA, P, o);
+    refs.push(new WeakRef(v2));
+    await raf();
+    // one window mouseup: only the live viewer's slider flag may move
+    v1.isSliderDragging = true; v2.isSliderDragging = true;
+    window.dispatchEvent(new MouseEvent('mouseup'));
+    out.mouseup = { disposedFlagCleared: v1.isSliderDragging === false, liveFlagCleared: v2.isSliderDragging === false };
+    // One node added to the body and removed again: how many observer
+    // callbacks see it.
+    const mutationCallbacks = async () => {
+        const c0 = window.__track.probeSeen;
+        const probe = document.createElement('span');
+        probe.__probe = true;
+        document.body.appendChild(probe);
+        await sleep(30);
+        probe.remove();
+        await sleep(30);
+        return window.__track.probeSeen - c0;
+    };
+    out.callbacksPerMutationOneLive = await mutationCallbacks();
+    let v = v2;
+    for (let i = 0; i < 10; i++) { v.dispose(); v = py2Dmol.show(hostA, P, o); refs.push(new WeakRef(v)); }
+    await raf();
+    out.controls12Mounts = diff(base, snap());
+    out.callbacksPerMutationAfter12 = await mutationCallbacks();
+    v.dispose(); hostA.innerHTML = '';
+    v = v1 = v2 = null;
+    out.controlsAfterFinalDispose = diff(base, snap());
+    out.callbacksPerMutationNoneLive = await mutationCallbacks();
+}
+return out;
+""", LISTENERS_DIFF + r"""
+const out = { controlsDisposedAlive: alive(L.ctlRefs) };
+
+// ---- controls off: UniWeave's bare embed ----
+{
+    const base = snap();
+    const v1 = py2Dmol.show(hostA, P, UW);
+    await raf(); await raf();
+    out.bareMountTakes = diff(base, snap());
+    let renders = 0, resizes = 0;
+    const r0 = v1.render.bind(v1); v1.render = (...a) => { renders++; return r0(...a); };
+    const u0 = v1._updateCanvasDimensions.bind(v1); v1._updateCanvasDimensions = (...a) => { resizes++; return u0(...a); };
+    destroyLikeUniWeave(v1, hostA);
+    out.bareAfterDispose = diff(base, snap());
+    const v2 = py2Dmol.show(hostA, P, UW);
+    await raf(); await raf();
+    hostA.style.width = '420px'; hostA.style.height = '320px';
+    await sleep(150); await raf();
+    out.bareResizeAfterDispose = { renders, resizes, liveCanvasWidth: v2.canvas.width };
+    let v = v2;
+    for (let i = 0; i < 10; i++) { destroyLikeUniWeave(v, hostA); v = py2Dmol.show(hostA, P, UW); }
+    await raf();
+    destroyLikeUniWeave(v, hostA);
+    out.bareAfterFinalDispose = diff(base, snap());
+}
+out.final = diff(L.baseline, snap());
+out.errors = errors();
+return out;
+"""]
+
+
 def collect_garbage(ws):
     """A full collection, asked for over CDP. NOT gc() from the page: called
     from the page's own JavaScript, a collection runs with that JavaScript on
@@ -240,12 +419,13 @@ def collect_garbage(ws):
     ws.call("HeapProfiler.collectGarbage")
 
 
-def run_page(ws, port, steps, what=""):
+def run_page(ws, port, steps, instrument=False, what=""):
     """A fresh page, then each step evaluated in it, with a collection between
     one step and the next; the results are merged. A fresh page is a fresh
     worker pool and fresh module state, so sections cannot leak into each
     other."""
-    ws.call("Page.navigate", url=f"http://127.0.0.1:{port}{PAGE_PATH}")
+    q = "?instrument=1" if instrument else ""
+    ws.call("Page.navigate", url=f"http://127.0.0.1:{port}{PAGE_PATH}{q}")
     cdp.wait_for(ws, "document.readyState === 'complete' && !!window.py2Dmol && !!window.py2dmolWorkers",
                  timeout=45, what=f"{what} page ready")
     out = {}
@@ -281,6 +461,48 @@ def check_retention(res):
     assert not res["errors"], f"page errors: {res['errors']}"
 
 
+def check_listeners(res):
+    took = res["controlsMountTakes"]
+    print("   controls mount takes:", json.dumps(took, sort_keys=True))
+    print("   after dispose:", json.dumps(res["controlsAfterDispose"]),
+          "| after 12 mounts and the last dispose:", json.dumps(res["controlsAfterFinalDispose"]),
+          f"| {res['controlsDisposedAlive']} of 12 disposed renderers alive")
+    # What the probe of R4 counted, and three it did not: the five capture
+    # listeners the selection panel puts on the host and the slider readout's
+    # document listener held a disposed renderer each as well. If a mount
+    # stops taking one of these, the checks below pass for the wrong reason.
+    for k in ("window:mouseup", "document:fullscreenchange", "document:click",
+              "document:py2dmol-residue-selection-change", "document:pointerup",
+              "#hostA:click:capture", "observers:mutation on body", "observers:resize", "channels:open"):
+        assert took.get(k, 0) >= 1, f"a controls mount no longer takes {k}; update this check: {took}"
+    assert not res["controlsAfterDispose"], (
+        f"R4: dispose() left subscriptions behind: {res['controlsAfterDispose']}")
+    assert res["controls12Mounts"] == took, (
+        f"R4: subscriptions grow with remounts: {res['controls12Mounts']} against one mount's {took}")
+    assert not res["controlsAfterFinalDispose"], (
+        f"R4: twelve mounts left subscriptions behind: {res['controlsAfterFinalDispose']}")
+    # One may stay: the host keeps the viewer mounted last (el._py2dmolRenderer).
+    assert res["controlsDisposedAlive"] <= 1, (
+        f"R4: {res['controlsDisposedAlive']} of 12 disposed controls renderers are still alive")
+    m = res["mouseup"]
+    assert m["liveFlagCleared"] and not m["disposedFlagCleared"], f"R4: a window mouseup reached a disposed renderer: {m}"
+    assert res["callbacksPerMutationOneLive"] >= 1, "the body observers saw nothing; the probe node is not reaching them"
+    assert res["callbacksPerMutationAfter12"] == res["callbacksPerMutationOneLive"], (
+        f"R4: one DOM change runs more observer callbacks after remounts: "
+        f"{res['callbacksPerMutationOneLive']} -> {res['callbacksPerMutationAfter12']}")
+    assert res["callbacksPerMutationNoneLive"] == 0, (
+        f"R4: observers of disposed viewers still run: {res['callbacksPerMutationNoneLive']} callbacks")
+    print("   bare mount takes:", json.dumps(res["bareMountTakes"], sort_keys=True),
+          "| after dispose:", json.dumps(res["bareAfterDispose"]))
+    assert res["bareMountTakes"].get("observers:resize", 0) >= 1, f"a bare mount no longer observes its host: {res['bareMountTakes']}"
+    assert not res["bareAfterDispose"] and not res["bareAfterFinalDispose"], (
+        f"R3: a bare mount left subscriptions behind: {res['bareAfterDispose']} / {res['bareAfterFinalDispose']}")
+    b = res["bareResizeAfterDispose"]
+    assert b["renders"] == 0 and b["resizes"] == 0, f"R3: a resize reached a disposed bare renderer: {b}"
+    assert not res["final"], f"subscriptions left on the page: {res['final']}"
+    assert not res["errors"], f"page errors: {res['errors']}"
+
+
 def main():
     httpd, http_port = start_server()
     cdp_port = free_port()
@@ -308,6 +530,7 @@ def main():
         ws.call("HeapProfiler.enable")
         ws.call("Emulation.setDeviceMetricsOverride", width=1000, height=700, deviceScaleFactor=1, mobile=False)
         results["retention"] = run_page(ws, http_port, RETENTION, what="retention")
+        results["listeners"] = run_page(ws, http_port, LISTENERS, instrument=True, what="listeners")
     finally:
         if ws and ws.s:
             try:
@@ -330,6 +553,8 @@ def main():
     for name, check, what in (
         ("retention", check_retention,
          "dispose(): 20 structure changes keep at most one renderer, the heap flat, no render after a resize, a second viewer drawing (R3)"),
+        ("listeners", check_listeners,
+         "dispose(): every listener, observer and channel a mount takes is given back, with controls and without (R4)"),
     ):
         try:
             check(results[name])

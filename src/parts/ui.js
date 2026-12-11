@@ -744,9 +744,8 @@ syncStylePanel();
 // and showing its exact value, on hover and throughout a drag. Purely
 // additive: the bubble is position:fixed so it costs no layout, and it
 // never writes to the control.
-// One bubble and one document listener per DOCUMENT, not per viewer: a page
-// can host many viewers and nothing here is ever torn down, so a per-viewer
-// node plus a per-viewer document listener would accumulate.
+// One bubble per DOCUMENT, not per viewer: a page can host many viewers, and
+// a node per viewer would accumulate.
 const sliderDoc = containerElement.ownerDocument;
 if (!sliderDoc.__py2dmolReadout) {
     sliderDoc.__py2dmolReadout = { el: null, dragging: null };
@@ -816,16 +815,19 @@ containerElement.querySelectorAll('input[type="range"]').forEach((slider) => {
     });
 });
 // Drags routinely end outside the track, so the release is caught on the
-// document - once per document, shared by every viewer on the page.
-if (!readout.bound) {
-    readout.bound = true;
-    sliderDoc.addEventListener('pointerup', () => {
-        if (!readout.dragging) return;
-        const s = readout.dragging;
-        readout.dragging = null;
-        if (!s.matches(':hover') && readout.el) readout.el.style.display = 'none';
-    });
-}
+// document. ONE LISTENER PER VIEWER, GIVEN BACK WITH IT. It was one per
+// document, and anything made in here holds this whole function's scope:
+// the first viewer that bound it stayed alive, frames and all, for as long
+// as the page did. Several viewers mean several listeners; whichever hears
+// the release first ends the drag, and the rest find nothing to do.
+const onSliderRelease = () => {
+    if (!readout.dragging) return;
+    const s = readout.dragging;
+    readout.dragging = null;
+    if (!s.matches(':hover') && readout.el) readout.el.style.display = 'none';
+};
+sliderDoc.addEventListener('pointerup', onSliderRelease);
+renderer._onDispose(() => sliderDoc.removeEventListener('pointerup', onSliderRelease));
 
 // CYCLIC, THE FOURTH CONTROL THE SHARED PANEL SHOWED AND ONLY THE WEBSITE
 // WIRED. parts/panel.js is one table and every shell mounts it, so the box was
@@ -2100,6 +2102,7 @@ const mailboxRootObserver = new MutationObserver(() => {
     startMailboxObserver();
 });
 mailboxRootObserver.observe(document.body, { childList: true, subtree: true });
+renderer._onDispose(() => { mailboxObserver.disconnect(); mailboxRootObserver.disconnect(); });
 
 // Kick off once in case mailbox already exists
 startMailboxObserver();
@@ -2144,6 +2147,8 @@ if (viewerId) {
         let replayUntil = 0;
         let replayHeld = [];
         let replayTimer = null;
+        // The channel closes with the viewer, and what the window holds is dropped.
+        renderer._onDispose(() => { channel.close(); clearTimeout(replayTimer); replayHeld = []; });
         const drainReplay = () => {
             replayTimer = null;
             const held = replayHeld.sort((a, b) => a.seq - b.seq);

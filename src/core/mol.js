@@ -3505,9 +3505,9 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             });
 
             // Also clear on window mouseup in case user releases outside slider
-            window.addEventListener('mouseup', () => {
-                this.isSliderDragging = false;
-            });
+            const onWindowMouseUp = () => { this.isSliderDragging = false; };
+            window.addEventListener('mouseup', onWindowMouseUp);
+            this._onDispose(() => window.removeEventListener('mouseup', onWindowMouseUp));
 
             this.frameSlider.addEventListener('input', handleSliderChange);
             this.frameSlider.addEventListener('change', handleSliderChange);
