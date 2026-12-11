@@ -61,6 +61,25 @@ between 4.2 and 4.5 A, the main thread's side-chain table and the code that
 draws it used different step ranges, and the side chain was left out: five
 residues of 4HHB. Both threads now build the same table.
 
+**A disposed viewer is let go, and draws nothing.** A viewer mounted without
+controls watches its host element for size changes, and `dispose()` left that
+observer connected. The host outlives every viewer mounted into it, so each
+disposed renderer stayed alive with its frames and its canvas: twenty
+structure changes on one element kept twenty of them and took the heap from
+9 MB to 44, and the next resize of the host drew all twenty. `dispose()`
+disconnects it now, and `render()` on a disposed viewer returns without
+drawing, whoever calls it.
+
+**`controls: true` gives back what it took, too.** The notebook's shell, which
+`py2Dmol.show(el, text, {controls: true})` mounts, took a window listener, five
+document listeners, five capture listeners on the host, an observer on the
+page body and a BroadcastChannel, and `dispose()` returned none of them: each
+disposed viewer stayed alive, a click anywhere ran its handlers, a mouseup
+reached its slider, and every change to the page woke its observer. The first
+such viewer on a page was also held for good by the slider readout's document
+listener. All of them are released by `dispose()` now. A page that never calls
+`dispose()`, a notebook among them, behaves as before.
+
 ## 2.0.0
 
 280 commits since `v1.6.5`. The major number is not for the size of it — it is

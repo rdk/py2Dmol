@@ -1235,9 +1235,19 @@ function wireSelectionPanel() {
     const myRoot = selectionHost.root;
     const myRenderer = selectionHost.renderer;
     const claim = () => py2dmolSelectionHost({ root: myRoot, renderer: myRenderer });
+    // WHAT THIS WIRING TAKES FROM OUTSIDE THE PANEL IS GIVEN BACK WITH ITS
+    // VIEWER. The document outlives every viewer, and for an embed the root is
+    // the host element, which outlives each viewer mounted into it - so a
+    // listener left on either keeps the disposed renderer alive through this
+    // closure and runs for it on every click.
+    const onDispose = (fn) => {
+        const r = myRenderer();
+        if (r && typeof r._onDispose === 'function') r._onDispose(fn);
+    };
     if (myRoot) {
         for (const type of ['pointerdown', 'mousedown', 'click', 'change', 'input']) {
             myRoot.addEventListener(type, claim, true);
+            onDispose(() => myRoot.removeEventListener(type, claim, true));
         }
     }
 
@@ -1517,12 +1527,14 @@ function wireSelectionPanel() {
                 }
                 menu.hidden = !wasHidden;
             });
-            document.addEventListener('click', (e) => {
+            const closeOnClickOutside = (e) => {
                 if (!menu.hidden && !menu.contains(e.target)
                     && e.target !== btn && !btn.contains(e.target)) {
                     menu.hidden = true;
                 }
-            });
+            };
+            document.addEventListener('click', closeOnClickOutside);
+            onDispose(() => document.removeEventListener('click', closeOnClickOutside));
             colorPickers.push(refresh);
             refresh();
         };
@@ -1795,7 +1807,7 @@ function wireSelectionPanel() {
         // on ANY of them shows on all the others. The sequence strip used to be
         // missing: it redrew itself when IT cleared the selection, so clearing
         // from the 3D canvas left its yellow box behind.
-        document.addEventListener('py2dmol-residue-selection-change', () => {
+        const onSelectionChange = () => {
             // 🔴 THIS BUS IS document-SCOPED, so every viewer on the page hears
             // every viewer's selection change - and the capture hook above
             // cannot help, because the event is dispatched on `document` rather
@@ -1811,7 +1823,9 @@ function wireSelectionPanel() {
             if (window.SEQ?.updateColors) window.SEQ.updateColors();
             // the MSA dims to the selection, so it follows the same signal
             selectionHost.afterChange();
-        });
+        };
+        document.addEventListener('py2dmol-residue-selection-change', onSelectionChange);
+        onDispose(() => document.removeEventListener('py2dmol-residue-selection-change', onSelectionChange));
         updateSelectionToolsState();
     }
 }

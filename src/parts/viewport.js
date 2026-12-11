@@ -215,6 +215,8 @@ function setupViewport(containerElement, config) {
     };
 
     const attach = (renderer) => {
+        // the full-screen listener was taken before the renderer existed
+        if (releaseFullscreen) renderer._onDispose(releaseFullscreen);
         if (!canvasContainer && !followed) return;
         if (!window.ResizeObserver) {
             console.warn('py2dmol: ResizeObserver not supported.'
@@ -258,6 +260,10 @@ function setupViewport(containerElement, config) {
             renderer.render('ResizeObserver');
         });
         observer.observe(followed || canvasContainer);
+        // A BARE EMBED OBSERVES ITS HOST, WHICH OUTLIVES THE VIEWER. Left
+        // connected, the callback kept every disposed renderer on that host
+        // alive and redrew each of them on the next resize.
+        renderer._onDispose(() => observer.disconnect());
     };
 
     // 🔴 FULL SCREEN IS SLOT 1's, AND ONLY SLOT 1's. The drag and its knob are
@@ -268,7 +274,7 @@ function setupViewport(containerElement, config) {
     // second box) it is the canvas box's, as it was.
     const firstBody = containerElement && containerElement.querySelector
         ? containerElement.querySelector('.py2dmol-slot--1 > .py2dmol-slot-body') : null;
-    installFullscreen(containerElement, firstBody || canvasContainer);
+    const releaseFullscreen = installFullscreen(containerElement, firstBody || canvasContainer);
 
     return { canvas, ctx, dpr, width, height, attach, settle };
 }
@@ -528,10 +534,14 @@ function installFullscreen(containerElement, host) {
     // 🔴 THE EXIT IS THE EVENT, NOT THE BUTTON. Escape and the browser's own
     // chrome leave full screen without going near this button, so the tidy-up
     // hangs off the event - which fires for every way out, the button included.
-    document.addEventListener('fullscreenchange', () => {
+    const onFullscreenChange = () => {
         const on = document.fullscreenElement || document.webkitFullscreenElement;
         btn.textContent = on ? '\u2716' : '\u26F6';
         btn.title = on ? 'Leave full screen (Esc)' : 'Full screen (Esc to leave)';
         if (!on) leave();
-    });
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    // ...and the document outlives the viewer, so the caller is handed the way
+    // to let go of it: setupViewport's attach gives it to the renderer.
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
 }

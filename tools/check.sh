@@ -70,6 +70,7 @@ if [ "$FAST" -eq 0 ]; then
   echo "[5/5] Headless WebGL2 browser checks"
   python3 tests/layers_browser.py
   python3 tests/showcase_sync_browser.py
+  python3 tests/lifetime_browser.py
 else
   echo "[5/5] Headless WebGL2 browser checks (skipped via --fast)"
 fi
