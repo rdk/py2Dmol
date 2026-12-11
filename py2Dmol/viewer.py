@@ -802,6 +802,16 @@ def _encode_map(matrix, vmin, vmax, cap):
 # spelling, a nested matrix of numbers, is still read through add(), which
 # encodes it.
 
+# THE FORMAT VERSIONS load_state READS, beside a file with no version at all,
+# which is what files from before versions were recorded have. Python and the
+# web app both write "2.0"; the fields added since (pae_n, maps, align,
+# allow_reflection) are ones an older reader skips, so they did not need a new
+# number. A file of any other version is refused before the viewer changes: a
+# reader cannot know what a later format changed the meaning of, and reading
+# it as 2.0 anyway is how a file comes to be misread without a word.
+_STATE_VERSIONS = ("2.0",)
+
+
 def _saved_matrix(data, what):
     """A saved matrix in the form a frame holds it: base64 text of its bytes.
 
@@ -5446,6 +5456,12 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         if not isinstance(state_data, dict):
             raise ValueError(f"the file holds a JSON {type(state_data).__name__},"
                              " not a state object")
+        version = state_data.get("version")
+        if version is not None and version not in _STATE_VERSIONS:
+            raise ValueError(
+                f"it is format version {version!r}, and this py2Dmol reads"
+                f" version{'s' if len(_STATE_VERSIONS) > 1 else ''}"
+                f" {', '.join(_STATE_VERSIONS)} and files with no version")
         staging = view()
         # add() reads two settings from the config, the overlay flag and the
         # map size, and it read the receiver's while it built in place. It
@@ -5651,6 +5667,10 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         The whole file is read before the viewer changes: a file that cannot
         be loaded raises ValueError and leaves the viewer as it was. A file
         that is missing or is not JSON prints an error and changes nothing.
+
+        Reads format version 2.0, which save_state writes, and files with no
+        version, which are older. A file of any other version raises
+        ValueError naming it, before the viewer changes.
 
         Args:
             filepath (str): Path to the state file to load.

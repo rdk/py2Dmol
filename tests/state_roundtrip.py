@@ -369,6 +369,43 @@ for label, pae_list in (("out of range", [0, 300, 300, 0]), ("not square", [0, 1
 if len(bad) == n0:
     print("a flat PAE that is not a square of bytes is refused and changes nothing")
 
+# --- A FILE OF A FORMAT VERSION THIS READER DOES NOT KNOW IS REFUSED -------
+# Every file was read as version 2.0 whatever it said. Readable: "2.0", which
+# Python and the web app both write, and no version at all, which is what
+# files from before versions were recorded have (the web app's oldest wrote
+# `py2dmol_version` instead). Anything else raises before the viewer changes.
+n0 = len(bad)
+doc = json.load(open(path("fifty.json")))
+vv = py2Dmol.view()
+quiet(vv.add, helix(5), name="keepme")
+for version in ("2.0", None, "missing"):
+    d = dict(doc)
+    if version == "missing":
+        d.pop("version")
+    else:
+        d["version"] = version
+    json.dump(d, open(path("version.json"), "w"))
+    try:
+        quiet(vv.load_state, path("version.json"))
+    except Exception as e:  # noqa: BLE001
+        fail(f"a file with version {version!r} did not load: {str(e)[:200]}")
+quiet(vv.load_state, path("plain.json"))
+for version in ("3.0", "2.1", 2, "1.0"):
+    d = dict(doc, version=version)
+    json.dump(d, open(path("version.json"), "w"))
+    before = snapshot(vv)
+    try:
+        quiet(vv.load_state, path("version.json"))
+        fail(f"a file of version {version!r} loaded")
+    except ValueError as e:
+        if repr(version) not in str(e):
+            fail(f"the error for version {version!r} does not name it: {str(e)[:300]}")
+    if snapshot(vv) != before:
+        fail(f"a refused file of version {version!r} changed the viewer")
+if len(bad) == n0:
+    print("versions 2.0 and none load; 3.0, 2.1, 2 and 1.0 are refused, naming"
+          " the version, and change nothing")
+
 # --- 500 FRAMES WITH A PAE AND A MAP: FILE SIZE, LOAD TIME, PEAK MEMORY -----
 # The scene of the performance review (perf-review/py/m_state.py): 400
 # residues with chains, types, names, numbers and pLDDTs on every frame, and a

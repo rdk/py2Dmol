@@ -13,6 +13,15 @@ written before this change load as they did, and their frames come back with
 no alignment request, as they always have. Nothing needs doing; to keep a file
 small, pass `add()` only the maps you want saved.
 
+**`load_state` refuses a file of a format version it does not know.** It read
+every file as version 2.0 whatever the file said, so a file from a later
+format would have been misread without a word. A file whose `version` is not
+"2.0" now raises `ValueError` naming the version, before the viewer changes.
+Files with no version, written before versions were recorded, load as before,
+and `save_state` still writes "2.0", because an older reader ignores the fields
+this release adds. A refused file needs the py2Dmol that wrote it, or a later
+one.
+
 ### Fixed
 
 **`clear()` lets go of the frames it removes.** A viewer that had been shown
