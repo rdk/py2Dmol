@@ -2216,8 +2216,28 @@ function initializePy2DmolViewer(containerElement, viewerId) {
             flush();
         }
 
+        /**
+         * Run `fn` when this viewer is disposed.
+         *
+         * WHATEVER A MOUNT TAKES THAT OUTLIVES IT IS GIVEN BACK HERE. An
+         * observer on the host, a listener on the window or the document and a
+         * BroadcastChannel all hold the renderer through their callbacks, so
+         * one left behind keeps a disposed viewer alive with its frames and its
+         * canvas, and calls into it: twenty structure changes on one element
+         * kept twenty renderers, and one resize then drew all of them. Each
+         * site that takes such a subscription registers its release here, in
+         * one line, beside the line that takes it.
+         */
+        _onDispose(fn) {
+            if (this._disposed) { try { fn(); } catch (_) {} return; }
+            (this._cleanups || (this._cleanups = [])).push(fn);
+        }
+
         dispose() {
             this._disposed = true;
+            if (this._cleanups) {
+                for (const fn of this._cleanups.splice(0)) { try { fn(); } catch (_) {} }
+            }
             this._pendingSoon = false;
             this._cancelDragRender();
             this.stopAnimation();
@@ -13656,6 +13676,8 @@ function initializePy2DmolViewer(containerElement, viewerId) {
         }
 
         render(reason = 'Unknown') {
+            // A disposed viewer draws nothing, whoever still holds it.
+            if (this._disposed) return;
             if (this._batchDepth > 0) {
                 this._batchPendingReason = reason;
                 return;

@@ -258,6 +258,10 @@ function setupViewport(containerElement, config) {
             renderer.render('ResizeObserver');
         });
         observer.observe(followed || canvasContainer);
+        // A BARE EMBED OBSERVES ITS HOST, WHICH OUTLIVES THE VIEWER. Left
+        // connected, the callback kept every disposed renderer on that host
+        // alive and redrew each of them on the next resize.
+        renderer._onDispose(() => observer.disconnect());
     };
 
     // 🔴 FULL SCREEN IS SLOT 1's, AND ONLY SLOT 1's. The drag and its knob are

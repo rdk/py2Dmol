@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased (py2Dmol-uw)
+
+### Fixed
+
+**A disposed viewer is let go, and draws nothing.** A viewer mounted without
+controls watches its host element for size changes, and `dispose()` left that
+observer connected. The host outlives every viewer mounted into it, so each
+disposed renderer stayed alive with its frames and its canvas: twenty
+structure changes on one element kept twenty of them and took the heap from
+9 MB to 44, and the next resize of the host drew all twenty. `dispose()`
+disconnects it now, and `render()` on a disposed viewer returns without
+drawing, whoever calls it.
+
 ## 2.0.0
 
 280 commits since `v1.6.5`. The major number is not for the size of it — it is
