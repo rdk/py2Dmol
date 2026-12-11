@@ -64,6 +64,7 @@ node tests/worker_pool.js
 node tests/camera_state.js
 node tests/smoke.js
 node tests/bcif.js
+if [ "$FAST" -eq 1 ]; then node tests/loaders.js --fast; else node tests/loaders.js; fi
 
 if [ "$FAST" -eq 0 ]; then
   echo "[5/5] Headless WebGL2 browser checks"

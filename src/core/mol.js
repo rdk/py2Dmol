@@ -9348,23 +9348,9 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 // number stays as the fallback for a pair it does not name and
                 // as an EXPLICIT override: `cutoffs.ligand_bond` set by a
                 // caller means that number and nothing else, which is what it
-                // has always meant.
-                const ligandBondFlat = cutoffs.ligand_bond ?? 2.0;
-                const ligandBondFixed = cutoffs.ligand_bond !== undefined
-                    && cutoffs.ligand_bond !== null;
-                const ligElems = (!ligandBondFixed && typeof bondMaxFor === 'function')
-                    ? this.positionElements : null;
-                // The prefilter has to be the LARGEST threshold in play or a
-                // long bond is dropped before its own rule is asked.
-                const ligandBondCutoff = ligElems
-                    ? Math.max(ligandBondFlat, (typeof BOND_MAX_ANY === 'number')
-                        ? BOND_MAX_ANY : ligandBondFlat)
-                    : ligandBondFlat;
-                // ...and the pair's own answer, for a candidate that passed it.
-                const ligandBonded = ligElems
-                    ? ((a, b, d2) => d2 < Math.pow(
-                        bondMaxFor(ligElems[a], ligElems[b], ligandBondFlat), 2))
-                    : ((a, b, d2) => d2 < ligandBondFlat * ligandBondFlat);
+                // has always meant. The rule is ligandBondRule there, so
+                // tests/loaders.js asks the question this asks.
+                const ligandRule = ligandBondRule(this.positionElements, cutoffs);
                 // 🔴 A CHAIN BREAK IS A FACT ABOUT THE SEQUENCE, NOT A DISTANCE.
                 //
                 // Residue i is bonded to i+1 because they are consecutive in a
@@ -9408,7 +9394,6 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 };
                 const proteinChainbreakSq = proteinChainbreak * proteinChainbreak;
                 const nucleicChainbreakSq = nucleicChainbreak * nucleicChainbreak;
-                const ligandBondCutoffSq = ligandBondCutoff * ligandBondCutoff;
 
                 const ligandIndicesByChain = new Map(); // Group ligands by chain
                 const chainPolymerBounds = new Map(); // Track first/last polymer per chain
@@ -9661,154 +9646,32 @@ function initializePy2DmolViewer(containerElement, viewerId) {
 
                 // === Generate ligand bonds ===
                 // DISTANCE BONDING IS A GUESS, AND ONLY FILLS IN WHERE THE FILE
-                // SAID NOTHING. A structure that carries its own connectivity -
-                // CONECT records, or a chemical component definition - has
-                // already been believed above; re-deriving the same ligand from
-                // a 2.0 A cutoff can only agree with it or contradict it, and
-                // where it contradicts, the file is right. A cutoff has no way
-                // to know a bond is dative, or that two atoms sit close without
-                // being bonded. Measured on 4HHB's haem: dropping the guess
-                // loses O1A-O2A (1.54 A) and O1D-O2D (1.94 A) - the paired
-                // oxygens of a carboxylate, never bonded to each other - and
-                // gains the four Fe-N coordinations (2.15-2.23 A, past the
-                // cutoff) plus two stretched propionate C-C. Better both ways.
-                // On BEN (3PTB) and G3A (9FOG) the two sets are identical.
-                //
-                // The test is per LIGAND, not per structure: a file may name the
-                // bonds of one ligand and say nothing about the next, and that
-                // next one still needs them derived.
-                //
-                // "Provided" has to mean the whole ligand, not one atom of it.
-                // _struct_conn records INTER-residue links - a metal
-                // coordination, a covalent tether to the protein - so a haem
-                // whose file mentions only the Fe-His bond would pass a
-                // does-any-atom-have-a-bond test and lose all 50 of its real
-                // ones. So: count only bonds with BOTH ends inside the ligand,
-                // and require every atom to have at least one. Partial
-                // connectivity falls through and is supplemented by distance,
-                // which the dedupe above keeps from restating what we have.
-                //
-                // ASKED OF THE BOND LIST ONCE, not once per ligand. Walking
-                // every bond to answer for one ligand is fine for a structure
-                // with a haem in it and quadratic for one with thousands:
-                // 7Y7A has ~8,800 ligand groups and 223,276 bonds, which is
-                // two billion comparisons inside setCoords. Instead every bond
-                // is looked at once and charged to the group both its ends sit
-                // in, which is the same question read from the other side.
+                // SAID NOTHING, per ligand and only for a ligand the list does
+                // not fully describe. The rule and its reasons are
+                // fillLigandBonds in src/io/bonds.js, which tests/loaders.js
+                // calls as well; what is left here is drawing what it finds.
                 const objLigGroups = this.mergedLigandGroups();
-                let touchedByGroup = null;
-                if (objLigGroups?.size > 0) {
-                    const groupOf = new Map();
-                    let shared = false;
-                    for (const [key, idxs] of objLigGroups.entries()) {
-                        for (const i of idxs) {
-                            if (groupOf.has(i)) { shared = true; break; }
-                            groupOf.set(i, key);
-                        }
-                        if (shared) break;
-                    }
-                    // A position in two groups at once would be charged to only
-                    // one of them here, so that case keeps the old walk.
-                    if (!shared) {
-                        touchedByGroup = new Map();
-                        for (const [b1, b2] of (this.bonds || [])) {
-                            const g = groupOf.get(b1);
-                            if (g === undefined || g !== groupOf.get(b2)) continue;
-                            let s = touchedByGroup.get(g);
-                            if (!s) { s = new Set(); touchedByGroup.set(g, s); }
-                            s.add(b1); s.add(b2);
-                        }
-                    }
-                }
-                const fileKnowsIt = (indices, groupKey) => {
-                    if (!indices || indices.length < 2) return false;
-                    if (touchedByGroup && groupKey !== undefined) {
-                        const s = touchedByGroup.get(groupKey);
-                        return !!s && s.size === new Set(indices).size;
-                    }
-                    const inGroup = new Set(indices);
-                    const touched = new Set();
-                    for (const [b1, b2] of (this.bonds || [])) {
-                        if (inGroup.has(b1) && inGroup.has(b2)) {
-                            touched.add(b1);
-                            touched.add(b2);
-                        }
-                    }
-                    return touched.size === inGroup.size;
-                };
-                if (objLigGroups?.size > 0) {
-                    // Use ligand groups: only compute distances within each group
-                    for (const [groupKey, ligandPositionIndices] of objLigGroups.entries()) {
-                        if (fileKnowsIt(ligandPositionIndices, groupKey)) continue;
-                        // Compute pairwise distances only within this ligand group
-                        for (let i = 0; i < ligandPositionIndices.length; i++) {
-                            for (let j = i + 1; j < ligandPositionIndices.length; j++) {
-                                const idx1 = ligandPositionIndices[i];
-                                const idx2 = ligandPositionIndices[j];
-
-                                // Skip if indices are out of bounds
-                                if (idx1 < 0 || idx1 >= this.coords.length ||
-                                    idx2 < 0 || idx2 >= this.coords.length) {
-                                    continue;
-                                }
-
-                                const start = this.coords[idx1];
-                                const end = this.coords[idx2];
-                                const distSq = start.distanceToSq(end);
-                                if (distSq < ligandBondCutoffSq
-                                    && ligandBonded(idx1, idx2, distSq)) {
-                                    // already found as an explicit bond?
-                                    if (emittedBondKeys.has(bondKey(idx1, idx2))) continue;
-                                    emittedBondKeys.add(bondKey(idx1, idx2));
-                                    const chainId = this.chains[idx1] || 'A';
-                                    this.segmentIndices.push({
-                                        idx1: idx1,
-                                        idx2: idx2,
-                                        colorIndex: 0,
-                                        origIndex: idx1,
-                                        chainId: chainId,
-                                        type: 'L',
-                                        len: Math.sqrt(distSq)
-                                    });
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // Fallback: iterate over each chain's ligands separately (old behavior)
-                    for (const [chainId, ligandIndices] of ligandIndicesByChain.entries()) {
-                        if (fileKnowsIt(ligandIndices)) continue;
-                        for (let i = 0; i < ligandIndices.length; i++) {
-                            for (let j = i + 1; j < ligandIndices.length; j++) {
-                                const idx1 = ligandIndices[i];
-                                const idx2 = ligandIndices[j];
-
-                                // All positions here are guaranteed to be in the same chain (chainId)
-
-                                const start = this.coords[idx1];
-                                const end = this.coords[idx2];
-                                const distSq = start.distanceToSq(end);
-                                if (distSq < ligandBondCutoffSq
-                                    && ligandBonded(idx1, idx2, distSq)) {
-                                    // already found as an explicit bond?
-                                    if (emittedBondKeys.has(bondKey(idx1, idx2))) continue;
-                                    emittedBondKeys.add(bondKey(idx1, idx2));
-                                    this.segmentIndices.push({
-                                        idx1: idx1,
-                                        idx2: idx2,
-                                        colorIndex: 0,
-                                        origIndex: idx1,
-                                        // the BARE id, like every other segment
-                                        // - the map key carries the object now
-                                        chainId: this.chains[idx1] || 'A',
-                                        type: 'L',
-                                        len: Math.sqrt(distSq)
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
+                const ligCoords = this.coords;
+                fillLigandBonds(objLigGroups, ligandIndicesByChain, this.bonds,
+                    ligCoords.length,
+                    (a, b) => ligCoords[a].distanceToSq(ligCoords[b]),
+                    ligandRule,
+                    (idx1, idx2, distSq) => {
+                        // already found as an explicit bond?
+                        if (emittedBondKeys.has(bondKey(idx1, idx2))) return;
+                        emittedBondKeys.add(bondKey(idx1, idx2));
+                        this.segmentIndices.push({
+                            idx1: idx1,
+                            idx2: idx2,
+                            colorIndex: 0,
+                            origIndex: idx1,
+                            // the BARE id, like every other segment - the map
+                            // key carries the object now
+                            chainId: this.chains[idx1] || 'A',
+                            type: 'L',
+                            len: Math.sqrt(distSq)
+                        });
+                    });
 
                 // Find all disconnected positions (any type) that don't appear in any segment
                 // and add them as zero-length segments (will render as circles)
