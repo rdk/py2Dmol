@@ -2862,8 +2862,10 @@
   function buildSelfContainedCode(cfg) {
     const loads = cfg.loads || {};
     const packUrls = Array.isArray(loads.packUrls) ? loads.packUrls.filter(Boolean) : (loads.packUrl ? [loads.packUrl] : []);
-    const bg = isDarkTheme ? 'black' : 'white';
-    const steelHex = isDarkTheme ? '#a8b2cc' : '#bcc5d6';
+    const bg = (cfg.palette && cfg.palette.bg) || (isDarkTheme ? 'black' : 'white');
+    const steelHex = (cfg.palette && cfg.palette.steel) || (isDarkTheme ? '#a8b2cc' : '#bcc5d6');
+    const htaHex = (cfg.palette && cfg.palette.hta) || '#b8326a';
+    const metalsHex = (cfg.palette && cfg.palette.metals) || '#2b7a78';
     const pal = pocketPalette();
     const lines = [];
 
@@ -2931,7 +2933,7 @@
     lines.push(`  height: 460,`);
     lines.push(`  bg: '${bg}',`);
     lines.push(`  style: '${cfg.style || 'richardson'}',`);
-    lines.push(`  biounit: false,`);
+    lines.push(`  biounit: ${cfg.biounit === true},`);
     lines.push(`  keepHeavyAtoms: ${cfg.keepHeavyAtoms !== false},`);
     lines.push(`});`);
 
@@ -3041,10 +3043,10 @@
             lines.push(`});`);
           }
           if (cfg.showHta) {
-            lines.push(`htaPos.forEach((i) => posAssigned.set(i, '#b8326a'));`);
+            lines.push(`htaPos.forEach((i) => posAssigned.set(i, '${htaHex}'));`);
           }
           if (cfg.showMetals) {
-            lines.push(`metalPos.forEach((i) => posAssigned.set(i, '#2b7a78'));`);
+            lines.push(`metalPos.forEach((i) => posAssigned.set(i, '${metalsHex}'));`);
           }
           lines.push(`const byColor = {};`);
           lines.push(`posAssigned.forEach((hex, pi) => { (byColor[hex] = byColor[hex] || []).push(pi); });`);
@@ -3079,6 +3081,12 @@
         lines.push(`const allPocketRes = ${scList}.flatMap((p) => p.residueIds.map((k) => resKeyToIdx.get(k)).filter((v) => v !== undefined));`);
         lines.push(`viewer.showSidechains({ positions: allPocketRes });`);
       }
+    }
+
+    const preClipCamera = (!cfg.orient && (cfg.camera || cfg.heroView)) ? (cfg.camera || HERO_CAMERA) : null;
+    if (preClipCamera && cfg.clipPocket && cfg.clipPocket > 0) {
+      lines.push('');
+      lines.push(`viewer.setCamera(${JSON.stringify({ v: preClipCamera.v, rotation: preClipCamera.rotation, zoom: preClipCamera.zoom })}, { animate: false });`);
     }
 
     if (cfg.clipPocket && cfg.clipPocket > 0) {
@@ -3294,9 +3302,10 @@
         lines.push(`});`);
       } else if (c.kind === 'sas-pockets') {
         const pf = c.pocketFilter && c.pocketFilter > 0 ? Number(c.pocketFilter) : 0;
+        const keepSlots = !!c.preserveCategorySlots;
         const pFilterExpr = pf > 0
           ? `Number(r.pocket) === ${pf}`
-          : (hasHiddenPockets ? `(Number(r.pocket) > 0 && !HIDDEN_POCKETS.has(Number(r.pocket)))` : `Number(r.pocket) > 0`);
+          : ((!keepSlots && hasHiddenPockets) ? `(Number(r.pocket) > 0 && !HIDDEN_POCKETS.has(Number(r.pocket)))` : `Number(r.pocket) > 0`);
         lines.push(`// Catalytic pocket glyphs colored by pocket rank`);
         lines.push(`const pkIdx = sasRows.map((r, i) => ${pFilterExpr} ? i : -1).filter((i) => i >= 0);`);
         lines.push(`viewer.setPointCloud('${c.id || 'pockets'}', {`);
@@ -3305,9 +3314,13 @@
           lines.push(`  normals: new Float32Array(pkIdx.flatMap((i) => [sasNormals[i*3], sasNormals[i*3+1], sasNormals[i*3+2]])),`);
         }
         lines.push(`  channels: { score: new Float32Array(pkIdx.map((i) => sasScore[i])) },`);
-        lines.push(`  categories: { pocket: { ids: new Int32Array(pkIdx.map((i) => sasPockets[i])), colors: POCKET_COLORS } },`);
-        lines.push(`  activeChannel: 'score',`);
-        lines.push(`  activeCategory: 'pocket',`);
+        if (keepSlots && hasHiddenPockets) {
+          lines.push(`  categories: { pocket: { ids: new Int32Array(pkIdx.map((i) => sasPockets[i])), colors: POCKET_COLORS, visible: Object.assign({ 0: ${!!c.backgroundVisible} }, ...pockets.map((p) => ({ [p.id]: !HIDDEN_POCKETS.has(p.id) }))) } },`);
+        } else {
+          lines.push(`  categories: { pocket: { ids: new Int32Array(pkIdx.map((i) => sasPockets[i])), colors: POCKET_COLORS } },`);
+        }
+        lines.push(`  activeChannel: '${c.activeChannel || 'score'}',`);
+        lines.push(`  activeCategory: '${c.activeCategory || 'pocket'}',`);
         lines.push(`  colorMode: '${c.colorMode || 'category'}',`);
         if (c.colormap) lines.push(`  colormap: '${c.colormap}',`);
         lines.push(`  shape: '${c.shape || 'sphere'}',`);
@@ -3603,9 +3616,12 @@
     if (cfg.orient) {
       lines.push('');
       lines.push(`viewer.orientToPocket('${cfg.orient.cloud}', ${cfg.orient.pocket}, { animate: true, padding: ${cfg.orient.padding || 1.35}, category: 'pocket' });`);
-    } else if (cfg.heroView) {
-      lines.push('');
-      lines.push(`viewer.setCamera({ v: 1, rotation: [[0.337773, 0.746473, 0.573313], [-0.119379, -0.570217, 0.812774], [0.933626, -0.342975, -0.103491]], zoom: 1.18 }, { animate: false });`);
+    } else if (cfg.camera || cfg.heroView) {
+      const cam = cfg.camera || HERO_CAMERA;
+      if (!(cfg.clipPocket && cfg.clipPocket > 0)) {
+        lines.push('');
+        lines.push(`viewer.setCamera(${JSON.stringify({ v: cam.v, rotation: cam.rotation, zoom: cam.zoom })}, { animate: false });`);
+      }
     }
 
     return lines.join('\n');
@@ -3785,15 +3801,138 @@
     [-0.119379, -0.570217, 0.812774],
     [0.933626, -0.342975, -0.103491],
   ];
+  const HERO_CAMERA = { v: 1, rotation: HERO_ROT, center: null, extent: null, zoom: 1.18 };
+
+  // Single recipe catalog for Section 1 Pocket Gallery (piloted on 'fresnel-glow').
+  // Live controls, copied snippet generation, and thumbnail mini-viewers all resolve from
+  // this single definition via resolvePocketRecipe().
+  const POCKET_RECIPES = {
+    'fresnel-glow': {
+      id: 'fresnel-glow',
+      chipLabel: 'Glass Shell + Pocket Glow',
+      title: 'Fresnel Glass + Pocket Glow',
+      snippetTitle: 'Glass Shell + Soft Additive Pocket Glow',
+      badge: 'Translucent',
+      desc: 'Neutral depth-peeled glass lets additive pocket glows read cleanly against steel helices.',
+      tag: 'Glass Shell + Pocket Glow (Monochrome Fresnel + Additive Cavity Glow)',
+      asset: {
+        base: DATA_BASE,
+        cif: '1fbl.cif.gz',
+        predictions: '1fbl.cif_predictions.csv',
+        points: 'layers/core.csv.gz',
+        biounit: false,
+        keepHeavyAtoms: true,
+      },
+      loads: { pred: true, points: true },
+      style: 'richardson',
+      colorMode: 'steel',
+      palettes: {
+        light: {
+          bg: 'white',
+          bgHex: '#ffffff',
+          steel: '#bcc5d6',
+          solidColor: '#b2bdd0',
+          hta: '#b8326a',
+          metals: '#2b7a78',
+        },
+        dark: {
+          bg: 'black',
+          bgHex: '#000000',
+          steel: '#a8b2cc',
+          solidColor: '#7c8ba1',
+          hta: '#b8326a',
+          metals: '#2b7a78',
+        },
+      },
+      context: {
+        showHta: true,
+        showMetals: true,
+        sidechains: 'none',
+      },
+      surface: {
+        style: 'fresnel',
+        opacity: 0.34,
+        preset: 'standard',
+        colorMode: 'solid',
+        hideCartoon: false,
+        excludeLigands: true,
+      },
+      pointCloud: {
+        kind: 'sas-pockets',
+        id: 'pockets',
+        shape: 'glow',
+        radius: 0.85,
+        opacity: 0.56,
+        colorMode: 'category',
+        activeChannel: 'score',
+        activeCategory: 'pocket',
+        visible: true,
+        backgroundVisible: false,
+      },
+      clip: {
+        pocket: 0,
+      },
+      camera: {
+        mode: 'hero',
+        state: HERO_CAMERA,
+        animate: false,
+      },
+      // Explicit previewPolicy: thumbnail mini-viewers differ ONLY in surface meshing preset
+      // ('coarse' instead of 'standard') for faster tray startup; point-cloud radius is unified
+      // at 0.85 across live controls, copied snippets, and thumbnail previews.
+      previewPolicy: {
+        surfacePreset: 'coarse',
+        reason: 'Use coarse surface meshing in 320x210 recipe preview cards for faster tray startup.',
+      },
+    },
+  };
+
+  function resolvePocketRecipe(recipeId, opts = {}) {
+    const def = POCKET_RECIPES[recipeId];
+    if (!def) return null;
+    const dark = opts.dark !== undefined ? !!opts.dark : isDarkTheme;
+    const target = opts.target || 'live';
+    const pal = dark ? def.palettes.dark : def.palettes.light;
+    const showHta = opts.showHta !== undefined ? !!opts.showHta : !!def.context.showHta;
+    const showMetals = opts.showMetals !== undefined ? !!opts.showMetals : !!def.context.showMetals;
+    const sidechains = opts.sidechains !== undefined ? opts.sidechains : def.context.sidechains;
+    const clipPocket = opts.clipPocket !== undefined ? opts.clipPocket : def.clip.pocket;
+    const hiddenPockets = Array.isArray(opts.hiddenPockets) ? opts.hiddenPockets.slice() : [];
+    const hiddenSet = new Set(hiddenPockets);
+
+    const visibleMap = { 0: !!def.pointCloud.backgroundVisible };
+    for (const p of state.predictions) {
+      visibleMap[p.id] = !!def.pointCloud.visible && !hiddenSet.has(p.id);
+    }
+    const surfacePreset = (target === 'preview' && def.previewPolicy && def.previewPolicy.surfacePreset)
+      ? def.previewPolicy.surfacePreset
+      : def.surface.preset;
+
+    return {
+      def,
+      palette: pal,
+      surface: Object.assign({}, def.surface, {
+        preset: surfacePreset,
+        solidColor: pal.solidColor,
+      }),
+      pointCloud: Object.assign({}, def.pointCloud, {
+        visibleMap,
+      }),
+      context: { showHta, showMetals, sidechains },
+      hiddenPockets,
+      clipPocket,
+      camera: def.camera,
+    };
+  }
 
   function applyHeroView(v) {
     if (!v || !state.isBundled1fbl) return;
-    v.setCamera({ v: 1, rotation: HERO_ROT, center: null, extent: null, zoom: 1.18 }, { animate: false });
+    v.setCamera(HERO_CAMERA, { animate: false });
   }
 
-  function applyViewerTheme(v, dark) {
+  function applyViewerTheme(v, dark, bgHex) {
     if (!v) return;
-    v.backgroundColor = dark ? '#000000' : '#ffffff';
+    v.backgroundColor = bgHex || (dark ? '#000000' : '#ffffff');
     v.colorsNeedUpdate = true;
     v.plddtColorsNeedUpdate = true;
     v.render('theme');
@@ -3825,14 +3964,14 @@
     return themeColors().steel;
   }
 
-  function applyPositionColorsFast(v, baseMode, posToColorMap, extraPositionsByColor) {
+  function applyPositionColorsFast(v, baseMode, posToColorMap, extraPositionsByColor, steelOverrideHex) {
     if (!v || !v.objectsData || !v.currentObjectName) return;
     const obj = v.objectsData[v.currentObjectName];
     if (!obj) return;
     const wantSteel = !baseMode || baseMode === 'steel' || baseMode === 'chain';
     const posMap = {};
     if (wantSteel && state.baseFrame && state.baseFrame.position_types) {
-      const baseHex = proteinBaseHex();
+      const baseHex = steelOverrideHex || proteinBaseHex();
       const types = state.baseFrame.position_types;
       for (let i = 0; i < types.length; i++) {
         if (types[i] === 'P') posMap[i] = baseHex;
@@ -3961,13 +4100,15 @@
   let currentPockRecipe = 'classic';
   const pockVisible = new Map();
 
-  function getContextColorOverrides(showHta, showMetals) {
+  function getContextColorOverrides(showHta, showMetals, palette) {
+    const htaHex = (palette && palette.hta) || '#b8326a';
+    const metalsHex = (palette && palette.metals) || '#2b7a78';
     const extras = [];
     if (showHta && state.htaPositions.length) {
-      extras.push({ positions: state.htaPositions, color: '#b8326a' });
+      extras.push({ positions: state.htaPositions, color: htaHex });
     }
     if (showMetals && state.metalPositions.length) {
-      extras.push({ positions: state.metalPositions, color: '#2b7a78' });
+      extras.push({ positions: state.metalPositions, color: metalsHex });
     }
     return extras;
   }
@@ -3982,7 +4123,36 @@
     const rimHex = isDarkTheme ? '#94a3b8' : '#7b8aa1';
 
     let cfg = null;
-    if (currentPockRecipe === 'classic') {
+    if (POCKET_RECIPES[currentPockRecipe]) {
+      const resolved = resolvePocketRecipe(currentPockRecipe, {
+        dark: isDarkTheme,
+        target: 'snippet',
+        showHta,
+        showMetals,
+        sidechains: showSc ? 'all-pockets' : 'none',
+        clipPocket: slabP1 ? 1 : 0,
+        hiddenPockets,
+      });
+      cfg = {
+        title: resolved.def.snippetTitle,
+        loads: Object.assign({}, resolved.def.loads),
+        style: resolved.def.style,
+        biounit: resolved.def.asset.biounit,
+        keepHeavyAtoms: resolved.def.asset.keepHeavyAtoms,
+        palette: resolved.palette,
+        colorMode: resolved.def.colorMode,
+        showHta: resolved.context.showHta,
+        hideHta: !resolved.context.showHta,
+        showMetals: resolved.context.showMetals,
+        hideMetals: !resolved.context.showMetals,
+        hiddenPockets: resolved.hiddenPockets,
+        sidechains: resolved.context.sidechains,
+        clipPocket: resolved.clipPocket,
+        surface: resolved.surface,
+        clouds: [Object.assign({}, resolved.pointCloud, { preserveCategorySlots: true })],
+        camera: resolved.camera.state,
+      };
+    } else if (currentPockRecipe === 'classic') {
       cfg = {
         title: 'PyMOL / ChimeraX Pocket Surface + Bound HTA',
         loads: { pred: true },
@@ -3995,21 +4165,6 @@
         sidechains: showSc ? 'all-pockets' : 'none',
         clipPocket: slabP1 ? 1 : 0,
         surface: { style: 'shaded', opacity: 1.0, preset: 'standard', colorMode: 'residue', hideCartoon: false, excludeLigands: true },
-      };
-    } else if (currentPockRecipe === 'fresnel-glow') {
-      cfg = {
-        title: 'Glass Shell + Soft Additive Pocket Glow',
-        loads: { pred: true, points: true },
-        colorMode: 'steel',
-        showHta,
-        hideHta: !showHta,
-        showMetals,
-        hideMetals: !showMetals,
-        hiddenPockets,
-        sidechains: showSc ? 'all-pockets' : 'none',
-        clipPocket: slabP1 ? 1 : 0,
-        surface: { style: 'fresnel', opacity: 0.34, preset: 'standard', colorMode: 'solid', solidColor: solidGlassHex, hideCartoon: false, excludeLigands: true },
-        clouds: [{ kind: 'sas-pockets', id: 'pockets', shape: 'glow', radius: 0.85, opacity: 0.56, colorMode: 'category' }],
       };
     } else if (currentPockRecipe === 'projected') {
       cfg = {
@@ -4083,6 +4238,11 @@
       if (state.baseFrame.position_types[i] === 'P') polyPos.push(i);
     }
     if (polyPos.length) vPockets.show({ positions: polyPos });
+    const resolved = POCKET_RECIPES[currentPockRecipe]
+      ? resolvePocketRecipe(currentPockRecipe, { dark: isDarkTheme, target: 'live' })
+      : null;
+    const recipePal = resolved ? resolved.palette : null;
+
     if (currentPockRecipe === 'classic') {
       const pal = pocketPalette();
       const baseHex = proteinBaseHex();
@@ -4094,7 +4254,7 @@
       }
       applyPositionColorsFast(vPockets, 'steel', neutralRes, getContextColorOverrides(showHta, showMetals));
     } else {
-      const ov = getContextColorOverrides(showHta, showMetals);
+      const ov = getContextColorOverrides(showHta, showMetals, recipePal);
       if (ov.length) {
         vPockets.batch(() => {
           for (const { positions, color } of ov) {
@@ -4121,10 +4281,13 @@
     if (showSc && scSet.length) vPockets.showSidechains({ positions: scSet });
 
     // Only keep SAS spheres/glows visible on recipes designed to show cavity glyphs
-    const wantVisibleCloud = currentPockRecipe === 'fresnel-glow' || currentPockRecipe === 'silhouette';
-    const vis = { 0: false };
+    const wantVisibleCloud = resolved
+      ? !!resolved.pointCloud.visible
+      : (currentPockRecipe === 'silhouette');
+    const pcId = resolved ? resolved.pointCloud.id : 'pockets';
+    const vis = { 0: resolved ? !!resolved.pointCloud.backgroundVisible : false };
     for (const p of state.predictions) vis[p.id] = wantVisibleCloud && (pockVisible.get(p.id) !== false);
-    vPockets.setPointCloudCategoryState('pockets', { visible: vis });
+    vPockets.setPointCloudCategoryState(pcId, { visible: vis });
 
     if (slabP1) {
       const p1Pos = Array.from(state.pocketResiduePositions.get(1) || []).concat(state.htaPositions);
@@ -4151,7 +4314,7 @@
 
     const tagMap = {
       'classic': 'PyMOL / ChimeraX Classic (Opaque Steel + Pocket Surface + HTA)',
-      'fresnel-glow': 'Glass Shell + Pocket Glow (Monochrome Fresnel + Additive Cavity Glow)',
+      'fresnel-glow': POCKET_RECIPES['fresnel-glow'].tag,
       'projected': 'Porcelain Ligandability Heat (Standalone AO + reds IDW)',
       'cutaway': 'Pocket 1 + HTA Cutaway (Slab Clip + Sidechains + Catalytic ZN)',
       'res-prob': 'Residue Probability Ribbon (Clean Richardson Backbone LUT)',
@@ -4159,9 +4322,13 @@
     };
     document.getElementById('tag-pockets').textContent = `Recipe: ${tagMap[recipe] || recipe}`;
 
+    const resolvedRecipe = POCKET_RECIPES[recipe]
+      ? resolvePocketRecipe(recipe, { dark: isDarkTheme, target: 'live', showHta, showMetals })
+      : null;
+
     resetObjectColors(vPockets);
-    vPockets.setStyle('richardson');
-    applyViewerTheme(vPockets, isDarkTheme);
+    vPockets.setStyle(resolvedRecipe ? resolvedRecipe.def.style : 'richardson');
+    applyViewerTheme(vPockets, isDarkTheme, resolvedRecipe ? resolvedRecipe.palette.bgHex : null);
 
     const pockCat = {
       ids: sub.pocketIds,
@@ -4191,25 +4358,32 @@
         if (prevRecipe === 'cutaway') vPockets.orient({ animate: false });
         applyHeroView(vPockets);
       }
-    } else if (recipe === 'fresnel-glow') {
-      applyPositionColorsFast(vPockets, 'steel', null, getContextColorOverrides(showHta, showMetals));
-      vPockets.setPointCloud('pockets', {
+    } else if (resolvedRecipe) {
+      const pc = resolvedRecipe.pointCloud;
+      applyPositionColorsFast(
+        vPockets,
+        resolvedRecipe.def.colorMode,
+        null,
+        getContextColorOverrides(showHta, showMetals, resolvedRecipe.palette),
+        resolvedRecipe.palette.steel
+      );
+      vPockets.setPointCloud(pc.id, {
         positions: sub.positions,
         normals: sub.normals,
         channels: { score: sub.score },
         categories: { pocket: pockCat },
-        activeChannel: 'score',
-        activeCategory: 'pocket',
-        colorMode: 'category',
-        shape: 'glow',
-        radius: 0.85,
-        opacity: 0.56,
+        activeChannel: pc.activeChannel,
+        activeCategory: pc.activeCategory,
+        colorMode: pc.colorMode,
+        shape: pc.shape,
+        radius: pc.radius,
+        opacity: pc.opacity,
       });
-      await vPockets.setSurface({ style: 'fresnel', opacity: 0.34, preset: 'standard', colorMode: 'solid', solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0', hideCartoon: false, excludeLigands: true });
+      await vPockets.setSurface(resolvedRecipe.surface);
       applyPockVisibilityAndContext();
       if (!preserveView) {
         if (prevRecipe === 'cutaway') vPockets.orient({ animate: false });
-        applyHeroView(vPockets);
+        vPockets.setCamera(resolvedRecipe.camera.state, { animate: resolvedRecipe.camera.animate });
       }
     } else if (recipe === 'projected') {
       applyPositionColorsFast(vPockets, 'steel', null, getContextColorOverrides(showHta, showMetals));
@@ -8288,35 +8462,59 @@
             applyPositionColorsFast(mv, 'steel', res, getContextColorOverrides(true, true));
           },
         },
-        {
-          id: 'fresnel-glow',
-          title: 'Fresnel Glass + Pocket Glow',
-          badge: 'Translucent',
-          desc: 'Neutral depth-peeled glass lets additive pocket glows read cleanly against steel helices.',
-          setup: async (mv) => {
+        (() => {
+          const rDef = POCKET_RECIPES['fresnel-glow'];
+          const applyPreview = async (mv, fullMount) => {
+            const resolved = resolvePocketRecipe('fresnel-glow', { dark: isDarkTheme, target: 'preview' });
             const pal = pocketPalette();
             const sub = getPocketSubsetData();
-            applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
-            mv.setPointCloud('pockets', {
-              positions: sub.positions,
-              normals: sub.normals,
-              categories: { pocket: { ids: sub.pocketIds, colors: pal, labels: state.categories.pocket.labels, visible: getVisMap() } },
-              activeCategory: 'pocket',
-              colorMode: 'category',
-              shape: 'glow',
-              radius: 0.90,
-              opacity: 0.56,
-            });
-            await mv.setSurface({ style: 'fresnel', opacity: 0.34, preset: 'coarse', colorMode: 'solid', solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0', hideCartoon: false, excludeLigands: true });
-            applyHeroView(mv);
-          },
-          onTheme: (mv) => {
-            const pal = pocketPalette();
-            applyPositionColorsFast(mv, 'steel', null, getContextColorOverrides(true, true));
-            mv.updateSurfaceStyle({ solidColor: isDarkTheme ? '#7c8ba1' : '#b2bdd0' });
-            mv.setPointCloudCategoryState('pockets', { categoryName: 'pocket', colors: pal });
-          },
-        },
+            mv.backgroundColor = resolved.palette.bgHex;
+            applyPositionColorsFast(
+              mv,
+              resolved.def.colorMode,
+              null,
+              getContextColorOverrides(resolved.context.showHta, resolved.context.showMetals, resolved.palette),
+              resolved.palette.steel
+            );
+            if (fullMount) {
+              const pc = resolved.pointCloud;
+              mv.setStyle(resolved.def.style);
+              mv.setPointCloud(pc.id, {
+                positions: sub.positions,
+                normals: sub.normals,
+                channels: { score: sub.score },
+                categories: {
+                  pocket: {
+                    ids: sub.pocketIds,
+                    colors: pal,
+                    labels: state.categories.pocket.labels,
+                    visible: pc.visibleMap,
+                  },
+                },
+                activeChannel: pc.activeChannel,
+                activeCategory: pc.activeCategory,
+                colorMode: pc.colorMode,
+                shape: pc.shape,
+                radius: pc.radius,
+                opacity: pc.opacity,
+              });
+              await mv.setSurface(resolved.surface);
+              mv.setCamera(resolved.camera.state, { animate: resolved.camera.animate });
+            } else {
+              mv.updateSurfaceStyle({ solidColor: resolved.surface.solidColor });
+              mv.setPointCloudCategoryState(resolved.pointCloud.id, { categoryName: 'pocket', colors: pal });
+            }
+          };
+          return {
+            id: rDef.id,
+            title: rDef.title,
+            badge: rDef.badge,
+            desc: rDef.desc,
+            keepHeavyAtoms: rDef.asset.keepHeavyAtoms,
+            setup: (mv) => applyPreview(mv, true),
+            onTheme: (mv) => applyPreview(mv, false),
+          };
+        })(),
         {
           id: 'projected',
           title: 'Projected Score Surface',
