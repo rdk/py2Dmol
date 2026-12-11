@@ -99,6 +99,15 @@ such viewer on a page was also held for good by the slider readout's document
 listener. All of them are released by `dispose()` now. A page that never calls
 `dispose()`, a notebook among them, behaves as before.
 
+**`clear()` lets go of the frames it removes.** A viewer that had been shown
+kept each object's frames in its frame-colour cache, and nothing but
+`set_color` emptied that cache, so the frames of every cleared object stayed
+in memory for the life of the viewer. A loop that shows and clears one viewer
+grew without bound: about 450 frames after 40 cycles of three four-frame
+objects. `clear()` now drops the cache with the objects, and `load_state` drops
+the entries of the objects it replaces. Colours are unchanged; the cache only
+saves rescanning frames.
+
 ## 2.0.0
 
 280 commits since `v1.6.5`. The major number is not for the size of it — it is

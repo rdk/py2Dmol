@@ -2498,6 +2498,9 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         # Clear python data
         self.objects = []
         self._current_object_data = None
+        # ...and the frame-colour scan of each one, which holds its frames
+        # list: left here, every frame of a cleared viewer stayed reachable.
+        self._frame_colors_cache.clear()
 
         # Reset python state
         # Note: We don't send a message to the viewer because:
@@ -5343,10 +5346,11 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
             print(f"Error: State file '{filepath}' is not valid JSON.")
             return
         
-        # Clear existing objects
+        # Clear existing objects, and their frame-colour scans (see clear())
         self.objects = []
         self._current_object_data = None
-        
+        self._frame_colors_cache.clear()
+
         # Restore objects
         if "objects" in state_data and isinstance(state_data["objects"], list):
             for obj_data in state_data["objects"]:
