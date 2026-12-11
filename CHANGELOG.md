@@ -34,6 +34,13 @@ drawn unbonded, and it guessed bonds by distance inside ligands the dictionary
 already describes, which bonded 4HHB's carboxylate oxygens 1.54 A apart.
 Coordination between residues (`metalc`) is still not drawn, on either thread.
 
+**A declared disulfide is drawn on every copy of an assembly.** The file's
+disulfide records were resolved against the copy that keeps the deposited chain
+names, and the renderer draws a declaration instead of guessing by distance, so
+an assembly of two copies drew one disulfide: 1FBL. Each pair is now declared on
+every copy; if any copy lacks one, the declaration is dropped and the distance
+rule applies, as it already did for a record that does not resolve.
+
 **`show()` draws side chains next to long C-alpha steps.** Beside a C-alpha step
 between 4.2 and 4.5 A, the main thread's side-chain table and the code that
 draws it used different step ranges, and the side chain was left out: five
