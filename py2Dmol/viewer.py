@@ -5432,7 +5432,13 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         
         # Restore config (v2.0 nested format only)
         if "config" in state_data:
+            receiver_id = self.config.get("viewer_id")
             self.config = state_data["config"]
+            # ...EXCEPT THE ID, WHICH IS THE RECEIVER'S. The file carries the
+            # id of the viewer that wrote it: taken as-is, two viewers that
+            # loaded one file shared an id, and a viewer on screen addressed
+            # its updates to one that is not on the page.
+            self.config["viewer_id"] = receiver_id
             # ...AND WHAT BELONGS TO THE VIEWER, back into the fields the
             # config is WRITTEN FROM. _display_viewer rebuilds `clip` and
             # `shown_objects` out of _clip and _shown_objects on the way out

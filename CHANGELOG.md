@@ -13,6 +13,11 @@ objects. `clear()` now drops the cache with the objects, and `load_state` drops
 the entries of the objects it replaces. Colours are unchanged; the cache only
 saves rescanning frames.
 
+**A viewer that loads a state file keeps its own ID.** `load_state` took the
+whole saved configuration, including the ID of the viewer that wrote the file,
+so two viewers that loaded one file shared an ID, and a viewer already on
+screen sent its later updates to a viewer that was not on the page.
+
 ## 2.0.0
 
 280 commits since `v1.6.5`. The major number is not for the size of it — it is
