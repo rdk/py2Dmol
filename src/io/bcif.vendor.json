@@ -1,0 +1,21 @@
+{
+  "status": "fork-source",
+  "file": "src/io/bcif.js",
+  "note": "Fork source, not generated. tools/sync_bcif_lite.py verify (in tools/check.sh) fails when the file is not the bytes recorded here; after a deliberate edit run `python3 tools/sync_bcif_lite.py record --note \"...\"` and commit this file with it.",
+  "bytes": 48423,
+  "sha256": "ef0a280223f59d0521d97aca64dd8e0ca149cb59c362b106559764a29b9e5f58",
+  "base": {
+    "repo": "https://github.com/rdk/bcif-lite",
+    "version": "0.1.0",
+    "commit": "0b827adf281e52e7242bf010d739154e72a1f689",
+    "source": "dist/bcif-lite.global.js",
+    "wrapped_by": "tools/sync_bcif_lite.py, in 3607f0b",
+    "bytes": 43504,
+    "sha256": "8f90c70ca500c32eac556e056c53ae453b0932564bbe45d78f84d8cc4c82d177"
+  },
+  "edits": [
+    "0bf4255: decoder hardening from the Fable 5.2 audit - an element limit on every decoded array and row count, FixedPoint factor and IntervalQuantization step guards, bounded RunLength and IntegerPacking loops, a TextDecoder fallback",
+    "b08dc0f: decoder hardening from the second audit (M3) - per-parse limits through withLimits with a cumulative element budget, column and mask lengths checked against rowCount, NaN for invalid coordinates on request",
+    "packet V3: the generated-file header replaced by a fork-source note, and this manifest tracked"
+  ]
+}
