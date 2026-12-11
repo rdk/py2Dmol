@@ -1399,6 +1399,13 @@ function _py2dmolWorkerMain() {
                 arr.push(idx);
             }
             for (const indices of ligByRes.values()) {
+                // NOT FOR A COMPONENT THE DICTIONARY DESCRIBES. Its bonds come
+                // from _chem_comp_bond below, and the renderer fills by distance
+                // only a ligand that list leaves partly undescribed - which is
+                // all the main thread's frame carries too. Guessing here as well
+                // added bonds the dictionary does not have: 4HHB's carboxylate
+                // O1A-O2A at 1.54 A.
+                if (chemCompBondMap.has(namesTmp[indices[0]])) continue;
                 for (let a = 0; a < indices.length; a++) {
                     const ia = indices[a], ax = coordsTmp[ia * 3], ay = coordsTmp[ia * 3 + 1], az = coordsTmp[ia * 3 + 2];
                     const ea = (elemsTmp[ia] || '').toUpperCase();
@@ -1422,12 +1429,16 @@ function _py2dmolWorkerMain() {
                         const n = it.atom.atomName;
                         if (!byAtom.has(n)) byAtom.set(n, it.index);
                     }
+                    // EVERY BOND THE DICTIONARY NAMES, metals included: a haem's
+                    // Fe-N bonds are part of the component, and the main thread
+                    // keeps them. Skipping them left the haem only partly
+                    // described, so the renderer filled it by distance instead -
+                    // no Fe-N (2.0-2.2 A, past the pair limit) and a carboxylate
+                    // O-O at 1.54 A that is no bond at all. Coordination between
+                    // RESIDUES is `metalc`, which neither thread reads.
                     for (const [n1, n2] of cBonds) {
                         const i1 = byAtom.get(n1), i2 = byAtom.get(n2);
-                        if (i1 !== undefined && i2 !== undefined) {
-                            const e1 = (elemsTmp[i1] || '').toUpperCase(), e2 = (elemsTmp[i2] || '').toUpperCase();
-                            if (!METALS.has(e1) && !METALS.has(e2)) pushBond(i1, i2);
-                        }
+                        if (i1 !== undefined && i2 !== undefined) pushBond(i1, i2);
                     }
                 }
             }
