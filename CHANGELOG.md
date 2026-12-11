@@ -18,6 +18,14 @@ whole saved configuration, including the ID of the viewer that wrote the file,
 so two viewers that loaded one file shared an ID, and a viewer already on
 screen sent its later updates to a viewer that was not on the page.
 
+**A state file that cannot be loaded leaves the viewer as it was.**
+`load_state` emptied the viewer before it read the file, so a file that failed
+part of the way through left an empty object named `0` in place of the
+viewer's scene. The whole file is now read first, and a file that cannot be
+loaded raises `ValueError` naming the file, the object and the frame. A
+missing file or one that is not JSON still prints an error and changes
+nothing.
+
 ## 2.0.0
 
 280 commits since `v1.6.5`. The major number is not for the size of it — it is

@@ -5329,48 +5329,49 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         
         print(f"State saved to {filepath}")
 
-    def load_state(self, filepath):
-        """
-        Loads a saved viewer state from a JSON file.
+    def _read_state(self, state_data):
+        """Everything load_state installs, read out of a state file's data.
 
-        Args:
-            filepath (str): Path to the state file to load.
+        Touches nothing on this viewer. The objects are built by a viewer of
+        their own, through add(), exactly as load_state used to build them in
+        place, and the settings are collected beside them. Raises ValueError
+        (or the TypeError, KeyError... of a malformed file) on anything it
+        cannot read, naming the object and frame.
         """
-        try:
-            with open(filepath, 'r') as f:
-                state_data = json.load(f)
-        except FileNotFoundError:
-            print(f"Error: State file '{filepath}' not found.")
-            return
-        except json.JSONDecodeError:
-            print(f"Error: State file '{filepath}' is not valid JSON.")
-            return
-        
-        # Clear existing objects, and their frame-colour scans (see clear())
-        self.objects = []
-        self._current_object_data = None
-        self._frame_colors_cache.clear()
+        if not isinstance(state_data, dict):
+            raise ValueError(f"the file holds a JSON {type(state_data).__name__},"
+                             " not a state object")
+        staging = view()
+        # add() reads two settings from the config, the overlay flag and the
+        # map size, and it read the receiver's while it built in place. It
+        # still does.
+        staging.config = copy.deepcopy(self.config)
+        objects = state_data.get("objects")
+        if objects is not None and not isinstance(objects, list):
+            raise ValueError("'objects' is not a list")
+        for obj_data in objects or []:
+            if (not isinstance(obj_data, dict) or not obj_data.get("name")
+                    or not obj_data.get("frames")):
+                print(f"Warning: Skipping invalid object in state file: {obj_data}")
+                continue
+            obj_name = obj_data["name"]
 
-        # Restore objects
-        if "objects" in state_data and isinstance(state_data["objects"], list):
-            for obj_data in state_data["objects"]:
-                if not obj_data.get("name") or not obj_data.get("frames"):
-                    print(f"Warning: Skipping invalid object in state file: {obj_data}")
-                    continue
-                
-                # Get object-level defaults (may be None)
-                obj_chains = obj_data.get("chains")
-                obj_position_types = obj_data.get("position_types")
-                
-                self.new_obj(obj_data["name"], scatter_config=obj_data.get("scatter_config"))
-                
-                for frame_data in obj_data["frames"]:
+            # Get object-level defaults (may be None)
+            obj_chains = obj_data.get("chains")
+            obj_position_types = obj_data.get("position_types")
+
+            staging.new_obj(obj_name, scatter_config=obj_data.get("scatter_config"))
+
+            for i, frame_data in enumerate(obj_data["frames"]):
+                try:
                     # Convert frame data to numpy arrays
                     coords = np.array(frame_data.get("coords", []))
 
                     if len(coords) == 0:
                         print(f"Warning: Skipping frame with no coordinates")
                         continue
+                    if coords.ndim != 2 or coords.shape[1] != 3:
+                        raise ValueError(f"coords must be N x 3, got shape {coords.shape}")
 
                     # Frame-level data takes precedence over object-level
                     chains = frame_data.get("chains") if "chains" in frame_data else obj_chains
@@ -5385,7 +5386,7 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                     color = frame_data.get("color")  # Extract frame-level color if present
 
                     # add() will apply defaults for None values
-                    self.add(
+                    staging.add(
                         coords,
                         plddts if plddts is not None and len(plddts) > 0 else None,
                         chains,
@@ -5400,45 +5401,53 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                         bonds=bonds,
                         color=color  # Pass frame-level color to add()
                     )
-                
-                # Restore object-level data
+                except (ValueError, TypeError, KeyError, AttributeError, IndexError) as e:
+                    raise ValueError(f"object {obj_name!r}, frame {i}: {e}") from e
+
+            # Restore object-level data
+            target = staging.objects[-1]
+            try:
                 if "contacts" in obj_data:
-                    self.objects[-1]["contacts"] = obj_data["contacts"]
+                    target["contacts"] = obj_data["contacts"]
                 if "bonds" in obj_data:
-                    self.objects[-1]["bonds"] = obj_data["bonds"]
+                    target["bonds"] = obj_data["bonds"]
                 if "color" in obj_data:
-                    self.objects[-1]["color"] = obj_data["color"]
+                    target["color"] = obj_data["color"]
                 if obj_data.get("sse"):
                     # keys come back from JSON as strings; set_ss works in ints
-                    self.objects[-1]["sse"] = {
+                    target["sse"] = {
                         int(k): v for k, v in obj_data["sse"].items()
                     }
                 if obj_data.get("pairs"):
-                    self.objects[-1]["pairs"] = {
+                    target["pairs"] = {
                         int(k): int(v) for k, v in obj_data["pairs"].items()
                     }
                 if obj_data.get("opacity"):
-                    self.objects[-1]["opacity"] = {
+                    target["opacity"] = {
                         int(k): float(v) for k, v in obj_data["opacity"].items()
                     }
                 if obj_data.get("frame_policy"):
-                    self.objects[-1]["frame_policy"] = obj_data["frame_policy"]
+                    target["frame_policy"] = obj_data["frame_policy"]
                 # Restore scatter config (prefer scatter_config, but accept legacy scatter_metadata)
                 scatter_cfg = obj_data.get("scatter_config")
                 if not scatter_cfg and obj_data.get("scatter_metadata"):
                     scatter_cfg = obj_data["scatter_metadata"]
                 if scatter_cfg:
-                    self.objects[-1]["scatter_config"] = scatter_cfg
-        
+                    target["scatter_config"] = scatter_cfg
+            except (ValueError, TypeError, KeyError, AttributeError, IndexError) as e:
+                raise ValueError(f"object {obj_name!r}: {e}") from e
+
         # Restore config (v2.0 nested format only)
+        config, viewer_fields = None, None
         if "config" in state_data:
-            receiver_id = self.config.get("viewer_id")
-            self.config = state_data["config"]
+            config = state_data["config"]
+            if not isinstance(config, dict):
+                raise ValueError("'config' is not an object")
             # ...EXCEPT THE ID, WHICH IS THE RECEIVER'S. The file carries the
             # id of the viewer that wrote it: taken as-is, two viewers that
             # loaded one file shared an id, and a viewer on screen addressed
             # its updates to one that is not on the page.
-            self.config["viewer_id"] = receiver_id
+            config["viewer_id"] = self.config.get("viewer_id")
             # ...AND WHAT BELONGS TO THE VIEWER, back into the fields the
             # config is WRITTEN FROM. _display_viewer rebuilds `clip` and
             # `shown_objects` out of _clip and _shown_objects on the way out
@@ -5447,21 +5456,21 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
             # thrown away again at the next show(). `multi` needs nothing: it
             # is read from the config and re-resolved against the objects that
             # exist, which is what a standing instruction should do.
-            self._clip = self.config.get("clip")
-            self._shown_objects = self.config.get("shown_objects")
+            #
             # ...and a file written before the slots were numbered says
             # {"big": ..., "small": ...}, which is read and rewritten as a list.
-            self._slots = _normalize_slots(self.config.get("slots"))
+            #
             # ...and the side chains, which are written from _sidechains and
             # so would be popped at the next show() exactly like the two above.
-            self._sidechains = self.config.get("sidechains") or []
-            self._sent_sidechains = 0
+            viewer_fields = (config.get("clip"), config.get("shown_objects"),
+                             _normalize_slots(config.get("slots")),
+                             config.get("sidechains") or [])
             # Normalise the style, which used to name three things. A state
             # written when "richardson" was a style would otherwise be read as
             # "tube" (the only non-cartoon value) and render as the wrong thing
             # silently. Not a compatibility layer - just three lines so a stale
             # file fails visibly or correctly rather than quietly.
-            rend = self.config.setdefault("rendering", {})
+            rend = config.setdefault("rendering", {})
             if rend.get("style") == "richardson":
                 rend["style"] = "cartoon"
                 rend.setdefault("preset", "richardson")
@@ -5476,8 +5485,10 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         # viewer_state is the live record, so it wins where it says anything.
         vs = state_data.get("viewer_state")
         if isinstance(vs, dict):
-            rend = self.config.setdefault("rendering", {})
-            color_cfg = self.config.setdefault("color", {})
+            if config is None:
+                config = copy.deepcopy(self.config)
+            rend = config.setdefault("rendering", {})
+            color_cfg = config.setdefault("color", {})
             for cfg_key, state_key in _RENDER_STATE_KEYS:
                 if vs.get(state_key) is not None:
                     rend[cfg_key] = vs[state_key]
@@ -5485,29 +5496,86 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                 color_cfg["mode"] = vs["color_mode"]
             if vs.get("colorblind_mode") is not None:
                 color_cfg["colorblind"] = vs["colorblind_mode"]
-        
+
         # PLUGIN PAYLOADS come back VERBATIM, whether or not this process knows the
         # plugin: a state file is a document, and loading it in a session that
-        # lacks a plugin must not quietly destroy that plugin's data. One warning
-        # for the unknown ones, naming them.
-        self._plugins = {}
+        # lacks a plugin must not quietly destroy that plugin's data.
+        plugins = {}
         plugs = state_data.get("plugins")
         if isinstance(plugs, dict):
             for pname, pdata in plugs.items():
-                self._plugins[pname] = copy.deepcopy(pdata)
-            unknown = sorted(n for n in self._plugins if n not in _known_plugin_names())
-            if unknown:
-                import warnings
-                warnings.warn(
-                    "state file carries payloads for plugin%s %s, which %s not"
-                    " registered in this process (py2Dmol.register_plugin); %s kept"
-                    " as-is and written back by save_state(), but nothing will draw"
-                    " them until the plugin is registered" % (
-                        "s" if len(unknown) > 1 else "",
-                        ", ".join(repr(n) for n in unknown),
-                        "are" if len(unknown) > 1 else "is",
-                        "they are" if len(unknown) > 1 else "it is"),
-                    stacklevel=2)
+                plugins[pname] = copy.deepcopy(pdata)
+
+        return {"objects": staging.objects,
+                "current": staging._current_object_data,
+                "config": config, "viewer_fields": viewer_fields,
+                "plugins": plugins}
+
+    def load_state(self, filepath):
+        """
+        Loads a saved viewer state from a JSON file.
+
+        The whole file is read before the viewer changes: a file that cannot
+        be loaded raises ValueError and leaves the viewer as it was. A file
+        that is missing or is not JSON prints an error and changes nothing.
+
+        Args:
+            filepath (str): Path to the state file to load.
+        """
+        try:
+            with open(filepath, 'r') as f:
+                state_data = json.load(f)
+        except FileNotFoundError:
+            print(f"Error: State file '{filepath}' not found.")
+            return
+        except json.JSONDecodeError:
+            print(f"Error: State file '{filepath}' is not valid JSON.")
+            return
+
+        # EVERYTHING IS READ BEFORE ANYTHING IS REPLACED. This used to empty
+        # the viewer and then parse, so a file that failed half-way (every PAE
+        # Python itself had saved did) left an empty object named `0` where
+        # the viewer's own scene had been. The file is read into a scene of
+        # its own, and the viewer takes it only once all of it has been read.
+        try:
+            scene = self._read_state(state_data)
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError) as e:
+            raise ValueError(f"State file '{filepath}' could not be loaded, and"
+                             f" the viewer was not changed: {e}") from e
+
+        self.objects = scene["objects"]
+        self._current_object_data = scene["current"]
+        # ...and the colour scans of the objects it replaces (see clear()).
+        # Both scenes were alive while the file was read, so the new objects
+        # never take the old ones' ids, and an entry left here would keep the
+        # whole old scene in memory.
+        self._frame_colors_cache.clear()
+        if scene["config"] is not None:
+            self.config = scene["config"]
+        if scene["viewer_fields"] is not None:
+            (self._clip, self._shown_objects, self._slots,
+             self._sidechains) = scene["viewer_fields"]
+            self._sent_sidechains = 0
+        self._plugins = scene["plugins"]
+        # One warning for the plugins this process does not know, naming them.
+        unknown = sorted(n for n in self._plugins if n not in _known_plugin_names())
+        if unknown:
+            import warnings
+            warnings.warn(
+                "state file carries payloads for plugin%s %s, which %s not"
+                " registered in this process (py2Dmol.register_plugin); %s kept"
+                " as-is and written back by save_state(), but nothing will draw"
+                " them until the plugin is registered" % (
+                    "s" if len(unknown) > 1 else "",
+                    ", ".join(repr(n) for n in unknown),
+                    "are" if len(unknown) > 1 else "is",
+                    "they are" if len(unknown) > 1 else "it is"),
+                stacklevel=2)
+
+        # A viewer on screen was sent each frame as add() built it. It is sent
+        # what changed in one update now, once the scene is in place.
+        if self._is_live:
+            self._send_incremental_update()
 
         # State loaded - user must call show() to display
         if not self.objects:
