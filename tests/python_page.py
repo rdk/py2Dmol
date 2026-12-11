@@ -62,19 +62,18 @@ def _check_state_round_trip():
         assert 'ambiguous' in str(e), e
     a.set_color('green', name='ubq', chain='A')
     a.set_color('blue', name='ubq', position=7)
-    # ...AND THE TWO THINGS THAT BELONG TO THE VIEWER, which the round trip was
-    # losing. They are stored as private fields and written into the config on
-    # the way out, and _display_viewer POPS the key when the field is None - so
-    # load_state restored them into the config and the next show() threw them
-    # away. A saved slab came back off; a saved set of objects came back as
-    # one. `multi` is not in this pair: it is read from the config and
-    # re-resolved against whatever objects exist.
+    # ...AND THE VIEWER SETTINGS, which the round trip was losing. Save before
+    # rendering so save_state() itself must sync them without needing show(),
+    # and check focus alongside clip and shown_objects. `multi` is read from
+    # the config and re-resolved against whatever objects exist.
     a.clip(name='ubq', position=(0, 5))
+    a.focus(name='ubq', position=3)
     a.show_objects(['ubq', 'pep'])
     path = os.path.join(tempfile.gettempdir(), 'py2dmol_state_check.json')
-    a._display_viewer(static_data=a.objects)     # ...which is what writes them
     a.save_state(path)
     st = json.load(open(path))
+    assert st['config'].get('focus') == {'object': 'ubq', 'positions': [3]}, st['config'].get('focus')
+    a._display_viewer(static_data=a.objects)
     b = py2Dmol.view(); b.load_state(path)
     # ...compared THROUGH JSON. A position map is keyed by an int in memory and
     # by a string once it has been through a file, because that is what JSON
@@ -85,6 +84,7 @@ def _check_state_round_trip():
             [[o.get('color'), o.get('contacts')] for o in view.objects]))
     same = shape(a) == shape(b)
     b._display_viewer(static_data=b.objects)
+    assert b.config.get('focus') == {'object': 'ubq', 'positions': [3]}, b.config.get('focus')
     viewer_own = (b.config.get('clip'), b.config.get('shown_objects'))
     # ...now the web's extra keys
     st['viewer_state']['shown_objects'] = ['ubq', 'pep']

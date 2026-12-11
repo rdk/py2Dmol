@@ -31,6 +31,7 @@ import gc
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -645,6 +646,103 @@ print(f"{F} frames x {N} residues, a PAE and a map on each: file"
       f" peak {(peak - start) / 2**20:.0f} MB traced during the load,"
       f" {(held - start) / 2**20:.0f} MB held after")
 del dst, frames
+
+def cfg_of_html(html):
+    m = re.search(r"window\.py2dmol_configs\['([^']+)'\] = (\{.*?\});\n", html, re.S)
+    if not m:
+        raise AssertionError("missing window.py2dmol_configs in exported HTML")
+    return m.group(1), json.loads(m.group(2))
+
+
+# --- SAVING BEFORE RENDER CAPTURES SETTINGS; LOADING RESTORES FOCUS -------
+# clip, focus, shown_objects, sidechains and slots were synced into config only
+# inside _display_viewer(), so save_state() before show()/to_html() dropped
+# them, and _read_state()/load_state() never restored _focus.
+n0 = len(bad)
+s2 = py2Dmol.view()
+quiet(s2.add, helix(30), chains=["A"] * 30, name="a")
+quiet(s2.add, helix(30, turn=0.2), chains=["B"] * 30, name="b")
+quiet(s2.clip, chain="A", position=(3, 9))
+quiet(s2.focus, chain="A", position=5)
+quiet(s2.show_objects, ["a", "b"])
+quiet(s2.show_sidechains, chain="A", position=5)
+quiet(s2.set_slots, "structure")
+quiet(s2.orient, chain="A", position=5)
+quiet(s2.save_state, path("settings_before_render.json"))
+cfg_saved = json.load(open(path("settings_before_render.json")))["config"]
+want_settings = {
+    "clip": {"chain": "A", "positions": [3, 4, 5, 6, 7, 8]},
+    "focus": {"chain": "A", "positions": [5]},
+    "shown_objects": ["a", "b"],
+    "sidechains": [{"sel": {"chain": "A", "positions": [5]}, "on": True}],
+    "slots": {"views": ["structure"], "count": None},
+}
+for k, wval in want_settings.items():
+    if cfg_saved.get(k) != wval:
+        fail(f"save_state before render dropped or altered {k}: got {cfg_saved.get(k)!r}, want {wval!r}")
+if "orient" in cfg_saved:
+    fail(f"save_state before render serialized one-shot orient: {cfg_saved['orient']!r}")
+if (s2._sent_clip is not False or s2._sent_shown_objects is not False
+        or s2._sent_focus is not False or s2._sent_sidechains != 0
+        or s2._sent_slots is not False or s2._orient_request is None):
+    fail("save_state marked viewer settings as sent or popped _orient_request")
+
+# multi=True resolves shown_objects when objects exist, without marking sent
+pm = py2Dmol.view(multi=True)
+quiet(pm.add, helix(10), name="x")
+quiet(pm.add, helix(10, turn=0.1), name="y")
+quiet(pm.save_state, path("multi_before_render.json"))
+pm_cfg = json.load(open(path("multi_before_render.json")))["config"]
+if pm_cfg.get("shown_objects") != ["x", "y"] or pm._sent_shown_objects is not False:
+    fail(f"multi=True save_state before render gave {pm_cfg.get('shown_objects')!r}, sent={pm._sent_shown_objects!r}")
+
+# Live viewer: save_state after changing a setting must not swallow the pending delta
+s2_live = py2Dmol.view(persistence=False)
+quiet(s2_live.show)
+quiet(s2_live.add, helix(10), chains=["A"] * 10, name="a")
+s2_live._is_live = False  # set setting without triggering send yet, or test direct mutation + save
+s2_live._clip = {"chain": "A", "positions": [1]}
+s2_live._is_live = True
+quiet(s2_live.save_state, path("live_pending_clip.json"))
+k = len(EMITTED)
+quiet(s2_live.add, helix(10, turn=0.1), chains=["A"] * 10, name="a")
+live_msgs = messages(EMITTED[k:])
+if not live_msgs or (live_msgs[0].get("viewer") or {}).get("clip") != {"chain": "A", "positions": [1]}:
+    fail("save_state before incremental send swallowed pending clip update")
+
+# Load into a fresh viewer: keeps receiver ID, restores _focus, next to_html() keeps all 5 settings
+rec = py2Dmol.view()
+rec_id = rec.config["viewer_id"]
+quiet(rec.load_state, path("settings_before_render.json"))
+if rec.config["viewer_id"] != rec_id:
+    fail(f"load_state replaced viewer_id {rec_id} with {rec.config['viewer_id']}")
+if rec._focus != want_settings["focus"]:
+    fail(f"load_state did not restore _focus: got {rec._focus!r}")
+html_rec, _ = quiet(rec.to_html)
+vid_rec, cfg_rec = cfg_of_html(html_rec)
+if vid_rec != rec_id:
+    fail(f"exported HTML used viewer_id {vid_rec}, expected {rec_id}")
+for k, wval in want_settings.items():
+    if cfg_rec.get(k) != wval:
+        fail(f"to_html after load_state lost {k}: got {cfg_rec.get(k)!r}, want {wval!r}")
+
+# Loading a state file without 'overlay' in config does not raise KeyError on add() or reload
+no_ov_doc = json.load(open(path("settings_before_render.json")))
+no_ov_doc["config"].pop("overlay", None)
+no_ov_doc["config"].pop("scatter", None)
+no_ov_doc["config"].pop("heatmap", None)
+json.dump(no_ov_doc, open(path("no_overlay.json"), "w"))
+no_ov = py2Dmol.view()
+quiet(no_ov.load_state, path("no_overlay.json"))
+try:
+    quiet(no_ov.add, helix(30, turn=0.3), chains=["B"] * 30, name="b")
+    quiet(no_ov.load_state, path("three_frames.json"))
+except KeyError as e:
+    fail(f"state without overlay/scatter/heatmap raised KeyError: {e}")
+
+if len(bad) == n0:
+    print("save_state before render captures all 5 settings, load_state restores _focus, and missing overlay loads cleanly")
+
 
 if bad:
     print(f"{len(bad)} check(s) failed")
