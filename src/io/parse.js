@@ -2697,6 +2697,9 @@ function _cvStep4ResolveBonds(st, conectMap, structConn, chemCompBondMap) {
     // 2. Process CIF _struct_conn records
     const disulfideResidues = [];
     let disulfUnresolved = 0;
+    // the records behind disulfideResidues, by chain and number, so each pair
+    // can be looked up again under every assembly copy's chain names
+    const disulfRecords = [];
     // [resA, resB, atomA, atomB] - a declared covalent bond that could not be
     // resolved as a pair of POSITIONS, kept by residue and atom name so
     // _materialiseSidechains can bond it once the atoms exist. An empty atom
@@ -2750,6 +2753,7 @@ function _cvStep4ResolveBonds(st, conectMap, structConn, chemCompBondMap) {
                 if (r1 !== undefined && r2 !== undefined && r1 !== r2
                     && cys(r1) && cys(r2)) {
                     disulfideResidues.push(r1 < r2 ? [r1, r2] : [r2, r1]);
+                    disulfRecords.push(conn);
                 } else {
                     disulfUnresolved += 1;
                 }
@@ -2891,6 +2895,29 @@ function _cvStep4ResolveBonds(st, conectMap, structConn, chemCompBondMap) {
     // exists to remove - so a set that is missing one is worse than no set at
     // all: it would silently stop drawing a real disulfide. If any row did not
     // resolve, say nothing and let the distance rule do its job.
+    // 🔴 AND ON EVERY COPY OF THE ASSEMBLY, NOT THE FIRST. The records name
+    // the deposited chains, so they resolve only on the copy that keeps those
+    // names - operator 1's - and the renderer draws a declaration INSTEAD of
+    // its distance rule: 1FBL's assembly holds two copies of the chain and was
+    // drawn with one disulfide. Each resolved pair is looked up again under
+    // every other copy's names (`A|2`, applyBiounitOperationsToAtoms), and a
+    // pair missing from any copy - an assembly built from different chains
+    // per operator - counts as unresolved, so the rule above falls back to
+    // the distance rule rather than declaring part of the set.
+    if (disulfRecords.length > 0 && disulfUnresolved === 0) {
+        for (const sfx of assemblyCopySuffixes(position_chains)) {
+            for (const conn of disulfRecords) {
+                const r1 = atomIdToIndex.get(`${conn.chain1}${sfx}:${conn.seq1}:CA`);
+                const r2 = atomIdToIndex.get(`${conn.chain2}${sfx}:${conn.seq2}:CA`);
+                if (r1 !== undefined && r2 !== undefined && r1 !== r2
+                    && residues[r1] === 'CYS' && residues[r2] === 'CYS') {
+                    disulfideResidues.push(r1 < r2 ? [r1, r2] : [r2, r1]);
+                } else {
+                    disulfUnresolved += 1;
+                }
+            }
+        }
+    }
     if (disulfideResidues.length > 0 && disulfUnresolved === 0) {
         result.disulfideResidues = disulfideResidues;
     }
@@ -4037,6 +4064,28 @@ function extractBiounitOperations(text, isCIF, cachedLoops = null) {
     } else {
         return extractPDBBiounitOperations(text);
     }
+}
+
+/**
+ * The suffixes of an assembly's copies, in order of first appearance: `|2`
+ * for chain `A|2`, as applyBiounitOperationsToAtoms names them. Operator 1's
+ * copy keeps the plain names and is not listed.
+ * @param {Array<string>} chains - per-position chain names
+ * @returns {Array<string>}
+ */
+function assemblyCopySuffixes(chains) {
+    const seen = new Set();
+    const out = [];
+    let last = null;
+    for (const c of chains) {
+        if (c === last) continue;
+        last = c;
+        const k = typeof c === 'string' ? c.indexOf('|') : -1;
+        if (k < 0) continue;
+        const sfx = c.slice(k);
+        if (!seen.has(sfx)) { seen.add(sfx); out.push(sfx); }
+    }
+    return out;
 }
 
 /**

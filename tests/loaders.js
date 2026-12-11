@@ -118,8 +118,6 @@ const EXPECTED = {
 // row is one row of the loader comparison table (refactoring plan, frames
 // note, "The two loaders compared"), by its finding.
 const EXPECTED_FAILURES = [
-    // L5: with the assembly applied, the declaration covers the first copy.
-    { fixture: '1FBL', format: '*', options: 'default', check: 'declared disulfides', packet: 'U5', finding: 'L5' },
     // L6: the worker carries no disulfide declaration at all.
     { fixture: '1FBL', format: '*', options: '*', check: 'disulfide parity', packet: 'A1', finding: 'L6' },
     { fixture: '3PTB', format: '*', options: '*', check: 'disulfide parity', packet: 'A1', finding: 'L6' },
