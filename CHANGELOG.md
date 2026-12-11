@@ -4,6 +4,15 @@
 
 ### Breaking
 
+**Live notebook updates use `frame_colors_patch` and mailbox `data-seq`.**
+Instead of resending and deep-copying the full `frame_colors` map on every
+live `add()`, Python now tracks modified frame indices in `_dirty_frame_colors`
+and emits `frame_colors_patch` only for already-delivered frames modified by
+`set_color(frame=...)` (with `null` for cleared colours). The mailbox `<script>`
+element also carries a `data-seq` attribute so `processMailbox()` skips
+`JSON.parse` when the sequence number is not new. Legacy saved notebooks with
+`frame_colors` or without `data-seq` continue to replay as before.
+
 **`replace()` in `persistence=False` replaces only the last frame.**
 Previously `replace()` documented and cleared all local frames when
 `persistence=False` while the browser replaced only the last frame, and later
@@ -84,6 +93,13 @@ change the decoder, fix it in bcif-lite, then run
 `python3 tools/sync_bcif_lite.py sync --ref <tag>`.
 
 ### Fixed
+
+**Coloured live streams send only changed frame colours (S5).**
+Previously every `add()` in a coloured stream scanned/copied and re-sent the
+entire `frame_colors` map across all frames, causing emitted bytes and add time
+to grow linearly with frame count, and causing every viewer on the page to
+re-parse the full mailbox on unrelated DOM mutations. Emitted bytes per add
+and add latency now stay flat in both Python and the browser.
 
 **`replace()` keeps the active frame list and updates the send cursor.**
 Replacing in `persistence=False`, or calling `replace()` as the first operation
