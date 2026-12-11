@@ -43,7 +43,7 @@ import http.server, json, os, shutil, socketserver, sys, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cdp import launch, evaluate, wait_for  # noqa: E402
-from probe_js import HELPERS  # noqa: E402
+from probe_js import HELPERS_BLIT  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROBE = os.path.join(ROOT, '_opacity.html')
@@ -285,7 +285,7 @@ window.addEventListener('load', () => {
 </script>
 """
 open(PROBE, 'w').write(open(os.path.join(ROOT, 'dev.html')).read()
-                       .replace('</body>', JS.replace('//HELPERS', HELPERS) + '</body>'))
+                       .replace('</body>', JS.replace('//HELPERS', HELPERS_BLIT) + '</body>'))
 
 
 class H(http.server.SimpleHTTPRequestHandler):

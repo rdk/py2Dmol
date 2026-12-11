@@ -29,7 +29,7 @@ import json, os, sys, shutil, http.server, socketserver, threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cdp  # noqa: E402
-from probe_js import HELPERS  # noqa: E402
+from probe_js import HELPERS_BLIT  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROBE = os.path.join(ROOT, "_outlinesync.html")
@@ -840,8 +840,7 @@ SETUP = SETUP.replace("STALE_RESTORE",
     # frame, so it never asks the mesh cache for one - and a mesh handed back
     # against another frame's station table is what this gate exists to catch.
     "false" if "--step" in sys.argv else "true").replace("FRESH_K",
-    "true" if "--fresh-k" in sys.argv else "false").replace(
-    "//HELPERS", HELPERS).replace(
+    "true" if "--fresh-k" in sys.argv else "false").replace("//HELPERS", HELPERS_BLIT).replace(
     "OUTLINE_MODE", json.dumps(OUTLINE)).replace(
     "COLOR_MODE", json.dumps(COLOR) if COLOR else "null")
 open(PROBE, "w").write(

@@ -49,7 +49,7 @@ import json, os, sys, shutil, http.server, socketserver, threading
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import cdp
-from probe_js import HELPERS
+from probe_js import HELPERS_BLIT
 PROBE = os.path.join(ROOT, "_diffusionconn.html")
 PORT = 9817
 DEBUG_PORT = 9818
@@ -112,7 +112,7 @@ window.addEventListener('load', () => {
   window.__ready = true;
 });
 """
-SETUP = SETUP.replace("//HELPERS", HELPERS)
+SETUP = SETUP.replace("//HELPERS", HELPERS_BLIT)
 open(PROBE,"w").write(open(os.path.join(ROOT,"dev.html")).read().replace("</body>","<script>"+SETUP+"</script></body>"))
 class H(http.server.SimpleHTTPRequestHandler):
     def __init__(self,*a,**k): super().__init__(*a,directory=ROOT,**k)

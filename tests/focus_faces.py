@@ -40,7 +40,7 @@ import json, os, sys, shutil, http.server, socketserver, threading
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 import cdp
-from probe_js import HELPERS
+from probe_js import HELPERS_BLIT
 PROBE = os.path.join(ROOT, "_scfaces.html"); PORT = 9901; DEBUG_PORT = 9902
 FILE = sys.argv[1] if len(sys.argv) > 1 else "4HHB.cif"
 SETUP = """
@@ -157,7 +157,7 @@ window.addEventListener('load', () => {
   window.__ready = true;
 });
 """
-SETUP = SETUP.replace("//HELPERS", HELPERS)
+SETUP = SETUP.replace("//HELPERS", HELPERS_BLIT)
 open(PROBE, "w").write(open(os.path.join(ROOT, "dev.html")).read()
     .replace("</body>", "<script>" + SETUP + "</script></body>"))
 class H(http.server.SimpleHTTPRequestHandler):

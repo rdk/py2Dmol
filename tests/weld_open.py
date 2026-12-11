@@ -34,7 +34,7 @@ import json, os, sys, shutil, http.server, socketserver, threading, functools
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cdp  # noqa: E402
-from probe_js import HELPERS  # noqa: E402
+from probe_js import HELPERS_BLIT  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT, DEBUG_PORT = 9991, 9992
@@ -84,7 +84,7 @@ JS = """(async () => {
   return JSON.stringify({diff, ink, total: fast.length / 4, rebuilt: (window.__faceBuilds || 0) - b0,
     clipped: G.edgeRefreshInfo ? G.edgeRefreshInfo().openWelds : null});
 })()"""
-JS = (JS.replace("//HELPERS", HELPERS).replace("%PDB%", json.dumps(pdb()))
+JS = (JS.replace("//HELPERS", HELPERS_BLIT).replace("%PDB%", json.dumps(pdb()))
       .replace("%ROT%", json.dumps(FIX["rot"])))
 
 open(PROBE, "w").write(open(os.path.join(ROOT, "dev.html")).read())

@@ -34,7 +34,7 @@ import json, os, sys, shutil, subprocess, http.server, socketserver, threading, 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cdp  # noqa: E402
-from probe_js import HELPERS  # noqa: E402
+from probe_js import HELPERS_BLIT  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT, DEBUG_PORT = 9975, 9976
@@ -118,7 +118,7 @@ JS = """(async () => {
   return JSON.stringify({rows, size: [im.w, im.h],
                          px: im.d.length / 4});
 })()"""
-JS = JS.replace("//HELPERS", HELPERS).replace("%TRAJ%", TRAJ)
+JS = JS.replace("//HELPERS", HELPERS_BLIT).replace("%TRAJ%", TRAJ)
 
 from probe_js import check_js  # noqa: E402
 check_js(JS, "tests/station_stick_faces.py")

@@ -417,6 +417,89 @@ const out = { controlsDisposedAlive: alive(L.ctlRefs) };
     destroyLikeUniWeave(v, hostA);
     out.bareAfterFinalDispose = diff(base, snap());
 }
+{
+    // ---- mountGridAsync failed parse and host removal with instrumentation ----
+    const W = window.py2dmolWorkers, realParse = W.parseTextAsync;
+    const gateTwo = () => {
+        const gates = [];
+        W.parseTextAsync = async function (text, o, fb) {
+            const frames = await realParse.call(W, text, o, fb);
+            await new Promise((res) => gates.push(res));
+            return frames;
+        };
+        return { gates, restore: () => { W.parseTextAsync = realParse; } };
+    };
+    const base = snap();
+    let failErr = null;
+    try {
+        await py2Dmol.mountGridAsync([
+            { target: hostA, text: P },
+            { target: hostB, text: 'invalid payload' },
+        ], { controls: true, width: 300, height: 240 });
+    } catch (e) { failErr = String((e && e.message) || e); }
+    out.gridFailedParse = {
+        rejected: !!failErr,
+        canvasesA: hostA.querySelectorAll('canvas').length,
+        canvasesB: hostB.querySelectorAll('canvas').length,
+        leaked: diff(base, snap()),
+    };
+    const recov = await py2Dmol.mountGridAsync([
+        { target: hostA, text: P },
+        { target: hostB, text: P },
+    ], UW);
+    out.gridFailedParse.recovered = recov.map((r) => !!(r && !r._disposed && r.coords && r.coords.length === 140));
+    recov.forEach((r, idx) => destroyLikeUniWeave(r, idx ? hostB : hostA));
+    out.gridFailedParse.afterRecoverDispose = diff(base, snap());
+
+    const g1 = gateTwo();
+    const tempIdEl = document.createElement('div');
+    tempIdEl.id = 'removedGridStringHost';
+    tempIdEl.className = 'host';
+    tempIdEl.setAttribute('data-track', '');
+    document.body.appendChild(tempIdEl);
+    let strErr = null;
+    try {
+        const pStr = py2Dmol.mountGridAsync([
+            { target: 'removedGridStringHost', text: P },
+            { target: hostB, text: P },
+        ], { controls: true, width: 300, height: 240 }).catch((e) => { strErr = String((e && e.message) || e); });
+        const t0 = performance.now();
+        while (g1.gates.length < 2 && performance.now() - t0 < 10000) await sleep(10);
+        tempIdEl.remove();
+        g1.gates.forEach((fn) => fn());
+        await pStr;
+    } finally { g1.restore(); tempIdEl.remove(); }
+    out.gridRemovedStringListeners = {
+        error: strErr,
+        canvasesB: hostB.querySelectorAll('canvas').length,
+        leaked: diff(base, snap()),
+    };
+
+    const g2 = gateTwo();
+    const detEl = document.createElement('div');
+    detEl.className = 'host';
+    detEl.setAttribute('data-track', '');
+    document.body.appendChild(detEl);
+    let detResult = null;
+    try {
+        const pDet = py2Dmol.mountGridAsync([
+            { target: detEl, text: P },
+            { target: hostB, text: P },
+        ], UW);
+        const t0 = performance.now();
+        while (g2.gates.length < 2 && performance.now() - t0 < 10000) await sleep(10);
+        detEl.remove();
+        g2.gates.forEach((fn) => fn());
+        const rs = await pDet;
+        await raf();
+        detResult = { resolved: rs.length, detachedConnected: detEl.isConnected, hostBLive: !!(rs[1] && !rs[1]._disposed) };
+        rs.forEach((r, idx) => destroyLikeUniWeave(r, idx ? hostB : detEl));
+    } finally { g2.restore(); detEl.remove(); }
+    out.gridRemovedDetachedListeners = {
+        result: detResult,
+        leaked: diff(base, snap()),
+    };
+}
 out.final = diff(L.baseline, snap());
 out.errors = errors();
 return out;
@@ -560,6 +643,93 @@ out.statsBefore = py2Dmol.workerStats();
         { target: hostA, text: A }, { target: hostA, text: B }], UW));
     out.gridSameElementTwice = { grid: outcome(sTwice), shown: nPos(reg()) };
     clear();
+
+    // ...failed parse in cell 2 (both invalid and blank) rejects before mounting
+    // any cell, and a subsequent mount succeeds.
+    const sFailInvalid = await settle(py2Dmol.mountGridAsync([
+        { target: hostA, text: B }, { target: hostB, text: 'invalid structure payload' }], UW));
+    const sFailBlank = await settle(py2Dmol.mountGridAsync([
+        { target: hostA, text: B }, { target: hostB, text: '   \n  ' }], UW));
+    const canvasesDuringFail = hostA.querySelectorAll('canvas').length + hostB.querySelectorAll('canvas').length;
+    const sAfterFail = await settle(py2Dmol.mountGridAsync([
+        { target: hostA, text: B }, { target: hostB, text: A }], UW));
+    out.gridFailedParse = {
+        invalid: outcome(sFailInvalid),
+        blank: outcome(sFailBlank),
+        canvasesDuringFail,
+        afterFail: outcome(sAfterFail),
+        afterShown: sAfterFail.ok ? sAfterFail.v.map(nPos) : null,
+        afterLive: sAfterFail.ok ? sAfterFail.v.map(live) : null,
+    };
+    clear(); clear(hostB);
+
+    // ...string-ID target removed from DOM while framesFromTextAsync is pending
+    // rejects with "missing target", and a subsequent grid still works.
+    {
+        const g = gateParses();
+        const tmpHost = document.createElement('div');
+        tmpHost.id = 'tempGridRemoveHost';
+        tmpHost.className = 'host';
+        document.body.appendChild(tmpHost);
+        try {
+            const pGrid = settle(py2Dmol.mountGridAsync([
+                { target: 'tempGridRemoveHost', text: A }, { target: hostB, text: B }], UW));
+            await until(() => g.gates.size >= 2);
+            tmpHost.remove();
+            g.gates.get(A)();
+            g.gates.get(B)();
+            const sRemoved = await pGrid;
+            g.restore();
+            await raf();
+            const canvasesBOnFail = hostB.querySelectorAll('canvas').length;
+            const sAfterRemove = await settle(py2Dmol.mountGridAsync([
+                { target: hostA, text: B }, { target: hostB, text: A }], UW));
+            out.gridRemovedStringTarget = {
+                grid: outcome(sRemoved),
+                message: sRemoved.message || null,
+                canvasesBOnFail,
+                afterGrid: outcome(sAfterRemove),
+                afterShown: sAfterRemove.ok ? sAfterRemove.v.map(nPos) : null,
+            };
+        } finally {
+            g.restore();
+            tmpHost.remove();
+            clear(); clear(hostB);
+        }
+    }
+
+    // ...detached Element reference removed from DOM while framesFromTextAsync
+    // is pending behaves cleanly (no unhandled rejections) and cleans up on dispose.
+    {
+        const g = gateParses();
+        const detachedHost = document.createElement('div');
+        detachedHost.className = 'host';
+        document.body.appendChild(detachedHost);
+        try {
+            const pGrid = settle(py2Dmol.mountGridAsync([
+                { target: detachedHost, text: A }, { target: hostB, text: B }], UW));
+            await until(() => g.gates.size >= 2);
+            detachedHost.remove();
+            g.gates.get(A)();
+            g.gates.get(B)();
+            const sDetached = await pGrid;
+            await raf();
+            const shown = sDetached.ok ? sDetached.v.map(nPos) : null;
+            const liveFlags = sDetached.ok ? sDetached.v.map(live) : null;
+            if (sDetached.ok) sDetached.v.forEach((r, idx) => destroyLikeUniWeave(r, idx ? hostB : detachedHost));
+            out.gridRemovedDetachedTarget = {
+                grid: outcome(sDetached),
+                shown,
+                liveFlags,
+                detachedConnected: detachedHost.isConnected,
+                disposedAll: sDetached.ok ? sDetached.v.every((r) => !!r._disposed) : false,
+            };
+        } finally {
+            g.restore();
+            detachedHost.remove();
+            clear(); clear(hostB);
+        }
+    }
 }
 
 // UNIWEAVE'S MOUNT EFFECT, copied from uniweave-web b713d758
@@ -702,6 +872,19 @@ def check_listeners(res):
     b = res["bareResizeAfterDispose"]
     assert b["renders"] == 0 and b["resizes"] == 0, f"R3: a resize reached a disposed bare renderer: {b}"
     assert not res["final"], f"subscriptions left on the page: {res['final']}"
+    gf = res["gridFailedParse"]
+    assert gf["rejected"] and gf["canvasesA"] == 0 and gf["canvasesB"] == 0, f"failed grid mounted partial cells: {gf}"
+    assert not gf["leaked"], f"failed grid leaked listeners/observers: {gf}"
+    assert gf["recovered"] == [True, True] and not gf["afterRecoverDispose"], f"subsequent grid failed/leaked: {gf}"
+    gs = res["gridRemovedStringListeners"]
+    assert gs["error"] and "missing target" in gs["error"] and gs["canvasesB"] == 0 and not gs["leaked"], (
+        f"removed string target grid leaked or did not fail with missing target: {gs}"
+    )
+    gd = res["gridRemovedDetachedListeners"]
+    assert gd["result"] and gd["result"]["resolved"] == 2 and gd["result"]["detachedConnected"] is False, (
+        f"detached element target grid behaved unexpectedly: {gd}"
+    )
+    assert not gd["leaked"], f"detached element target grid leaked listeners/observers after dispose: {gd}"
     assert not res["errors"], f"page errors: {res['errors']}"
 
 
@@ -710,7 +893,9 @@ def check_mounts(res):
     print(f"   cold pool (workers before: {cold['workersBefore']}): settled {cold['order']}, big {cold['big']},"
           f" newer {cold['newer']}, shown {cold['shown']}")
     print("   warm pool:", "; ".join(f"{r['order']} -> {r['shown']}" for r in warm))
-    for name in ("newerFirst", "olderFirst", "asyncThenSync", "gridSuperseded", "gridPlain", "gridSameElementTwice", "uniweave", "fireAndForget"):
+    for name in ("newerFirst", "olderFirst", "asyncThenSync", "gridSuperseded", "gridPlain",
+                 "gridSameElementTwice", "gridFailedParse", "gridRemovedStringTarget",
+                 "gridRemovedDetachedTarget", "uniweave", "fireAndForget"):
         print(f"   {name}:", json.dumps(res[name], sort_keys=True))
     assert cold["workersBefore"] == 0, f"the cold case ran on a warm pool: {res['statsBefore']}"
     for case in [cold] + warm:
@@ -733,6 +918,20 @@ def check_mounts(res):
         f"a grid nobody superseded did not mount: {res['gridPlain']}")
     assert res["gridSameElementTwice"] == {"grid": "resolved", "shown": 142}, (
         f"a grid naming one element twice superseded itself: {res['gridSameElementTwice']}")
+    gfp = res["gridFailedParse"]
+    assert gfp["invalid"] == "Error" and gfp["blank"] == "Error" and gfp["canvasesDuringFail"] == 0, (
+        f"failed grid parse did not reject cleanly: {gfp}")
+    assert gfp["afterGrid" if "afterGrid" in gfp else "afterFail"] == "resolved", gfp
+    assert gfp["afterShown"] == [142, 393] and gfp["afterLive"] == [True, True], (
+        f"subsequent mount after failed grid failed: {gfp}")
+    grs = res["gridRemovedStringTarget"]
+    assert grs["grid"] == "Error" and "missing target" in (grs["message"] or "") and grs["canvasesBOnFail"] == 0, (
+        f"removed string target did not reject cleanly with missing target: {grs}")
+    assert grs["afterGrid"] == "resolved" and grs["afterShown"] == [142, 393], (
+        f"subsequent mount after removed string target failed: {grs}")
+    grd = res["gridRemovedDetachedTarget"]
+    assert grd["grid"] == "resolved" and grd["shown"] == [393, 142] and grd["detachedConnected"] is False and grd["disposedAll"], (
+        f"detached element reference during mountGridAsync behaved unexpectedly: {grd}")
     u = res["uniweave"]
     assert u["libError"] is None, f"UniWeave's mount effect would show an error: {u}"
     assert u["viewerLive"] and u["shown"] == 142 and u["canvases"] >= 1, f"UniWeave's mount effect lost the new viewer: {u}"

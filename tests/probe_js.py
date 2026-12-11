@@ -44,13 +44,20 @@ Import it and interpolate it into the page script:
 # the renderer has coordinates, and one is enough to know that.
 
 
-HELPERS = """
+# Direct presentation stays ON by default so probes exercise the shipping path.
+# Probes that read pixels off the viewer's 2D canvas with getImageData or
+# toDataURL (measuring the painter rather than presentation) opt out explicitly
+# via NO_DIRECT_PRESENT / HELPERS_BLIT.
+NO_DIRECT_PRESENT = """
   // THE PICTURE ON THE CANVAS. These probes read the drawing off the viewer's
   // canvas with getImageData; the GPU painter shows its frame on a layer under
   // that canvas by default (cartoon/paintgl.js, direct presentation), which
   // would leave them reading the overlays alone. They measure the painter, not
   // the presentation - tests/gpu_direct.py does that - so they ask for the blit.
   if (window.py2dmolCartoonGPU && window.py2dmolCartoonGPU.setDirectPresent) window.py2dmolCartoonGPU.setDirectPresent(false);
+"""
+
+HELPERS = """
   const settle = async (n = 3) => {
     for (let k = 0; k < n; k++) {
       await new Promise((s) => requestAnimationFrame(() => s()));
@@ -69,6 +76,8 @@ HELPERS = """
     return !!(v && v.renderer && v.renderer.coords && v.renderer.coords.length);
   };
 """
+
+HELPERS_BLIT = NO_DIRECT_PRESENT + HELPERS
 
 
 # A PROBE THAT CANNOT FINISH MUST FAIL FAST.

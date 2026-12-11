@@ -45,3 +45,50 @@ jobs:
 
       - name: Run surface geometry and IDW sanity benchmark
         run: node tests/surface_bench.js --check-ref tests/baselines/surface_cpu_baseline.json
+
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the pinned bundle minifier and build fresh bundles
+        run: |
+          npm ci
+          python3 tools/bundle.py release
+
+      - name: Build isolated wheel and verify installed package from outside checkout
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --wheel --outdir /tmp/dist
+          python -m venv /tmp/wheel-venv
+          /tmp/wheel-venv/bin/pip install --upgrade pip
+          /tmp/wheel-venv/bin/pip install /tmp/dist/*.whl numpy
+          mkdir -p /tmp/wheel-tests/tests
+          cp tests/live_python.py tests/state_roundtrip.py /tmp/wheel-tests/tests/
+          cd /tmp
+          /tmp/wheel-venv/bin/python - <<'PY'
+          import importlib.resources
+          import pathlib
+          import py2Dmol
+
+          pkg_path = pathlib.Path(py2Dmol.__file__).resolve()
+          assert "/tmp/wheel-venv/" in str(pkg_path), f"Expected wheel install, got {pkg_path}"
+          nb = importlib.resources.files("py2Dmol.resources").joinpath("bundles/py2Dmol.notebook.min.js").read_text(encoding="utf-8")
+          assert len(nb) > 10000 and "py2Dmol" in nb, f"Unexpected notebook bundle size: {len(nb)}"
+          html = py2Dmol.view().to_html()
+          assert "<!doctype html>" in html and "py2Dmol" in html, "view().to_html() failed"
+          print(f"Wheel import OK: {pkg_path} (notebook bundle {len(nb)} bytes, html {len(html)} bytes)")
+          PY
+          /tmp/wheel-venv/bin/python /tmp/wheel-tests/tests/live_python.py
+          /tmp/wheel-venv/bin/python /tmp/wheel-tests/tests/state_roundtrip.py

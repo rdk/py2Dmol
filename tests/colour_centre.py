@@ -34,7 +34,7 @@ floor: how many residues are visible at all depends on the camera.
 import http.server, json, os, re, shutil, socketserver, subprocess, sys, threading, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from probe_js import HELPERS, check_js
+from probe_js import HELPERS_BLIT, check_js
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 PROBE = os.path.join(ROOT, "_colcentre.html")
 FILE = sys.argv[1] if len(sys.argv) > 1 else "1TIM.cif"
@@ -126,7 +126,7 @@ window.addEventListener('load', () => {
 });
 </script>
 """
-JS = JS.replace("//HELPERS", HELPERS)
+JS = JS.replace("//HELPERS", HELPERS_BLIT)
 check_js(JS)
 src = open(os.path.join(ROOT, "dev.html")).read()
 stamp = str(int(time.time() * 1000))
