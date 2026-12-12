@@ -18,9 +18,12 @@ import gzip
 import http.server
 import json
 import os
+import shutil
 import socket
 import socketserver
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 from playwright.sync_api import sync_playwright
@@ -29,9 +32,68 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
 
+def _chromium_args(base_args, disable_shader_cache=False):
+    args = [
+        "--password-store=basic",
+        "--disable-background-networking",
+        "--disable-component-update",
+    ]
+    if sys.platform.startswith("linux"):
+        args.append("--no-sandbox")
+    if disable_shader_cache:
+        args.append("--disable-gpu-shader-disk-cache")
+    args.extend(base_args)
+    return args
+
+
+def _launch_env(disable_shader_cache=False):
+    if not disable_shader_cache:
+        return None
+    env = dict(os.environ)
+    env["__GL_SHADER_DISK_CACHE"] = "0"
+    return env
+
+
+def _resolve_embed_override():
+    """Under Q2, ensure direct runs serve a freshly built embed bundle from source."""
+    if os.environ.get("PY2DMOL_STAGE_OF"):
+        return None
+    bundle_tool = os.path.join(ROOT, "tools", "bundle.py")
+    if not os.path.isfile(bundle_tool):
+        return None
+    chk = subprocess.run([sys.executable, bundle_tool, "verify", "--fast"], cwd=ROOT, capture_output=True)
+    if chk.returncode == 0:
+        return None
+    tmp = tempfile.mkdtemp(prefix="py2dmol_sgpu_bundle_")
+    try:
+        subprocess.check_call(
+            [sys.executable, bundle_tool, "build", "--out", tmp, "embed"],
+            cwd=ROOT,
+            stdout=subprocess.DEVNULL,
+        )
+        with open(os.path.join(tmp, "py2Dmol.embed.min.js"), "rb") as f:
+            return f.read()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    embed_override = None
+
     def log_message(self, format, *args):
         pass
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if self.embed_override is not None and path == "/py2Dmol/resources/bundles/py2Dmol.embed.min.js":
+            body = self.embed_override
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        super().do_GET()
 
 
 class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
@@ -40,7 +102,12 @@ class ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 def start_server():
-    handler = functools.partial(QuietHandler, directory=ROOT)
+    embed_bytes = _resolve_embed_override()
+
+    class Handler(QuietHandler):
+        embed_override = embed_bytes
+
+    handler = functools.partial(Handler, directory=ROOT)
     httpd = ThreadedHTTPServer(("127.0.0.1", 0), handler)
     port = httpd.server_address[1]
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -50,21 +117,32 @@ def start_server():
 
 def compare_rgba(cur_bytes, ref_bytes, width, height):
     n_px = width * height
+    if len(cur_bytes) != len(ref_bytes):
+        return {
+            "meanAbsDiff": 255.0,
+            "pctDiffGt0": 100.0,
+            "pctDiffGt2": 100.0,
+            "pctDiffGt12": 100.0,
+            "diffGt0": max(1, n_px),
+            "maxDiff": 255,
+        }
     try:
         import numpy as np
     except ImportError:
         np = None
-    if np is not None and n_px > 0 and len(cur_bytes) == len(ref_bytes) and len(cur_bytes) >= 4:
+    if np is not None and n_px > 0 and len(cur_bytes) >= 4:
         cur_arr = np.frombuffer(cur_bytes, dtype=np.uint8).reshape(-1, 4).astype(np.int16)
         ref_arr = np.frombuffer(ref_bytes, dtype=np.uint8).reshape(-1, 4).astype(np.int16)
         diff = np.abs(cur_arr - ref_arr)
         sum_abs = int(diff[:, :3].sum())
         mx = diff.max(axis=1)
         max_diff = int(mx.max())
+        diff_gt0 = int((mx > 0).sum())
         diff_gt2 = int((mx > 2).sum())
         diff_gt12 = int((mx > 12).sum())
     else:
         sum_abs = 0
+        diff_gt0 = 0
         diff_gt2 = 0
         diff_gt12 = 0
         max_diff = 0
@@ -77,24 +155,75 @@ def compare_rgba(cur_bytes, ref_bytes, width, height):
             sum_abs += dr + dg + db
             if mx > max_diff:
                 max_diff = mx
+            if mx > 0:
+                diff_gt0 += 1
             if mx > 2:
                 diff_gt2 += 1
             if mx > 12:
                 diff_gt12 += 1
     mean_abs = sum_abs / max(1, n_px * 3)
+    pct_gt0 = (100.0 * diff_gt0) / max(1, n_px)
     pct_gt2 = (100.0 * diff_gt2) / max(1, n_px)
     pct_gt12 = (100.0 * diff_gt12) / max(1, n_px)
     return {
         "meanAbsDiff": round(mean_abs, 4),
+        "pctDiffGt0": round(pct_gt0, 4),
         "pctDiffGt2": round(pct_gt2, 4),
         "pctDiffGt12": round(pct_gt12, 4),
+        "diffGt0": int(diff_gt0),
         "maxDiff": int(max_diff),
     }
 
 
-def bench_backend(base_url, label, browser_args, dpr, n_frames, snap_dir=None, check_dir=None, is_hw=False):
+def _measure_p2rank_page(browser, base_url, dpr):
+    p2_ctx = browser.new_context(viewport={"width": 1100, "height": 820}, device_scale_factor=dpr)
+    p2_page = p2_ctx.new_page()
+    p2_errors = []
+    p2_page.on("pageerror", lambda err: p2_errors.append(f"pageerror: {err}"))
+    p2_page.on(
+        "requestfailed",
+        lambda req: p2_errors.append(f"requestfailed: {req.url} ({req.failure})"),
+    )
+    t_p2_0 = time.perf_counter()
+    p2_page.goto(f"{base_url}/examples/p2rank-visualization-examples.html", wait_until="domcontentloaded")
+    try:
+        p2_page.wait_for_function(
+            "() => window.py2dmolLayers && window.py2dmolLayers.stats().ownerCount >= 17 && window.py2dmolWorkers && window.py2dmolWorkers.getStats().activeWorkers === 0",
+            timeout=90000,
+        )
+    except Exception as wait_exc:
+        diag = None
+        try:
+            diag = p2_page.evaluate("""() => ({
+                readyState: document.readyState,
+                showcaseReady: !!window.__p2rankShowcaseReady,
+                layers: window.py2dmolLayers ? window.py2dmolLayers.stats() : null,
+                workers: window.py2dmolWorkers ? window.py2dmolWorkers.getStats() : null,
+                canvases: document.querySelectorAll('canvas').length,
+            })""")
+        except Exception as diag_exc:
+            diag = {"diag_error": str(diag_exc)}
+        raise RuntimeError(
+            f"p2rank showcase wait_for_function failed ({wait_exc}); diag={diag}; errors={p2_errors[:5]}"
+        ) from wait_exc
+    p2_load_ms = (time.perf_counter() - t_p2_0) * 1000.0
+    p2_stats = p2_page.evaluate("""() => ({
+        workers: window.py2dmolWorkers ? window.py2dmolWorkers.getStats() : null,
+        layers: window.py2dmolLayers ? window.py2dmolLayers.stats() : null,
+    })""")
+    p2_page.close()
+    p2_ctx.close()
+    return round(p2_load_ms, 1), p2_stats
+
+
+def bench_backend(base_url, label, browser_args, dpr, n_frames, snap_dir=None, check_dir=None, is_hw=False, disable_shader_cache=False, p2rank_isolated=False):
+    launch_args = _chromium_args(browser_args, disable_shader_cache=disable_shader_cache)
+    launch_env = _launch_env(disable_shader_cache=disable_shader_cache)
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True, args=browser_args)
+        launch_kw = {"headless": True, "args": launch_args}
+        if launch_env is not None:
+            launch_kw["env"] = launch_env
+        browser = p.chromium.launch(**launch_kw)
         ctx = browser.new_context(viewport={"width": 1100, "height": 820}, device_scale_factor=dpr)
         page = ctx.new_page()
         page.add_init_script("""(() => {
@@ -191,7 +320,19 @@ def bench_backend(base_url, label, browser_args, dpr, n_frames, snap_dir=None, c
                 ];
             }
 
-            function runCase(name) {
+            const waitSettled = async () => {
+                const raf2 = () => new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+                const tLimit = performance.now() + 2000;
+                while (performance.now() < tLimit) {
+                    const busy = !!(r._aoSettleTimer || r._needsAOSettle || r._pendingSoon || (r._isInMotion && r._isInMotion()));
+                    if (!busy) break;
+                    await new Promise(res => setTimeout(res, 15));
+                }
+                await raf2();
+                syncGpu();
+            };
+
+            async function runCase(name) {
                 stepRot();
                 r.render("warmup");
                 syncGpu();
@@ -214,6 +355,7 @@ def bench_backend(base_url, label, browser_args, dpr, n_frames, snap_dir=None, c
                         g[k] = function (...a) {
                             counts[k]++;
                             if (k === "drawElements" && a[0] === g.TRIANGLES) counts.tris += a[1] / 3;
+                            if (k === "drawElementsInstanced" && a[0] === g.TRIANGLES) counts.tris += (a[1] / 3) * (a[3] || 0);
                             return orig[k](...a);
                         };
                     }
@@ -248,8 +390,10 @@ def bench_backend(base_url, label, browser_args, dpr, n_frames, snap_dir=None, c
                 let snapB64 = null;
                 let snapW = 0, snapH = 0;
                 if (wantSnap && g) {
+                    await waitSettled();
                     r.viewerState.rotation = REF_ROT.map(row => row.slice());
                     r.render("snap");
+                    await waitSettled();
                     g.finish();
                     snapW = g.drawingBufferWidth;
                     snapH = g.drawingBufferHeight;
@@ -275,45 +419,45 @@ def bench_backend(base_url, label, browser_args, dpr, n_frames, snap_dir=None, c
             }
 
             const cases = {};
-            cases["0_cartoon_only"] = runCase("0_cartoon_only");
+            cases["0_cartoon_only"] = await runCase("0_cartoon_only");
 
             await r.setSurface({ preset: "standard", style: "shaded", opacity: 1.0, hideCartoon: false, sync: true });
-            cases["1_surf_shaded_opaque_std"] = runCase("1_surf_shaded_opaque_std");
+            cases["1_surf_shaded_opaque_std"] = await runCase("1_surf_shaded_opaque_std");
 
             r.updateSurfaceStyle({ style: "shaded", opacity: 0.65 });
-            cases["2_surf_shaded_trans_std"] = runCase("2_surf_shaded_trans_std");
+            cases["2_surf_shaded_trans_std"] = await runCase("2_surf_shaded_trans_std");
 
             r.updateSurfaceStyle({ style: "fresnel", opacity: 0.65 });
-            cases["3_surf_fresnel_trans_std"] = runCase("3_surf_fresnel_trans_std");
+            cases["3_surf_fresnel_trans_std"] = await runCase("3_surf_fresnel_trans_std");
 
             r.updateSurfaceStyle({ style: "silhouette", opacity: 0.65 });
-            cases["4_surf_silhouette_trans_std"] = runCase("4_surf_silhouette_trans_std");
+            cases["4_surf_silhouette_trans_std"] = await runCase("4_surf_silhouette_trans_std");
 
             r.updateSurfaceStyle({ style: "flat", opacity: 0.65 });
-            cases["5_surf_flat_trans_std"] = runCase("5_surf_flat_trans_std");
+            cases["5_surf_flat_trans_std"] = await runCase("5_surf_flat_trans_std");
 
             r.updateSurfaceStyle({ style: "wireframe", opacity: 0.65 });
-            cases["6_surf_wireframe_std"] = runCase("6_surf_wireframe_std");
+            cases["6_surf_wireframe_std"] = await runCase("6_surf_wireframe_std");
 
             r.updateSurfaceStyle({ style: "mesh", opacity: 0.65 });
-            cases["7_surf_mesh_std"] = runCase("7_surf_mesh_std");
+            cases["7_surf_mesh_std"] = await runCase("7_surf_mesh_std");
 
             r.updateSurfaceStyle({ style: "shaded", opacity: 1.0, hideCartoon: true });
-            cases["8_surf_only_opaque_std"] = runCase("8_surf_only_opaque_std");
+            cases["8_surf_only_opaque_std"] = await runCase("8_surf_only_opaque_std");
 
             r.updateSurfaceStyle({ style: "fresnel", opacity: 0.65, hideCartoon: true });
-            cases["9_surf_only_fresnel_std"] = runCase("9_surf_only_fresnel_std");
+            cases["9_surf_only_fresnel_std"] = await runCase("9_surf_only_fresnel_std");
 
             await r.setSurface({ preset: "detailed", style: "shaded", opacity: 0.65, hideCartoon: false, sync: true });
-            cases["10_surf_shaded_trans_det"] = runCase("10_surf_shaded_trans_det");
+            cases["10_surf_shaded_trans_det"] = await runCase("10_surf_shaded_trans_det");
 
             r.updateSurfaceStyle({ style: "fresnel", opacity: 0.65 });
-            cases["11_surf_fresnel_trans_det"] = runCase("11_surf_fresnel_trans_det");
+            cases["11_surf_fresnel_trans_det"] = await runCase("11_surf_fresnel_trans_det");
 
             await r.setSurface("protein", { preset: "standard", style: "fresnel", opacity: 0.40, sync: true });
             await r.setSurface("pocket", { preset: "coarse", style: "shaded", opacity: 0.78, sync: true });
             r.removeSurface("default");
-            cases["12_multi_2surf_fresnel_shaded"] = runCase("12_multi_2surf_fresnel_shaded");
+            cases["12_multi_2surf_fresnel_shaded"] = await runCase("12_multi_2surf_fresnel_shaded");
 
             r.removeSurface("protein");
             r.removeSurface("pocket");
@@ -334,12 +478,12 @@ def bench_backend(base_url, label, browser_args, dpr, n_frames, snap_dir=None, c
                 scalarOpacity: { min: 0.15, max: 1.0, discardBelow: 0.05 },
                 sync: true,
             });
-            cases["13_surf_scalar_projected"] = runCase("13_surf_scalar_projected");
+            cases["13_surf_scalar_projected"] = await runCase("13_surf_scalar_projected");
 
             r.removePointCloud("sas");
             await r.setSurface({ preset: "standard", style: "shaded", opacity: 1.0, colorMode: "residue", clipCap: "planar", clipCapColor: "#ef4444", sync: true });
             r.setClipPlane({ normal: [0, 0, -1], point: [0, 0, 1.0], cap: "planar", capColor: "#ef4444" });
-            cases["14_surf_planar_clip_cap"] = runCase("14_surf_planar_clip_cap");
+            cases["14_surf_planar_clip_cap"] = await runCase("14_surf_planar_clip_cap");
             r.clearClipPlanes();
 
             r.setPointCloud("sas_vis", {
@@ -352,7 +496,7 @@ def bench_backend(base_url, label, browser_args, dpr, n_frames, snap_dir=None, c
                 visible: true,
             });
             await r.setSurface({ preset: "detailed", style: "fresnel", opacity: 0.45, colorMode: "solid", sync: true });
-            cases["15_stress_det_fresnel_cloud19k"] = runCase("15_stress_det_fresnel_cloud19k");
+            cases["15_stress_det_fresnel_cloud19k"] = await runCase("15_stress_det_fresnel_cloud19k");
 
             return {
                 cases,
@@ -400,61 +544,45 @@ def bench_backend(base_url, label, browser_args, dpr, n_frames, snap_dir=None, c
         ctx.close()
 
         # Measure cold load of examples/p2rank-visualization-examples.html in a fresh context
-        p2_ctx = browser.new_context(viewport={"width": 1100, "height": 820}, device_scale_factor=dpr)
-        p2_page = p2_ctx.new_page()
-        p2_errors = []
-        p2_page.on("pageerror", lambda err: p2_errors.append(f"pageerror: {err}"))
-        p2_page.on(
-            "requestfailed",
-            lambda req: p2_errors.append(f"requestfailed: {req.url} ({req.failure})"),
-        )
-        t_p2_0 = time.perf_counter()
-        p2_page.goto(f"{base_url}/examples/p2rank-visualization-examples.html", wait_until="domcontentloaded")
-        try:
-            p2_page.wait_for_function(
-                "() => window.py2dmolLayers && window.py2dmolLayers.stats().ownerCount >= 17 && window.py2dmolWorkers && window.py2dmolWorkers.getStats().activeWorkers === 0",
-                timeout=90000,
-            )
-        except Exception as wait_exc:
-            diag = None
-            try:
-                diag = p2_page.evaluate("""() => ({
-                    readyState: document.readyState,
-                    showcaseReady: !!window.__p2rankShowcaseReady,
-                    layers: window.py2dmolLayers ? window.py2dmolLayers.stats() : null,
-                    workers: window.py2dmolWorkers ? window.py2dmolWorkers.getStats() : null,
-                    canvases: document.querySelectorAll('canvas').length,
-                })""")
-            except Exception as diag_exc:
-                diag = {"diag_error": str(diag_exc)}
-            raise RuntimeError(
-                f"p2rank showcase wait_for_function failed ({wait_exc}); diag={diag}; errors={p2_errors[:5]}"
-            ) from wait_exc
-        p2_load_ms = (time.perf_counter() - t_p2_0) * 1000.0
-        p2_stats = p2_page.evaluate("""() => ({
-            workers: window.py2dmolWorkers ? window.py2dmolWorkers.getStats() : null,
-            layers: window.py2dmolLayers ? window.py2dmolLayers.stats() : null,
-        })""")
-        p2_page.close()
-        p2_ctx.close()
+        p2_load_ms, p2_stats = _measure_p2rank_page(browser, base_url, dpr)
         browser.close()
 
-        return {
-            "label": label,
-            "isHw": is_hw,
-            "prep": prep,
-            "cases": res["cases"],
-            "layerStats": res["layerStats"],
-            "parity": parity_results,
-            "p2rankLoadMs": round(p2_load_ms, 1),
-            "p2rankStats": p2_stats,
-        }
+    p2_isolated_ms = None
+    p2_isolated_stats = None
+    if p2rank_isolated:
+        with sync_playwright() as p_iso:
+            iso_kw = {"headless": True, "args": launch_args}
+            if launch_env is not None:
+                iso_kw["env"] = launch_env
+            iso_browser = p_iso.chromium.launch(**iso_kw)
+            p2_isolated_ms, p2_isolated_stats = _measure_p2rank_page(iso_browser, base_url, dpr)
+            iso_browser.close()
+
+    return {
+        "label": label,
+        "isHw": is_hw,
+        "prep": prep,
+        "cases": res["cases"],
+        "layerStats": res["layerStats"],
+        "parity": parity_results,
+        "p2rankLoadMs": p2_load_ms,
+        "p2rankStats": p2_stats,
+        "p2rankIsolatedColdMs": p2_isolated_ms,
+        "p2rankIsolatedStats": p2_isolated_stats,
+    }
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--save-ref", default=None)
     ap.add_argument("--check-ref", default=None)
+    ap.add_argument("--save-hw-ref", default=None)
+    ap.add_argument("--check-hw-ref", default=None)
+    ap.add_argument("--strict-pixels", action="store_true", help="Require exact 0-pixel-diff (maxDiff == 0) on SwiftShader check-ref.")
+    ap.add_argument("--hw-max-diff", type=int, default=None, help="Allowed maxDiff on hardware --check-hw-ref (default: from ref metadata or 2).")
+    ap.add_argument("--hw-max-mean-diff", type=float, default=None, help="Allowed meanAbsDiff on hardware --check-hw-ref (default: 0.5).")
+    ap.add_argument("--disable-shader-cache", action="store_true", help="Disable Chromium + NVIDIA GL shader disk cache.")
+    ap.add_argument("--p2rank-isolated", action="store_true", help="Also time P2Rank showcase in a separate fresh browser process.")
     ap.add_argument("--max-regression-pct", type=float, default=None)
     ap.add_argument("--no-hw", action="store_true")
     ap.add_argument("--no-sw", action="store_true")
@@ -480,6 +608,8 @@ def main():
                 snap_dir=args.save_ref,
                 check_dir=args.check_ref,
                 is_hw=False,
+                disable_shader_cache=args.disable_shader_cache,
+                p2rank_isolated=args.p2rank_isolated,
             )
         if not args.no_hw:
             hw_label = "Hardware Metal GPU (DPR=2)" if sys.platform == "darwin" else "Hardware EGL GPU (DPR=2)"
@@ -495,7 +625,11 @@ def main():
                     hw_args,
                     dpr=2,
                     n_frames=30,
+                    snap_dir=args.save_hw_ref,
+                    check_dir=args.check_hw_ref,
                     is_hw=True,
+                    disable_shader_cache=args.disable_shader_cache,
+                    p2rank_isolated=args.p2rank_isolated,
                 )
             except Exception as e:
                 hw = {"error": str(e)}
@@ -516,7 +650,10 @@ def main():
     regression_failures = []
     if args.check_ref and isinstance(sw, dict):
         for name, p in (sw.get("parity") or {}).items():
-            if p["meanAbsDiff"] > 2.5 or p["pctDiffGt12"] > 1.5:
+            if args.strict_pixels:
+                if p.get("maxDiff", 1) > 0 or p.get("diffGt0", 1) > 0:
+                    pixel_failures.append(f"{name}: strict {p}")
+            elif p["meanAbsDiff"] > 2.5 or p["pctDiffGt12"] > 1.5:
                 pixel_failures.append(f"{name}: {p}")
             if args.max_regression_pct is not None:
                 cur_med = float(sw["cases"][name]["medMs"])
@@ -525,6 +662,13 @@ def main():
                     regression_failures.append(
                         f"{name}: timing regression {cur_med:.2f}ms > {ref_med:.2f}ms (+{args.max_regression_pct:g}%)"
                     )
+
+    if args.check_hw_ref and isinstance(hw, dict) and "cases" in hw:
+        hw_max_diff = 2 if args.hw_max_diff is None else int(args.hw_max_diff)
+        hw_max_mean = 0.5 if args.hw_max_mean_diff is None else float(args.hw_max_mean_diff)
+        for name, p in (hw.get("parity") or {}).items():
+            if p["maxDiff"] > hw_max_diff or p["meanAbsDiff"] > hw_max_mean:
+                pixel_failures.append(f"hw.{name}: {p} (tol maxDiff<={hw_max_diff}, mean<={hw_max_mean})")
 
     if args.json:
         print(json.dumps({"swiftshader": sw, "hw": hw, "gl_errors": gl_errors, "pixel_failures": pixel_failures, "regression_failures": regression_failures}, indent=2))
@@ -541,18 +685,24 @@ def main():
                 p_str = ""
                 if b["parity"] and name in b["parity"]:
                     pr = b["parity"][name]
-                    p_str = f"  ref={pr['refMedMs']}ms ({pr['speedupX']}x)  diffMean={pr['meanAbsDiff']} >12={pr['pctDiffGt12']}%"
+                    p_str = (
+                        f"  ref={pr['refMedMs']}ms ({pr['speedupX']}x)"
+                        f"  maxDiff={pr['maxDiff']} diffGt0={pr.get('diffGt0', '?')} diffMean={pr['meanAbsDiff']}"
+                    )
                 err_str = f" glErr={c['glErr']}" if c["glErr"] != 0 else ""
                 print(
                     f"  {name.ljust(30)} med={c['medMs']:6.2f}ms mean={c['meanMs']:6.2f}ms ({c['fps']:6.1f}fps) "
-                    f"draws={pf['drawElements']} blits={pf['blitFramebuffer']} tris={pf['tris']:.0f}{err_str}{p_str}"
+                    f"draws={pf['drawElements']}+{pf.get('drawElementsInstanced', 0)}i blits={pf['blitFramebuffer']} tris={pf['tris']:.0f}{err_str}{p_str}"
                 )
             w = b["p2rankStats"]["workers"]
             l = b["p2rankStats"]["layers"]
-            print(f"  p2rank-examples cold load: {b['p2rankLoadMs']}ms  workers.dispatched={w['dispatched']} meshLru={l['meshLruCount']} owners={l['ownerCount']}")
+            iso_s = f"  p2rank-isolated-cold: {b['p2rankIsolatedColdMs']}ms" if b.get("p2rankIsolatedColdMs") is not None else ""
+            print(f"  p2rank-examples cold load: {b['p2rankLoadMs']}ms{iso_s}  workers.dispatched={w['dispatched']} meshLru={l['meshLruCount']} owners={l['ownerCount']}")
         if args.save_ref:
             print(f"\nSaved SwiftShader GPU reference snapshots to {args.save_ref}")
-        if args.check_ref:
+        if args.save_hw_ref:
+            print(f"Saved Hardware GPU reference snapshots to {args.save_hw_ref}")
+        if args.check_ref or args.check_hw_ref:
             if gl_errors or pixel_failures or regression_failures:
                 print("\nGPU PARITY / REGRESSION CHECK FAILED:")
                 for x in gl_errors + pixel_failures + regression_failures:

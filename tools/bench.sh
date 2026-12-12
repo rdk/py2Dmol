@@ -9,19 +9,24 @@ CPU_BASELINE="$ROOT/tests/baselines/surface_cpu_baseline.json"
 
 usage() {
   cat <<'EOF'
-Usage: ./tools/bench.sh [smoke|quick|full|release] [options]
+Usage: ./tools/bench.sh [smoke|quick|full|paired|release] [options]
 
 Tiers:
   smoke    ~6s   CPU surface parity/timing + 4 hot WebGL2 scenarios & invariants
-  quick    ~15s  ./tools/check.sh --fast + CPU surface + all 11 WebGL2 scenarios (default)
-  full     ~1-2m ./tools/check.sh + HW showcase sync + GPU surfaces + 11 scenarios + N=1,4,9 scaling
+  quick    ~20s  ./tools/check.sh --fast + CPU surface + all WebGL2 scenarios + exact SwiftShader parity
+  full     ~1-2m ./tools/check.sh + HW showcase sync + GPU surfaces + suite + N=1,4,9 scaling
+  paired   ~10m  Q5 pre-vendor paired gate (20 AB/BA pairs, exact counters, SW tolerance=0, drift ledger)
   release        Multi-repeat cold-process statistical suite with cache resets (bench_release.py)
 
 Options:
+  --parent <ref|file>          Parent ref or bundle for paired tier (default: HEAD~1)
+  --pairs <N>                  Initial AB/BA pairs for paired tier (default: 20)
+  --declared-counters <json>   Pre-declared counter override file for paired/suite counter gate
+  --record-drift               Append paired medians into py2Dmol_bench/history/drift_ledger.json
   --compare <ref|latest|file>  Compare against ledger ref (smoke/quick/full, default 'latest') or release JSON
   --no-compare                 Skip ledger comparison on smoke/quick/full
-  --max-regression-pct <pct>   Max allowed regression % vs baseline (default: 20 smoke, 15 quick/full)
-  --gpu <auto|metal|egl|vulkan|swiftshader>  GPU backend (default: auto)
+  --max-regression-pct <pct>   Max allowed regression % (default: 20 per Q5 protocol)
+  --gpu <auto|metal|egl|vulkan|swiftshader>  GPU backend (default: auto; paired defaults to egl)
   --repeats <N>                Cold-process repeats for release tier (default: 5)
   --cooldown-sec <sec>         Cooldown sleep between release repeats (default: 1.0)
   --sw-surfaces <auto|all|skip>  SwiftShader GPU surface passes during release tier (default: auto)
@@ -36,7 +41,7 @@ EOF
 TIER="quick"
 if [ $# -gt 0 ]; then
   case "$1" in
-    smoke|quick|full|release)
+    smoke|quick|full|paired|release)
       TIER="$1"
       shift
       ;;
@@ -52,6 +57,10 @@ COMPARE_SET=0
 NO_COMPARE=0
 MAX_REG=""
 GPU="auto"
+PARENT_REF="HEAD~1"
+PAIRS="20"
+DECLARED_COUNTERS=""
+RECORD_DRIFT=0
 REPEATS="5"
 COOLDOWN_SEC=""
 SW_SURFACES=""
@@ -62,6 +71,22 @@ UPDATE_CPU=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --parent)
+      PARENT_REF="${2:?missing --parent value}"
+      shift 2
+      ;;
+    --pairs)
+      PAIRS="${2:?missing --pairs value}"
+      shift 2
+      ;;
+    --declared-counters)
+      DECLARED_COUNTERS="${2:?missing --declared-counters value}"
+      shift 2
+      ;;
+    --record-drift)
+      RECORD_DRIFT=1
+      shift
+      ;;
     --compare)
       COMPARE="${2:?missing --compare value}"
       COMPARE_SET=1
@@ -161,10 +186,15 @@ fi
 
 BUNDLE_PATH="$ROOT/py2Dmol/resources/bundles/py2Dmol.embed.min.js"
 BUNDLE_ARGS=()
-if [ -f "$BUNDLE_PATH" ]; then
+BUILD_SRC_ARGS=()
+if python3 "$ROOT/tools/bundle.py" check >/dev/null 2>&1 && [ -f "$BUNDLE_PATH" ]; then
   BUNDLE_SHA="$(python3 -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$BUNDLE_PATH")"
   echo "[bench] repo=$ROOT bundle_sha256=$BUNDLE_SHA"
   BUNDLE_ARGS+=(--expect-bundle-sha256 "$BUNDLE_SHA")
+  BUILD_SRC_ARGS+=(--build-from-source never)
+else
+  echo "[bench] repo=$ROOT (source-only tree per Q2; building isolated bundle from src/)"
+  BUILD_SRC_ARGS+=(--build-from-source auto)
 fi
 
 LEDGER_FILE="$BENCH_DIR/history/benchmarks.jsonl"
@@ -197,6 +227,7 @@ case "$TIER" in
       "$PY_PW" "$BENCH_DIR/bench_suite.py"
       --versions worktree
       --repo "$ROOT"
+      ${BUILD_SRC_ARGS[@]+"${BUILD_SRC_ARGS[@]}"}
       ${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"}
       --only single_spin_shadowed_large,hover_highlight_sweep,split_2x_direct_group,synced_3up_surface_drag
       --gpu "$GPU"
@@ -209,17 +240,18 @@ case "$TIER" in
     ;;
 
   quick)
-    REG="${MAX_REG:-15}"
-    CPU_REG="${MAX_REG:-25}"
+    REG="${MAX_REG:-20}"
+    CPU_REG="${MAX_REG:-20}"
     echo "[bench:quick] Unit, packaging & bundle gate (--fast)"
     ./tools/check.sh --fast
     echo "[bench:quick] CPU surface parity & timing guard (<= +${CPU_REG}%)"
     run_cpu_bench "$CPU_REG"
-    echo "[bench:quick] Full 11-scenario WebGL2 suite + invariants"
+    echo "[bench:quick] Full WebGL2 suite + invariants"
     CMD=(
       "$PY_PW" "$BENCH_DIR/bench_suite.py"
       --versions worktree
       --repo "$ROOT"
+      ${BUILD_SRC_ARGS[@]+"${BUILD_SRC_ARGS[@]}"}
       ${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"}
       --gpu "$GPU"
       --assert-invariants
@@ -234,27 +266,28 @@ case "$TIER" in
     ;;
 
   full)
-    REG="${MAX_REG:-15}"
-    CPU_REG="${MAX_REG:-25}"
+    REG="${MAX_REG:-20}"
+    CPU_REG="${MAX_REG:-20}"
     echo "[bench:full] Complete local check suite (SwiftShader browser gates included)"
     ./tools/check.sh
     if [ "$GPU" != "swiftshader" ]; then
       echo "[bench:full] Hardware GPU showcase sync verification (--gpu $GPU)"
-      "$PY_PW" tests/showcase_sync_browser.py --gpu "$GPU"
+      "$ROOT/tools/staged.sh" "$PY_PW" tests/showcase_sync_browser.py --gpu "$GPU"
     fi
     echo "[bench:full] CPU surface parity & timing guard (<= +${CPU_REG}%)"
     run_cpu_bench "$CPU_REG"
-    echo "[bench:full] WebGL2 16-case surface micro-benchmark"
+    echo "[bench:full] WebGL2 16-case surface micro-benchmark (--strict-pixels)"
     if [ "$GPU" = "swiftshader" ]; then
-      "$PY_PW" tests/surface_gpu_bench.py --no-hw
+      "$ROOT/tools/staged.sh" "$PY_PW" tests/surface_gpu_bench.py --no-hw --strict-pixels
     else
-      "$PY_PW" tests/surface_gpu_bench.py
+      "$ROOT/tools/staged.sh" "$PY_PW" tests/surface_gpu_bench.py --strict-pixels
     fi
-    echo "[bench:full] Full 11-scenario suite + 7-mode pixel parity + invariants"
+    echo "[bench:full] Full WebGL2 suite + 7-mode pixel parity + invariants"
     CMD=(
       "$PY_PW" "$BENCH_DIR/bench_suite.py"
       --versions worktree
       --repo "$ROOT"
+      ${BUILD_SRC_ARGS[@]+"${BUILD_SRC_ARGS[@]}"}
       ${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"}
       --parity-baseline 2328361
       --gpu "$GPU"
@@ -268,7 +301,39 @@ case "$TIER" in
     fi
     "${CMD[@]}"
     echo "[bench:full] Multi-viewer scaling sweep (N=1,4,9 at 300x300 and 600x600)"
-    "$PY_PW" "$BENCH_DIR/bench_scaling.py" --versions worktree --repo "$ROOT" ${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"} --counts 1,4,9 --sizes 300,600 --gpu "$GPU"
+    "$PY_PW" "$BENCH_DIR/bench_scaling.py" --versions worktree --repo "$ROOT" ${BUILD_SRC_ARGS[@]+"${BUILD_SRC_ARGS[@]}"} ${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"} --counts 1,4,9 --sizes 300,600 --gpu "$GPU"
+    ;;
+
+  paired)
+    REG="${MAX_REG:-20}"
+    PAIRED_GPU="$GPU"
+    if [ "$PAIRED_GPU" = "auto" ]; then
+      PAIRED_GPU="egl"
+    fi
+    echo "[bench:paired] Q5 pre-vendor paired gate ($PAIRS pairs, gpu=$PAIRED_GPU, parent=$PARENT_REF)"
+    CMD=(
+      "$PY_PW" "$BENCH_DIR/bench_paired.py"
+      --parent "$PARENT_REF"
+      --candidate worktree
+      --repo "$ROOT"
+      --build-from-source auto
+      --gpu "$PAIRED_GPU"
+      --pairs "$PAIRS"
+      --threshold-pct "$REG"
+    )
+    if [ -n "$DECLARED_COUNTERS" ]; then
+      CMD+=(--declared-counters "$DECLARED_COUNTERS")
+    fi
+    if [ "$RECORD_DRIFT" -eq 1 ]; then
+      CMD+=(--record-drift)
+    fi
+    if [ -n "$OUT_JSON" ]; then
+      CMD+=(--out-json "$OUT_JSON")
+    fi
+    if [ -n "$OUT_MD" ]; then
+      CMD+=(--out-md "$OUT_MD")
+    fi
+    "${CMD[@]}"
     ;;
 
   release)
@@ -277,6 +342,7 @@ case "$TIER" in
       "$PY_PW" "$BENCH_DIR/bench_release.py"
       --version worktree
       --repo "$ROOT"
+      ${BUILD_SRC_ARGS[@]+"${BUILD_SRC_ARGS[@]}"}
       ${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"}
       --repeats "$REPEATS"
       --gpu "$GPU"
