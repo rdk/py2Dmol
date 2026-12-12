@@ -159,6 +159,14 @@ if [ -f "$CPU_BASELINE" ]; then
   CPU_ARGS+=(--check-ref "$CPU_BASELINE")
 fi
 
+BUNDLE_PATH="$ROOT/py2Dmol/resources/bundles/py2Dmol.embed.min.js"
+BUNDLE_ARGS=()
+if [ -f "$BUNDLE_PATH" ]; then
+  BUNDLE_SHA="$(python3 -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$BUNDLE_PATH")"
+  echo "[bench] repo=$ROOT bundle_sha256=$BUNDLE_SHA"
+  BUNDLE_ARGS+=(--expect-bundle-sha256 "$BUNDLE_SHA")
+fi
+
 LEDGER_FILE="$BENCH_DIR/history/benchmarks.jsonl"
 SUITE_CMP_ARGS=()
 if [ "$NO_COMPARE" -eq 0 ]; then
@@ -188,6 +196,8 @@ case "$TIER" in
     CMD=(
       "$PY_PW" "$BENCH_DIR/bench_suite.py"
       --versions worktree
+      --repo "$ROOT"
+      ${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"}
       --only single_spin_shadowed_large,hover_highlight_sweep,split_2x_direct_group,synced_3up_surface_drag
       --gpu "$GPU"
       --assert-invariants
@@ -209,6 +219,8 @@ case "$TIER" in
     CMD=(
       "$PY_PW" "$BENCH_DIR/bench_suite.py"
       --versions worktree
+      --repo "$ROOT"
+      ${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"}
       --gpu "$GPU"
       --assert-invariants
     )
@@ -242,6 +254,8 @@ case "$TIER" in
     CMD=(
       "$PY_PW" "$BENCH_DIR/bench_suite.py"
       --versions worktree
+      --repo "$ROOT"
+      ${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"}
       --parity-baseline 2328361
       --gpu "$GPU"
       --assert-invariants
@@ -254,7 +268,7 @@ case "$TIER" in
     fi
     "${CMD[@]}"
     echo "[bench:full] Multi-viewer scaling sweep (N=1,4,9 at 300x300 and 600x600)"
-    "$PY_PW" "$BENCH_DIR/bench_scaling.py" --versions worktree --counts 1,4,9 --sizes 300,600 --gpu "$GPU"
+    "$PY_PW" "$BENCH_DIR/bench_scaling.py" --versions worktree --repo "$ROOT" ${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"} --counts 1,4,9 --sizes 300,600 --gpu "$GPU"
     ;;
 
   release)
@@ -263,6 +277,7 @@ case "$TIER" in
       "$PY_PW" "$BENCH_DIR/bench_release.py"
       --version worktree
       --repo "$ROOT"
+      ${BUNDLE_ARGS[@]+"${BUNDLE_ARGS[@]}"}
       --repeats "$REPEATS"
       --gpu "$GPU"
       --parity-baseline 2328361

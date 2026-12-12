@@ -112,17 +112,22 @@ if [ "$BENCH" -eq 1 ]; then
   else
     node tests/surface_bench.js
   fi
-  BENCH_SUITE="$REAL_ROOT/../py2Dmol_bench/bench_suite.py"
+  BENCH_SUITE="${PY2DMOL_BENCH_DIR:-$REAL_ROOT/../py2Dmol_bench}/bench_suite.py"
   if [ -f "$BENCH_SUITE" ]; then
     PY_PLAYWRIGHT=""
-    if [ -x "$REAL_ROOT/../uniweave-web/.venv/bin/python" ]; then
+    if [ -n "${PY2DMOL_BENCH_PYTHON:-}" ] && [ -x "${PY2DMOL_BENCH_PYTHON:-}" ]; then
+      PY_PLAYWRIGHT="$PY2DMOL_BENCH_PYTHON"
+    elif [ -x "$REAL_ROOT/../uniweave-web/.venv/bin/python" ]; then
       PY_PLAYWRIGHT="$REAL_ROOT/../uniweave-web/.venv/bin/python"
     elif python3 -c "import playwright" 2>/dev/null; then
       PY_PLAYWRIGHT="python3"
     fi
     if [ -n "$PY_PLAYWRIGHT" ]; then
+      BUNDLE_PATH="$ROOT/py2Dmol/resources/bundles/py2Dmol.embed.min.js"
+      BUNDLE_SHA="$(python3 -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$BUNDLE_PATH")"
+      echo "[bench] repo=$ROOT bundle_sha256=$BUNDLE_SHA"
       echo "[bench] py2Dmol_bench synced_3up_surface_drag + surface_lifecycle_churn invariant gate"
-      "$PY_PLAYWRIGHT" "$BENCH_SUITE" --versions worktree --only synced_3up_surface_drag,surface_lifecycle_churn --gpu auto --assert-invariants
+      "$PY_PLAYWRIGHT" "$BENCH_SUITE" --versions worktree --repo "$ROOT" --expect-bundle-sha256 "$BUNDLE_SHA" --only synced_3up_surface_drag,surface_lifecycle_churn --gpu auto --assert-invariants
     fi
   fi
 fi
