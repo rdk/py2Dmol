@@ -31,10 +31,6 @@ LEGACY_NODE_NOTES = {
     "cyclic_bench": "legacy fail (8a76624): requires generated tests/out/cyclic_truth.json (python3 tests/cyclic_bench.py --build)",
     "sidechain_chain": "legacy fail (8a76624): requires untracked 1UBQ.cif/1TIM.cif/4HHB.cif and TextDecoder in vm sandbox (post-V8)",
     "interaction": "legacy fail (8a76624): 13 lifted-source checks fail (TextDecoder in vm sandbox and stale source patterns)",
-    "covalent_links": "legacy fail (post-V8): src/io/bcif.js requires global TextDecoder inside vm sandbox",
-    "short_peptide": "legacy fail (post-V8): src/io/bcif.js requires global TextDecoder inside vm sandbox",
-    "chain_order": "legacy fail (post-V8): src/io/bcif.js requires global TextDecoder inside vm sandbox",
-    "unknown_nucleotides": "legacy fail (post-V8): src/io/bcif.js requires global TextDecoder inside vm sandbox",
 }
 
 BUILD_HINTS = {

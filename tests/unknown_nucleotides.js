@@ -14,7 +14,8 @@ const ROOT = path.dirname(__dirname);
 
 const sb = {window: {addEventListener() {}, dispatchEvent() {}},
     document: {createElement: () => ({getContext: () => null})},
-    console, performance: {now: () => Date.now()}, navigator: {}, Event: function () {}};
+    console, performance: {now: () => Date.now()}, navigator: {}, Event: function () {},
+    TextDecoder, TextEncoder};
 sb.window.window = sb.window; sb.self = sb.window; vm.createContext(sb);
 vm.runInContext(fs.readFileSync(ROOT + '/src/cartoon/geom.js', 'utf8'), sb, {filename: 'c'});
 vm.runInContext(L.utils, sb, {filename: 'u'});

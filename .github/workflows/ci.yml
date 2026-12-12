@@ -78,7 +78,7 @@ jobs:
           /tmp/wheel-venv/bin/pip install --upgrade pip
           /tmp/wheel-venv/bin/pip install /tmp/dist/*.whl numpy
           mkdir -p /tmp/wheel-tests/tests
-          cp tests/live_python.py tests/state_roundtrip.py /tmp/wheel-tests/tests/
+          cp tests/cdp.py tests/probe_js.py tests/python_page.py tests/live_python.py tests/state_roundtrip.py /tmp/wheel-tests/tests/
           cd /tmp
           /tmp/wheel-venv/bin/python - <<'PY'
           import importlib.resources
@@ -95,3 +95,4 @@ jobs:
           PY
           /tmp/wheel-venv/bin/python /tmp/wheel-tests/tests/live_python.py
           /tmp/wheel-venv/bin/python /tmp/wheel-tests/tests/state_roundtrip.py
+          /tmp/wheel-venv/bin/python /tmp/wheel-tests/tests/python_page.py

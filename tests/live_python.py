@@ -432,12 +432,21 @@ def _notebook_bundle_path():
     bundle_abs = os.path.join(root, bundle_rel)
     if os.environ.get("PY2DMOL_STAGE_OF"):
         return bundle_abs, None
-    r = subprocess.run([sys.executable, os.path.join(root, "tools", "bundle.py"), "verify", "--fast"],
+    bundle_tool = os.path.join(root, "tools", "bundle.py")
+    if not os.path.isfile(bundle_tool):
+        import importlib.resources
+        from py2Dmol import resources as py2dmol_resources
+
+        pkg_bundle = importlib.resources.files(py2dmol_resources).joinpath(
+            "bundles/py2Dmol.notebook.min.js"
+        )
+        return os.fspath(pkg_bundle), None
+    r = subprocess.run([sys.executable, bundle_tool, "verify", "--fast"],
                        cwd=root, capture_output=True)
     if r.returncode == 0:
         return bundle_abs, None
     tmp = tempfile.mkdtemp(prefix="py2dmol_u6_bundle_")
-    subprocess.check_call([sys.executable, os.path.join(root, "tools", "bundle.py"), "build", "--out", tmp, "notebook"],
+    subprocess.check_call([sys.executable, bundle_tool, "build", "--out", tmp, "notebook"],
                           cwd=root, stdout=subprocess.DEVNULL)
     return os.path.join(tmp, "py2Dmol.notebook.min.js"), tmp
 
