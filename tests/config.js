@@ -322,11 +322,25 @@ if (sb.normalizeConfig({ gpu: false }).rendering.gpu !== false) {
         // both would score a union against one of the two appliers.
         const pySrc = py.replace(/^[ \t]*#.*$/gm, '');
         const at = pySrc.indexOf('current_metadata = {}');
-        const pack = pySrc.slice(at, pySrc.indexOf('previously_sent_metadata', at));
+        const prevAt = pySrc.indexOf('previously_sent_metadata', at);
+        const pack = pySrc.slice(at, prevAt);
         const pyKeys = new Set([...pack.matchAll(/current_metadata\["(\w+)"\]/g)]
             .map((m) => m[1]));
+        const deltaEnd = pySrc.indexOf('changed_metadata_by_object[obj_name]', prevAt);
+        const deltaPack = (prevAt >= 0 && deltaEnd > prevAt) ? pySrc.slice(prevAt, deltaEnd) : '';
+        for (const m of deltaPack.matchAll(/changed_metadata_fields\["(\w+)"\]/g)) {
+            pyKeys.add(m[1]);
+        }
+        // parts/ui.js retains `frame_colors` so notebooks saved before U6's
+        // delta patch (`frame_colors_patch`) still replay their colours.
+        const LEGACY_JS_ONLY_META = new Set(['frame_colors']);
+        for (const k of LEGACY_JS_ONLY_META) {
+            if (!jsKeys.has(k)) {
+                bad(`parts/ui.js dropped legacy metadata reader ${k}`);
+            }
+        }
         const missing = [...pyKeys].filter((k) => !jsKeys.has(k));
-        const extra = [...jsKeys].filter((k) => !pyKeys.has(k));
+        const extra = [...jsKeys].filter((k) => !pyKeys.has(k) && !LEGACY_JS_ONLY_META.has(k));
         if (missing.length) {
             bad(`viewer.py packs ${missing.join(', ')} into the live update and`
                 + ' parts/ui.js does not read it - the call updates Python,'
@@ -349,7 +363,7 @@ if (sb.normalizeConfig({ gpu: false }).rendering.gpu !== false) {
         const stat = pySrc.slice(pySrc.indexOf('obj_to_serialize = {'),
             pySrc.indexOf('serialized_objects.append'));
         for (const k of pyKeys) {
-            if (k === 'frame_colors') continue;   // frames carry their own
+            if (k === 'frame_colors' || k === 'frame_colors_patch') continue;   // frames carry their own
             if (!stat.includes('"' + k + '"')) {
                 bad(`${k} travels on the live path and is not in the static`
                     + ' payload, so it survives an add() after show() and is'
