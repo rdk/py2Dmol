@@ -107,6 +107,15 @@ on an object in either persistence mode, no longer replaces `target_obj["frames"
 with a new list that orphans `_current_object_data`, and now updates
 `_sent_frame_count` so subsequent `add()` calls neither drop nor re-send frames.
 
+**Four latent undefined-name bugs caught by bundle free-variable checking.**
+Scanning the five concatenated targets with an AST lexical-scope walker
+(`node tools/free_vars.js --bundles`) surfaced four pre-existing undeclared
+references from earlier refactors: `resolvedPae` instead of
+`resolvedData.pae ?? null` in `src/core/mol.js`'s `_loadFrameData`, missing
+fallback `extent` in `src/cartoon/paintgl.js`'s `viewSpanOf`, removed
+`handleMSAFetch` in `src/app/main.js`'s `handleExampleButtonClick`, and missing
+`viewerApi?.renderer` binding in `src/app/main.js`'s `#drawCheckbox` handler.
+
 **A surface is rebuilt when only side chains or residue names differ.** A mesh
 is shared between viewers, and kept across a trajectory step, whenever two
 frames give the same key. The frame's half of that key hashed the trace to

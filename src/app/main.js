@@ -511,7 +511,7 @@ function handleExampleButtonClick(value) {
 
     // Determine which input field and handler to use
     const inputField = isMSAPage ? fetchUniprotInput : fetchIdInput;
-    const handler = isMSAPage ? handleMSAFetch : handleFetch;
+    const handler = handleFetch;
 
     if (inputField && value) {
         inputField.value = value;
@@ -632,6 +632,7 @@ function setupEventListeners() {
     const drawCheckbox = document.getElementById('drawCheckbox');
     if (drawCheckbox) {
         drawCheckbox.addEventListener('change', () => {
+            const renderer = viewerApi?.renderer;
             if (!renderer) return;
             renderer.drawCheckbox = drawCheckbox;
             renderer.setDrawMode(drawCheckbox.checked);

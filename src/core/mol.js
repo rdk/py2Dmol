@@ -9952,7 +9952,7 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 // We use updateFrame which handles data setting and visibility
                 window.Heatmap.updateFrame(this, object, frameIndex);
             } else if (this.heatmapRenderer) {
-                this.heatmapRenderer.setData(resolvedPae);
+                this.heatmapRenderer.setData(resolvedData.pae ?? null);
             }
 
             // Reset selection to default (show all) when loading a new object's frame
