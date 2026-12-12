@@ -378,7 +378,7 @@ the append gave it.
 
 ## 10. Costs
 
-Bundle sizes, built with `python3 tools/bundle.py build` (terser 5.51.2). The same toolchain rebuilds
+Bundle sizes, built with `python3 tools/bundle.py release` (terser 5.51.4). The same toolchain rebuilds
 the tree before this change byte-identical to its committed bundles, so these deltas are this change only.
 Raw bytes, and `gzip -9 -n`:
 
