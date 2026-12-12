@@ -131,6 +131,7 @@ node tests/bundles.js
 node tests/surface_mesher.js
 node tests/worker_pool.js
 node tests/camera_state.js
+node tests/host_interface.js
 node tests/smoke.js
 node tests/bcif.js
 if [ "$FAST" -eq 1 ]; then node tests/loaders.js --fast; else node tests/loaders.js; fi
@@ -140,6 +141,7 @@ if [ "$FAST" -eq 0 ]; then
   python3 tests/layers_browser.py
   python3 tests/showcase_sync_browser.py
   python3 tests/lifetime_browser.py
+  python3 tests/clip_sync_draws_browser.py
   python3 tests/live_python.py
 else
   echo "[8/8] Headless WebGL2 browser & Python live stream checks (skipped via --fast)"

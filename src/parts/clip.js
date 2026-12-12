@@ -397,17 +397,30 @@ function _parseClipPoint(raw) {
             // A SLAB SET BY HAND IS AN ANSWER GIVEN, and the next frame must
             // not overwrite it: any explicit set drops the auto tracking. Auto
             // itself goes through autoClip, which puts it back afterwards.
-            this.clipAuto = null;
+            let nextNear = null;
+            let nextFar = null;
             if (near === null || far === null) {
-                this.clipNear = null;
-                this.clipFar = null;
+                const other = near === null ? far : near;
+                if (other !== null) {
+                    if (typeof other === 'boolean' || (typeof other === 'string' && other.trim() === '')) return;
+                    if (!Number.isFinite(Number(other))) return;
+                }
             } else {
+                if (near === undefined || far === undefined || typeof near === 'boolean' || typeof far === 'boolean') return;
+                if ((typeof near === 'string' && near.trim() === '') || (typeof far === 'string' && far.trim() === '')) return;
                 const nz = Number(near); const fz = Number(far);
-                if (!isFinite(nz) || !isFinite(fz)) return;
+                if (!Number.isFinite(nz) || !Number.isFinite(fz)) return;
                 const MIN = 0.5;
-                this.clipNear = Math.max(nz, fz + MIN);
-                this.clipFar = Math.min(fz, this.clipNear - MIN);
+                nextNear = Math.max(nz, fz + MIN);
+                nextFar = Math.min(fz, nextNear - MIN);
             }
+            const curNear = Number.isFinite(this.clipNear) ? this.clipNear : null;
+            const curFar = Number.isFinite(this.clipFar) ? this.clipFar : null;
+            const slabChanged = curNear !== nextNear || curFar !== nextFar;
+            const autoChanged = this.clipAuto != null;
+            this.clipAuto = null;
+            this.clipNear = nextNear;
+            this.clipFar = nextFar;
             // written through to the object as well, so switching away and back
             // finds it where it was left
             const obj = this.objectsData && this.objectsData[this.currentObjectName];
@@ -416,6 +429,7 @@ function _parseClipPoint(raw) {
                 obj.viewerState.clipFar = this.clipFar;
                 obj.viewerState.clipFade = this.clipFade;
             }
+            if (!slabChanged && !autoChanged) return;
             this.render('clip slab');
         },
 
@@ -424,7 +438,7 @@ function _parseClipPoint(raw) {
         // all, and `undefined !== null` is true, which turned a viewer with no
         // slab into one that clipped everything.
         clipSlabOn() {
-            return typeof this.clipNear === 'number' && typeof this.clipFar === 'number';
+            return Number.isFinite(this.clipNear) && Number.isFinite(this.clipFar);
         },
 
         /**
@@ -434,11 +448,18 @@ function _parseClipPoint(raw) {
          * as a setting.
          */
         setClipFade(f) {
+            if (f === null || f === undefined || typeof f === 'boolean') return;
+            if (typeof f === 'string' && f.trim() === '') return;
             const v = Number(f);
-            if (!isFinite(v)) return;
-            this.clipFade = Math.max(0, Math.min(1, v));
+            if (!Number.isFinite(v)) return;
+            const nextFade = Math.max(0, Math.min(1, v));
+            const curFade = Number.isFinite(this.clipFade)
+                ? Math.max(0, Math.min(1, this.clipFade))
+                : null;
+            this.clipFade = nextFade;
             const obj = this.objectsData && this.objectsData[this.currentObjectName];
             if (obj && obj.viewerState) obj.viewerState.clipFade = this.clipFade;
+            if (curFade === nextFade) return;
             this.render('clip fade');
         },
 

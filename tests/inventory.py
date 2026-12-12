@@ -261,7 +261,8 @@ OWNER_GROUPS = {
         "python_opacity",
     },
     "camera": {
-        "camera_state", "focus_mode", "focus_cost", "focus_faces", "focus_pixels",
+        "camera_state", "host_interface", "clip_sync_draws_browser",
+        "focus_mode", "focus_cost", "focus_faces", "focus_pixels",
         "focus_rebuilds", "test_absolute_focus", "multi_frame_fit", "resize_reuse",
         "resize_reuse_1ehz", "scale_indep", "render_page", "embed_follow",
         "fullscreen_host", "export_html", "save_multi",
@@ -293,11 +294,12 @@ OWNER_GROUPS = {
 }
 
 GATE_ALL = frozenset({
-    "bundles", "surface_mesher", "worker_pool", "camera_state", "smoke", "bcif",
+    "bundles", "surface_mesher", "worker_pool", "camera_state", "host_interface", "smoke", "bcif",
     "loaders", "packaging", "layers_browser", "showcase_sync_browser", "lifetime_browser",
+    "clip_sync_draws_browser",
 })
 GATE_FAST = frozenset({
-    "bundles", "surface_mesher", "worker_pool", "camera_state", "smoke", "bcif",
+    "bundles", "surface_mesher", "worker_pool", "camera_state", "host_interface", "smoke", "bcif",
     "loaders", "packaging",
 })
 
@@ -306,7 +308,7 @@ NODE_JS_IDS = (
     "covalent_links", "short_peptide", "chain_order", "unknown_nucleotides",
     "na_frame", "align", "paint_trace", "cartoon_station", "station_faces",
     "math", "config", "msa_paired", "heatmap_resolve", "cyclic_partner",
-    "cyclic_bench", "plugin_seam", "surface_mesher", "camera_state", "bcif",
+    "cyclic_bench", "plugin_seam", "surface_mesher", "camera_state", "host_interface", "bcif",
     "worker_pool", "bundles", "loaders",
 )
 
@@ -346,7 +348,7 @@ GPU_IDS = (
     "ss_arrow_shape", "arrow_faces_2d", "ss_axis", "resize_reuse",
     "frame_revisit", "export_html", "opacity", "default_object",
     "python_opacity", "named_object", "gpu_direct", "layers_browser",
-    "showcase_sync_browser", "lifetime_browser",
+    "showcase_sync_browser", "lifetime_browser", "clip_sync_draws_browser",
 )
 
 # Standalone tool scripts & libraries (not run as part of node/ui/gpu suites).

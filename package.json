@@ -1,6 +1,7 @@
 {
   "name": "py2dmol-uw-build",
   "private": true,
+  "types": "types/py2dmol.embed.d.ts",
   "description": "The tools tools/bundle.py builds the bundles with, pinned so a rebuild reproduces the committed bytes. Install with `npm ci`.",
   "devDependencies": {
     "terser": "5.51.4"

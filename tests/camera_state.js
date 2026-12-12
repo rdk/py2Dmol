@@ -664,6 +664,99 @@ function makeMockRenderer() {
         assert.strictEqual(syncEvents.length, beforePause, 'disposed sync does not broadcast');
     }
 
+    // A4: clip setter normalization + early return, [near, far, fade] | null camera validation
+    {
+        const rc = makeMockRenderer();
+        rc.renders.length = 0;
+
+        // Default clip is off (null/null) and fade is 0.1 -> repeating those draws 0 times
+        rc.setClipSlab(null, null);
+        rc.setClipFade(0.1);
+        assert.strictEqual(rc.renders.length, 0, 'unchanged null slab and default fade must skip render');
+
+        // Applying an unchanged snapshot (setClipSlab + setClipFade + render) renders once
+        const snap0 = { clipNear: rc.clipNear, clipFar: rc.clipFar, clipFade: rc.clipFade };
+        rc.setClipSlab(snap0.clipNear, snap0.clipFar);
+        rc.setClipFade(snap0.clipFade);
+        rc.render('camera-sync');
+        assert.strictEqual(rc.renders.length, 1, 'unchanged clip apply draws once');
+
+        // Setting slab + fade inside batch collapses to 1 draw, and repeating exact/crossed/clamped values draws 0
+        rc.renders.length = 0;
+        rc.batch(() => {
+            rc.setClipSlab(12, -12);
+            rc.setClipFade(0.25);
+            rc.render('camera-sync');
+        });
+        assert.strictEqual(rc.renders.length, 1, 'batched clip update + render draws once');
+        assert.deepStrictEqual(Array.from(rc.getCamera().clip), [12, -12, 0.25]);
+
+        rc.renders.length = 0;
+        rc.setClipSlab(12, -12);
+        rc.setClipFade(0.25);
+        assert.strictEqual(rc.renders.length, 0, 'repeating same slab/fade skips render');
+
+        // Crossed inputs normalize to [50.5, 50]; second crossed call sees identical normalized state and skips render
+        rc.setClipSlab(-100, 50);
+        assert.strictEqual(rc.renders.length, 1);
+        assert.strictEqual(rc.clipNear, 50.5);
+        assert.strictEqual(rc.clipFar, 50);
+        rc.setClipSlab(-100, 50);
+        assert.strictEqual(rc.renders.length, 1, 'normalized crossed slab repeat must skip render');
+
+        // Clamped fade normalization: 4 -> 1 draws once, 1 -> 1 draws 0
+        rc.renders.length = 0;
+        rc.setClipFade(4);
+        assert.strictEqual(rc.clipFade, 1);
+        assert.strictEqual(rc.renders.length, 1);
+        rc.setClipFade(1);
+        assert.strictEqual(rc.renders.length, 1, 'clamped fade repeat must skip render');
+
+        // Non-finite / invalid inputs must not mutate or render
+        rc.renders.length = 0;
+        rc.setClipSlab(NaN, 0);
+        rc.setClipSlab(undefined, undefined);
+        rc.setClipFade(null);
+        rc.setClipFade(NaN);
+        assert.strictEqual(rc.clipNear, 50.5);
+        assert.strictEqual(rc.clipFade, 1);
+        assert.strictEqual(rc.renders.length, 0);
+
+        // Camera JSON & validation for [near, far, fade] | null and [null, null, fade]
+        assert.strictEqual(rc.validCamera({
+            v: 1,
+            rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            clip: { near: 10, far: -10, fade: 0.2 },
+        }), false, 'object-form clip must be rejected');
+        assert.strictEqual(rc.validCamera({
+            v: 1,
+            rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            clip: [10, null, 0.2],
+        }), true, '[number, null, fade] clears slab cleanly instead of coercing null to 0');
+        assert.strictEqual(rc.validCamera({
+            v: 1,
+            rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            clip: [null, null, 0.35],
+        }), true, '[null, null, fade] is valid');
+        assert.strictEqual(rc.validCamera({
+            v: 1,
+            rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            clip: ['bad', null, 0.2],
+        }), false, 'non-numeric entry beside null must be rejected');
+
+        assert.strictEqual(rc.setCamera({
+            v: 1,
+            rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            zoom: 1.5,
+            ortho: 0.5,
+            clip: [null, null, 0.35],
+        }, { animate: false }), true);
+        assert.strictEqual(rc.clipNear, null);
+        assert.strictEqual(rc.clipFar, null);
+        assert.strictEqual(rc.clipFade, 0.35);
+        assert.strictEqual(rc.getCamera().clip, null);
+    }
+
     console.log('PASS onCameraChange silent suppression, M6/H5/L6 checks, worldToScreen & opt-in persistence');
     console.log('camera_state: ok');
 })();

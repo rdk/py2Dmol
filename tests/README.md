@@ -112,6 +112,7 @@ scripts and the by-hand demonstrations; on anything else it is a question.
 | `cartoon_station.js` | node | WHAT A RIBBON STATION IS, pinned as an invariant. |
 | `chain_order.js` | node | A FILE'S CHAINS ARE DRAWN IN THE FILE'S ORDER. |
 | `chainbreak_hysteresis.py` | gpu | A pair breathing across the chain-break distance does not cut the ribbon. |
+| `clip_sync_draws_browser.py` | gpu | Clip-sync draw count and staged embed host-interface checks in headless WebGL2. |
 | `colab.py` | ui | COLAB PUTS EVERY CELL OUTPUT IN ITS OWN IFRAME, and that is the whole test. |
 | `colour_cache.py` | gpu | THE SEGMENT COLOURS DO NOT READ A COORDINATE, SO A FRAME STEP NEED NOT |
 | `colour_centre.py` | ui | A colour belongs to a residue, so its band is centred on that residue. |
@@ -162,6 +163,7 @@ scripts and the by-hand demonstrations; on anything else it is a question.
 | `heatmap_resolve.js` | node | Which frame's map the panel shows, when the drawn frame has none of its own. |
 | `heatmap_visibility.py` | ui | A PAE box is a selection like any other, and survives like one. |
 | `hidden_reload.py` | ui | Everything switched off is a state you can come back from. |
+| `host_interface.js` | node | Verify package.json types, downstream TS compilation against types/py2dmol.embed.d.ts, and staged embed exports. |
 | `hover_echo.py` | ui | A rebuilt sequence strip forgets the hover; a copy does not echo. |
 | `index.py` | node | Every probe in this directory must be findable from tests/README.md. |
 | `interaction.js` | node | Gesture-degrade tests for core/mol.js: the outline drop during a gesture, |

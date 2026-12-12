@@ -55,31 +55,75 @@ function _normAspectInput(raw) {
     return { ok: true, value: [ax, ay] };
 }
 
+function _normFiniteNum(v) {
+    if (v === null || v === undefined || typeof v === 'boolean') return NaN;
+    if (typeof v === 'string' && v.trim() === '') return NaN;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : NaN;
+}
+
+function _normClipFade(v, fallback) {
+    if (v === undefined || v === null) return fallback;
+    const n = _normFiniteNum(v);
+    if (!Number.isFinite(n)) return NaN;
+    return _clamp01(n);
+}
+
 function _normClipInput(cam) {
     if (cam.clip !== undefined) {
-        if (cam.clip === null) return { ok: true, value: null };
-        if (!Array.isArray(cam.clip) || cam.clip.length < 2) return { ok: false, value: null };
-        const n = Number(cam.clip[0]), f = Number(cam.clip[1]);
-        const fade = cam.clip.length >= 3 && cam.clip[2] !== undefined && cam.clip[2] !== null
-            ? Number(cam.clip[2]) : 0.1;
-        if (!Number.isFinite(n) || !Number.isFinite(f) || !Number.isFinite(fade) || !(n > f)
-            || Math.abs(n) > 1e7 || Math.abs(f) > 1e7) {
-            return { ok: false, value: null };
+        if (cam.clip === null) return { ok: true, value: null, fade: undefined };
+        if (!Array.isArray(cam.clip) || cam.clip.length < 2 || cam.clip.length > 3) {
+            return { ok: false, value: null, fade: undefined };
         }
-        return { ok: true, value: [n, f, _clamp01(fade)] };
-    }
-    if (cam.clipNear !== undefined || cam.clipFar !== undefined) {
-        if (cam.clipNear === null || cam.clipFar === null) return { ok: true, value: null };
-        const n = Number(cam.clipNear), f = Number(cam.clipFar);
-        const fade = typeof cam.clipFade === 'number' && Number.isFinite(cam.clipFade)
-            ? _clamp01(cam.clipFade) : 0.1;
+        const rawNear = cam.clip[0];
+        const rawFar = cam.clip[1];
+        const fade = _normClipFade(cam.clip.length >= 3 ? cam.clip[2] : undefined, 0.1);
+        if (!Number.isFinite(fade)) return { ok: false, value: null, fade: undefined };
+        if (rawNear === null || rawFar === null) {
+            const other = rawNear === null ? rawFar : rawNear;
+            if (other !== null) {
+                const nOther = _normFiniteNum(other);
+                if (!Number.isFinite(nOther) || Math.abs(nOther) > 1e7) {
+                    return { ok: false, value: null, fade: undefined };
+                }
+            }
+            const explicitFade = (cam.clip.length >= 3 && cam.clip[2] !== undefined && cam.clip[2] !== null) ? fade : undefined;
+            return { ok: true, value: null, fade: explicitFade };
+        }
+        const n = _normFiniteNum(rawNear), f = _normFiniteNum(rawFar);
         if (!Number.isFinite(n) || !Number.isFinite(f) || !(n > f)
             || Math.abs(n) > 1e7 || Math.abs(f) > 1e7) {
-            return { ok: false, value: null };
+            return { ok: false, value: null, fade: undefined };
         }
-        return { ok: true, value: [n, f, fade] };
+        return { ok: true, value: [n, f, fade], fade };
     }
-    return { ok: true, value: undefined };
+    if (cam.clipNear !== undefined || cam.clipFar !== undefined) {
+        const hasFade = cam.clipFade !== undefined && cam.clipFade !== null;
+        const fade = _normClipFade(cam.clipFade, 0.1);
+        if (hasFade && !Number.isFinite(fade)) return { ok: false, value: null, fade: undefined };
+        if (cam.clipNear === null || cam.clipFar === null) {
+            const other = cam.clipNear === null ? cam.clipFar : cam.clipNear;
+            if (other !== null && other !== undefined) {
+                const nOther = _normFiniteNum(other);
+                if (!Number.isFinite(nOther) || Math.abs(nOther) > 1e7) {
+                    return { ok: false, value: null, fade: undefined };
+                }
+            }
+            return { ok: true, value: null, fade: hasFade ? fade : undefined };
+        }
+        const n = _normFiniteNum(cam.clipNear), f = _normFiniteNum(cam.clipFar);
+        if (!Number.isFinite(n) || !Number.isFinite(f) || !(n > f)
+            || Math.abs(n) > 1e7 || Math.abs(f) > 1e7) {
+            return { ok: false, value: null, fade: undefined };
+        }
+        return { ok: true, value: [n, f, fade], fade };
+    }
+    if (cam.clipFade !== undefined && cam.clipFade !== null) {
+        const fade = _normClipFade(cam.clipFade, 0.1);
+        if (!Number.isFinite(fade)) return { ok: false, value: null, fade: undefined };
+        return { ok: true, value: undefined, fade };
+    }
+    return { ok: true, value: undefined, fade: undefined };
 }
 
 function _validateFallbackRotMat3(M) {
@@ -182,6 +226,8 @@ function validCamera(raw) {
             zoomExplicit,
             orthoExplicit,
             clipExplicit,
+            clipFadeExplicit: clipRes.fade !== undefined,
+            clipFade: clipRes.fade,
             focalLengthExplicit,
         },
         enumerable: false,
@@ -202,7 +248,7 @@ function _cameraKey(c) {
         c.aspect ? [f(c.aspect[0]), f(c.aspect[1])].join(',') : 'null',
         f(c.zoom),
         f(c.ortho),
-        c.clip ? [f(c.clip[0]), f(c.clip[1]), f(c.clip[2])].join(',') : 'null',
+        c.clip ? [f(c.clip[0]), f(c.clip[1]), f(typeof c.clip[2] === 'number' ? c.clip[2] : 0.1)].join(',') : 'null',
         c.focalLength ? f(c.focalLength) : 'auto',
     ].join('|');
 }
@@ -240,10 +286,13 @@ function _resolveCameraInputs(renderer, cam, opts) {
     const resolvedZoom = partial.zoomExplicit ? cam.zoom : (keepUnset ? curZoom : cam.zoom);
     const curOrtho = (typeof vs.ortho === 'number' && Number.isFinite(vs.ortho)) ? _clamp01(vs.ortho) : 0.5;
     const resolvedOrtho = partial.orthoExplicit ? cam.ortho : curOrtho;
+    const resolvedClipFade = partial.clipFadeExplicit
+        ? partial.clipFade
+        : (typeof renderer.clipFade === 'number' && Number.isFinite(renderer.clipFade) ? _clamp01(renderer.clipFade) : 0.1);
     const resolvedClip = partial.clipExplicit
-        ? cam.clip
+        ? (cam.clip ? [cam.clip[0], cam.clip[1], cam.clip[2]] : null)
         : ((renderer.clipSlabOn && renderer.clipSlabOn())
-            ? [renderer.clipNear, renderer.clipFar, typeof renderer.clipFade === 'number' ? renderer.clipFade : 0.1]
+            ? [renderer.clipNear, renderer.clipFar, resolvedClipFade]
             : null);
 
     const prevFl = vs.focalLength;
@@ -272,6 +321,7 @@ function _resolveCameraInputs(renderer, cam, opts) {
         ortho: resolvedOrtho,
         focalLength: resolvedFl,
         clip: resolvedClip,
+        clipFade: resolvedClipFade,
         wholeScene: !!(isWholeScene && (!opts || opts.wholeScene !== false)),
     };
 }
@@ -310,16 +360,21 @@ function _syncApplyCamera(renderer, cam, opts) {
             renderer.orthoSlider.value = String(r.ortho);
         }
 
-        if (r.partial.clipExplicit) {
-            renderer.clipAuto = null;
-            if (r.clip) {
-                const MIN = 0.5;
-                renderer.clipNear = Math.max(r.clip[0], r.clip[1] + MIN);
-                renderer.clipFar = Math.min(r.clip[1], renderer.clipNear - MIN);
-                renderer.clipFade = r.clip[2];
-            } else {
-                renderer.clipNear = null;
-                renderer.clipFar = null;
+        if (r.partial.clipExplicit || r.partial.clipFadeExplicit) {
+            if (r.partial.clipExplicit) {
+                renderer.clipAuto = null;
+                if (r.clip) {
+                    const MIN = 0.5;
+                    renderer.clipNear = Math.max(r.clip[0], r.clip[1] + MIN);
+                    renderer.clipFar = Math.min(r.clip[1], renderer.clipNear - MIN);
+                    renderer.clipFade = r.clip[2];
+                } else {
+                    renderer.clipNear = null;
+                    renderer.clipFar = null;
+                    if (r.partial.clipFadeExplicit) renderer.clipFade = r.clipFade;
+                }
+            } else if (r.partial.clipFadeExplicit) {
+                renderer.clipFade = r.clipFade;
             }
             const curObj = renderer.objectsData && renderer.objectsData[renderer.currentObjectName];
             if (curObj && curObj.viewerState) {
@@ -643,7 +698,7 @@ window.py2dmolCamera = { validCamera, computeProjectionBasis, syncCameras };
             const rot = (typeof orthonormalizeSO3 === 'function' ? orthonormalizeSO3(vs.rotation, 0.2) : null)
                 || _cloneMat3(vs.rotation || [[1, 0, 0], [0, 1, 0], [0, 0, 1]]);
             const clip = (this.clipSlabOn && this.clipSlabOn())
-                ? [this.clipNear, this.clipFar, typeof this.clipFade === 'number' ? this.clipFade : 0.1]
+                ? [this.clipNear, this.clipFar, Number.isFinite(this.clipFade) ? _clamp01(this.clipFade) : 0.1]
                 : null;
             const center = (c && Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.z))
                 ? [c.x, c.y, c.z] : null;
