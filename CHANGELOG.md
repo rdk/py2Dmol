@@ -2,6 +2,15 @@
 
 ## Unreleased (py2Dmol-uw)
 
+### New
+
+- **TypeScript host contract in `types/py2dmol.embed.d.ts`.** Ships supported declarations (wired via `package.json` `"types"`) for `show`, `showAsync`, `mountGridAsync`, `syncCameras`, `setClipSlab`, `setClipFade`, `getCamera`, `setCamera`, `exportCameraJSON`, `importCameraJSON`, `batch`, `dispose`, optional `signal?: AbortSignal`, and the exact clip tuple `clip: [number | null, number | null, number] | null`.
+
+### Fixed
+
+- **`setClipSlab(near, far)` and `setClipFade(fade)` skip unchanged renders (PF14).** Both clip setters in `src/parts/clip.js` normalize their inputs (and current values) before checking for changes and return early without calling `render()` when the effective clip state did not change. Camera sync broadcasts that repeat unchanged clip settings inside `batch()` drop from 3 WebGL draws per apply to 1.
+- **Canonical `[near, far, fade] | null` clip validation in `src/parts/camera.js`.** `_normClipInput`, `_resolveCameraInputs`, `_syncApplyCamera`, and `getCamera` reject malformed clip forms (including objects and non-finite entries beside `null`) and preserve `[null, null, fade]` instead of coercing `null` slab endpoints to `0`.
+
 ### Breaking
 
 **Live notebook updates use `frame_colors_patch` and mailbox `data-seq`.**
