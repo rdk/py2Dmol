@@ -36,7 +36,7 @@ fi
 # The checkout this copy was made from: the sibling checkouts are beside it.
 REAL_ROOT="$PY2DMOL_STAGE_OF"
 
-echo "[1/7] Typography & cursor hygiene"
+echo "[1/8] Typography & cursor hygiene"
 python3 - <<'PY'
 import pathlib, re, sys
 
@@ -71,22 +71,62 @@ if bad:
 print("  hygiene: ok")
 PY
 
-echo "[2/7] Bundle manifest check"
+echo "[2/8] Bundle manifest check"
 python3 tools/bundle.py check
 
 # Before anything loads a bundle: the bundles in this staged copy were built
 # from its sources a moment ago. This is the cheap proof that they were, and
 # that nothing changed the sources since.
-echo "[3/7] Bundles under test: built from these sources"
+echo "[3/8] Bundles under test: built from these sources"
 python3 tools/bundle.py verify --fast
 
-echo "[4/7] BinaryCIF decoder: the committed file is the recorded one"
+echo "[4/8] Bundle free-variable check"
+if [ "$FAST" -eq 1 ]; then
+  FREE_TARGETS="$(python3 - "$REAL_ROOT" <<'PY'
+import os, subprocess, sys
+sys.path.insert(0, os.path.join(os.getcwd(), "tools"))
+import bundle
+
+repo = sys.argv[1]
+changed = set()
+r = subprocess.run(["git", "-C", repo, "status", "--porcelain"], capture_output=True, text=True)
+if r.returncode == 0:
+    for line in r.stdout.splitlines():
+        path = line[3:].split(" -> ")[-1].strip()
+        if path:
+            changed.add(path)
+if not changed:
+    r2 = subprocess.run(["git", "-C", repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"], capture_output=True, text=True)
+    if r2.returncode == 0:
+        changed.update(line.strip() for line in r2.stdout.splitlines() if line.strip())
+
+if any(p in ("tools/free_vars.js", "tools/bundle.py", "tools/check.sh") for p in changed):
+    targets = list(bundle.BUNDLES)
+else:
+    js_changed = {p for p in changed if p.endswith(".js") and p.startswith("src/")}
+    if js_changed:
+        targets = [t for t in bundle.BUNDLES if js_changed & set(bundle.bundle_paths(t))]
+    else:
+        targets = []
+print(",".join(targets))
+PY
+)"
+  if [ -n "$FREE_TARGETS" ]; then
+    node tools/free_vars.js --bundles --targets "$FREE_TARGETS"
+  else
+    echo "  (no src/*.js or tool changes in fast mode; full gate scans all 5 bundles)"
+  fi
+else
+  node tools/free_vars.js --bundles
+fi
+
+echo "[5/8] BinaryCIF decoder: the committed file is the recorded one"
 python3 tools/sync_bcif_lite.py verify
 
-echo "[5/7] Packaging check"
+echo "[6/8] Packaging check"
 python3 tests/packaging.py
 
-echo "[6/7] Node unit & parity tests"
+echo "[7/8] Node unit & parity tests"
 node tests/bundles.js
 node tests/surface_mesher.js
 node tests/worker_pool.js
@@ -96,12 +136,12 @@ node tests/bcif.js
 if [ "$FAST" -eq 1 ]; then node tests/loaders.js --fast; else node tests/loaders.js; fi
 
 if [ "$FAST" -eq 0 ]; then
-  echo "[7/7] Headless WebGL2 browser checks"
+  echo "[8/8] Headless WebGL2 browser checks"
   python3 tests/layers_browser.py
   python3 tests/showcase_sync_browser.py
   python3 tests/lifetime_browser.py
 else
-  echo "[7/7] Headless WebGL2 browser checks (skipped via --fast)"
+  echo "[8/8] Headless WebGL2 browser checks (skipped via --fast)"
 fi
 
 if [ "$BENCH" -eq 1 ]; then

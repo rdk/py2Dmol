@@ -11904,9 +11904,12 @@ function viewSpanOf(renderer, canFast) {
         || (renderer.objectsData && renderer.objectsData[renderer.currentObjectName]);
     let c = renderer.viewerState.center;
     if (!c && renderer._computeViewCentre) c = renderer._computeViewCentre(o);
+    const fallbackExtent = (renderer.viewerState && renderer.viewerState.extent > 0)
+        ? renderer.viewerState.extent
+        : ((o && o.maxExtent > 0) ? o.maxExtent : 30.0);
     const half = renderer._viewHalfSpan
         ? renderer._viewHalfSpan(o)
-        : { x: extent, y: extent };
+        : { x: fallbackExtent, y: fallbackExtent };
     const res = { centre: c ? [c.x, c.y, c.z] : [0, 0, 0], half };
     if (canFast && !renderer.shownObjects && !(renderer.overlayState && renderer.overlayState.enabled)) {
         const rawO = renderer.objectsData && renderer.objectsData[renderer.currentObjectName];
