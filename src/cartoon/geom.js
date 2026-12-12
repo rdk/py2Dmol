@@ -3250,9 +3250,16 @@ function paperTile(renderer) {
         // clustered thing, a couple of pixels across.
         const lerp = (a, b, t) => a + (b - a) * t;
         const smooth = (t) => t * t * (3 - 2 * t);
+        // Seeded locally so the tile stays identical regardless of mount order
+        // or external calls to Math.random().
+        let rngState = 0x12345678;
+        const nextRand = () => {
+            rngState = (Math.imul(1664525, rngState) + 1013904223) >>> 0;
+            return rngState / 4294967296;
+        };
         const mkOctave = (G) => {
             const g = new Float32Array(G * G);
-            for (let i = 0; i < G * G; i++) g[i] = Math.random();
+            for (let i = 0; i < G * G; i++) g[i] = nextRand();
             return (x, y) => {
                 const gx = (x / TS) * G;
                 const gy = (y / TS) * G;
