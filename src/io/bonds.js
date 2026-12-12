@@ -42,6 +42,7 @@
  * named takes `fallback`, which is the caller's own flat cutoff - so a table
  * miss is exactly the behaviour there was before the table.
  */
+function _py2dmolInitBonds() {
 function bondMaxFor(elem1, elem2, fallback) {
     const e1 = (elem1 || '').toUpperCase();
     const e2 = (elem2 || '').toUpperCase();
@@ -72,7 +73,7 @@ const BOND_MAX_BY_PAIR = {
     // altogether and C-Br at 1.94 is inside it by 0.06.
     'C-F': 1.6,   // Single: 1.35
     'C-CL': 2.0,  // Single: 1.77
-    'C-BR': 2.2,  // Single: 1.94
+    'BR-C': 2.2,  // Single: 1.94
     'C-I': 2.4,   // Single: 2.14
     'C-SE': 2.2,  // Single: 1.95
     'SE-SE': 2.6, // Single: 2.33
@@ -80,11 +81,12 @@ const BOND_MAX_BY_PAIR = {
     // Metal-ligand bonds (typically longer). NOT the same thing as
     // coordination, which is deliberately not drawn - see _struct_conn's
     // `metalc` in CLAUDE.md; these are for a metal genuinely bonded inside a
-    // ligand group.
+    // ligand group. Keys must stay sorted (a <= b) because bondMaxFor sorts
+    // the pair before lookup.
     'C-FE': 2.5, 'C-ZN': 2.5, 'C-MG': 2.5, 'C-CA': 2.8,
-    'N-FE': 2.5, 'N-ZN': 2.5, 'N-MG': 2.5, 'N-CA': 2.8,
-    'O-FE': 2.5, 'O-ZN': 2.5, 'O-MG': 2.5, 'O-CA': 2.8,
-    'S-FE': 2.8, 'S-ZN': 2.8, 'S-MG': 2.8, 'S-CA': 3.0,
+    'FE-N': 2.5, 'N-ZN': 2.5, 'MG-N': 2.5, 'CA-N': 2.8,
+    'FE-O': 2.5, 'O-ZN': 2.5, 'MG-O': 2.5, 'CA-O': 2.8,
+    'FE-S': 2.8, 'S-ZN': 2.8, 'MG-S': 2.8, 'CA-S': 3.0,
 };
 
 /** The largest entry, for a caller that needs one prefilter distance. */
@@ -247,3 +249,23 @@ function fillLigandBonds(groups, byChain, bonds, n, dist2, rule, emit) {
         }
     }
 }
+
+return {
+    bondMaxFor,
+    BOND_MAX_BY_PAIR,
+    BOND_MAX_ANY,
+    ligandBondRule,
+    ligandBondCover,
+    fillLigandBonds,
+};
+}
+
+const _py2dmolBondsApi = _py2dmolInitBonds();
+const {
+    bondMaxFor,
+    BOND_MAX_BY_PAIR,
+    BOND_MAX_ANY,
+    ligandBondRule,
+    ligandBondCover,
+    fillLigandBonds,
+} = _py2dmolBondsApi;

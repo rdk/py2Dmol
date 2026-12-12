@@ -9,6 +9,9 @@
 
 ### Breaking
 
+**Operator-product assembly copies use `A|2*3` naming on both threads (`A1`, `L9`).**
+For Cartesian operator products such as `(2)(3)`, `expandOperExpr_light` no longer reverses the operator sequence before building the copy suffix: both main and worker threads apply rightmost operator `3` first and `2` second (`composeBiounitOperations`), and name the resulting copy chain `A|2*3` instead of `A|3*2`. Operator sequences containing an ID missing from `_pdbx_struct_oper_list` are skipped on both threads instead of substituting operator `'1'`. Any selector written against main-thread `A|3*2` copy names should switch to `A|2*3`.
+
 **`NotebookPublisher` emits strictly +1 monotonic `seq` values and commits cursors only after delivery.**
 Previously in `persistence=True` mode, `viewer.py` incremented `_live_seq` once before building the wire payload and a second time inside `_emit_to_output()`, skipping every even sequence number (1, 3, 5...). Sequence numbers now increment by +1 per operation (`append`, `replace-last`, `replace-all`, `metadata-patch`), and `seq` plus delivery cursors (`_sent_frame_count`, `_sent_metadata`, `_dirty_frame_colors`, viewer settings, and plugin state) advance only after emission succeeds. Failed emissions preserve the pending operation for exact-`seq` retry, and duplicate retries of an already-committed `seq` are idempotent no-ops. Note: legacy v2.0 saved state files, nested numeric PAEs, flat byte arrays, and saved notebooks with `frame_colors` or missing `data-seq` continue to load unchanged.
 
@@ -103,6 +106,9 @@ change the decoder, fix it in bcif-lite, then run
 `python3 tools/sync_bcif_lite.py sync --ref <tag>`.
 
 ### Fixed
+
+**One shared post-tokeniser structure converter across main and worker threads (`A1`, `L6`, `L8`, `L9`, `L10`, `PF7`, `PF11`).**
+Fast mmCIF, PDB, and BinaryCIF tokenisers now feed one shared post-tokeniser converter (`_py2dmolInitBiounitOps`, `_py2dmolInitStructureStages`, `_py2dmolInitSidechains`, `_py2dmolInitBonds`, and `_py2dmolInitBcifReader`), injected into the Blob Worker in `ensureBlobUrl()` with the worker's duplicate assembly, sidechain, chemistry, and BinaryCIF converter copies removed (`src/io/worker_pool.js`). Multi-row `_pdbx_struct_assembly_gen` blocks scope operators and `seenRT` matrix deduplication strictly to each row's `asym_id_list` (`L8`), sorted `BOND_MAX_BY_PAIR` keys (`'BR-C'`, `'CA-N'`, `'CA-O'`, `'CA-S'`, `'FE-N'`, `'FE-O'`, `'FE-S'`, `'MG-N'`, `'MG-O'`, `'MG-S'`) make all ligand bond cutoffs reachable (`L10`), the worker transfers `disulfideFlat` cleanly to match main-thread `disulfideResidues` across assembly copies (`L6`), and `parseCIFFramesDirect` / `parseBcifFramesDirect` expand multi-operator biological assemblies directly over packed typed/residue arrays without intermediate atom-object copies (`PF11`).
 
 **Viewers own and cleanly release their resources across embed, notebook, panels, and scheduler (`A2`).**
 `dispose()` and viewer unmount paths now release the scheduler's `_urgentList`/`_bgSpinList` and `boxMap` entries, cancel pending panel rAFs/timers/observers (`heatmap`, `scatter`, `plddt`, `seq`, `msa`, `slots`), clean refcounted embed/selection stylesheets, and guard host DOM and `window.py2dmol_configs` cleanup by viewer identity. In notebook mode, per-viewer `MutationObserver` instances are replaced by a singleton per-document page hub that routes mailbox updates in O(1) and auto-disposes removed viewer outputs (PF17).

@@ -114,15 +114,8 @@ const EXPECTED = {
     '3PTB': { '*': { positions: 233, copyNames: [], links: 0, drawn: 9, disulfides: 6 } },
 };
 
-// WHAT STILL DIFFERS, AND WHICH PACKET ENDS IT. `*` matches anything. Each
-// row is one row of the loader comparison table (refactoring plan, frames
-// note, "The two loaders compared"), by its finding.
-const EXPECTED_FAILURES = [
-    // L6: the worker carries no disulfide declaration at all.
-    { fixture: '1FBL', format: '*', options: '*', check: 'disulfide parity', packet: 'A1', finding: 'L6' },
-    { fixture: '3PTB', format: '*', options: '*', check: 'disulfide parity', packet: 'A1', finding: 'L6' },
-    { fixture: '4INS', format: '*', options: 'asym', check: 'disulfide parity', packet: 'A1', finding: 'L6' },
-];
+// Every fixture and option set must match with zero expected failures.
+const EXPECTED_FAILURES = [];
 
 // ---------------------------------------------------------------------------
 // The realm: a bundle (or the sources) over a stub page, with a Worker that
@@ -733,6 +726,206 @@ function runJobs(jobs, o) {
     });
 }
 
+// ---------------------------------------------------------------------------
+// A1 checks: L8 multi-row assembly generators, L9 operator products and unknown
+// operator skipping, and L10 bond-length table key ordering + distance ligand.
+// ---------------------------------------------------------------------------
+async function runA1Checks(bundlePath, useSources) {
+    const base = zlib.gunzipSync(fs.readFileSync(path.join(FIXTURE_DIR, '1fbl.cif.gz'))).toString('utf8');
+    const genItems = /_pdbx_struct_assembly_gen\.assembly_id\s+1\s*\n_pdbx_struct_assembly_gen\.oper_expression\s+1,2\s*\n_pdbx_struct_assembly_gen\.asym_id_list\s+A,B,C,D,E,F,G,H,I\s*\n/;
+    const opTwoEnd = /(161\.1400000000 0\.0000000000 0\.0000000000 1\.0000000000 0\.0000000000 \n)#/;
+    if (!genItems.test(base) || !opTwoEnd.test(base)) {
+        throw new Error('1fbl.cif.gz does not match expected assembly template');
+    }
+    const genLoop = (rows) => 'loop_\n_pdbx_struct_assembly_gen.assembly_id\n_pdbx_struct_assembly_gen.oper_expression\n'
+        + '_pdbx_struct_assembly_gen.asym_id_list\n' + rows.map((r) => '1 ' + r[0] + ' ' + r[1]).join('\n') + '\n';
+    const withRows = (rows) => base.replace(genItems, genLoop(rows));
+    const withProduct = (expr) => withRows([[expr, 'A']]).replace(opTwoEnd,
+        "$13 'translation' . . 1 0 0 100.0 0 1 0 0.0 0 0 1 0.0\n#");
+    const uniqueCopies = (f) => [...new Set(Array.from(f.chains || []))];
+    const centroidOf = (f) => {
+        const n = positionCount(f);
+        let sx = 0, sy = 0, sz = 0;
+        for (let i = 0; i < n; i++) {
+            const p = (f.coordsFlat && f.coordsFlat.length)
+                ? [f.coordsFlat[3 * i], f.coordsFlat[3 * i + 1], f.coordsFlat[3 * i + 2]]
+                : f.coords[i];
+            sx += p[0]; sy += p[1]; sz += p[2];
+        }
+        return [sx / n, sy / n, sz / n];
+    };
+
+    const { ctx, replies } = makeRealm(bundlePath, useSources);
+    const api = ctx.py2Dmol;
+    const W = ctx.py2dmolWorkers;
+    const rule = ligandRuleFrom(ctx);
+    const failures = [];
+    let checks = 0;
+
+    const runParity = async (label, input, expect, extraCheck) => {
+        const A = Array.from(api.framesFromText(input, {}));
+        const before = W.getStats();
+        replies.length = 0;
+        const B = Array.from(await api.framesFromTextAsync(input, {}));
+        const after = W.getStats();
+        const res = compareCase(rule, expect, A, B, { before, after, replies: replies.slice() });
+        for (const ch of res.checks) {
+            checks++;
+            if (!ch.ok) failures.push(label + ': ' + ch.check + ': ' + ch.detail);
+        }
+        if (extraCheck) {
+            const msg = extraCheck(A[0], B[0]);
+            checks++;
+            if (msg) failures.push(label + ': ' + msg);
+        }
+    };
+
+    // L8 rows_a: op 1 on A-I; op 2 on B,C -> 402 positions, adding B|2 and C|2
+    await runParity(
+        'L8 rows_a',
+        withRows([['1', 'A,B,C,D,E,F,G,H,I'], ['2', 'B,C']]),
+        { positions: 402, copyNames: ['B|2', 'C|2'], links: 0, drawn: 27, disulfides: 0 },
+        (fm, fw) => {
+            const want = 'A B C D E F G H B|2 C|2';
+            const gm = uniqueCopies(fm).join(' ');
+            const gw = uniqueCopies(fw).join(' ');
+            if (gm !== want || gw !== want) return 'copies main=' + gm + ', worker=' + gw + ', expected=' + want;
+            return null;
+        }
+    );
+
+    // L8 rows_b: op 1 on A; ops 1,2 on B-I -> 433 positions (A once, B..H twice)
+    await runParity(
+        'L8 rows_b',
+        withRows([['1', 'A'], ['1,2', 'B,C,D,E,F,G,H,I']]),
+        { positions: 433, copyNames: ['B|2', 'C|2', 'D|2', 'E|2', 'F|2', 'G|2', 'H|2'], links: 0, drawn: 54, disulfides: 0 },
+        (fm, fw) => {
+            const want = 'A B C D E F G H B|2 C|2 D|2 E|2 F|2 G|2 H|2';
+            const gm = uniqueCopies(fm).join(' ');
+            const gw = uniqueCopies(fw).join(' ');
+            if (gm !== want || gw !== want) return 'copies main=' + gm + ', worker=' + gw + ', expected=' + want;
+            return null;
+        }
+    );
+
+    // L9 product: (2)(3) on A -> applies 3 first then 2, named A|2*3 on both threads
+    const asym = api.framesFromText(base, { biounit: false })[0];
+    let ax = 0, ay = 0, az = 0, an = 0;
+    for (let i = 0; i < asym.coords.length; i++) {
+        if (asym.chains[i] === 'A') {
+            ax += asym.coords[i][0]; ay += asym.coords[i][1]; az += asym.coords[i][2]; an++;
+        }
+    }
+    const cAx = ax / an, cAy = ay / an, cAz = az / an;
+    const pdbxCentroid = [-cAx - 100 + 161.14, -cAy + 161.14, cAz];
+    await runParity(
+        'L9 product (2)(3)',
+        withProduct('(2)(3)'),
+        { positions: 367, copyNames: ['A|2*3'], links: 0, drawn: 0, disulfides: 0 },
+        (fm, fw) => {
+            const cm = uniqueCopies(fm).join(' ');
+            const cw = uniqueCopies(fw).join(' ');
+            if (cm !== 'A|2*3' || cw !== 'A|2*3') return 'copy names main=' + cm + ', worker=' + cw + ', expected=A|2*3';
+            for (const [who, f] of [['main', fm], ['worker', fw]]) {
+                const c = centroidOf(f);
+                const d = Math.hypot(c[0] - pdbxCentroid[0], c[1] - pdbxCentroid[1], c[2] - pdbxCentroid[2]);
+                if (d >= 0.5) return who + ' centroid mismatch (' + c.map((v) => v.toFixed(2)).join(',') + '), dist=' + d.toFixed(3);
+            }
+            return null;
+        }
+    );
+
+    // L9 unknown operator IDs missing from _pdbx_struct_oper_list are skipped on both threads
+    await runParity(
+        'L9 unknown op 2,99',
+        withRows([['2,99', 'A,B,C,D,E,F,G,H,I']]),
+        { positions: 400, copyNames: ['A|2'], links: 0, drawn: 27, disulfides: 0 },
+        (fm, fw) => {
+            const want = 'A|2 B|2 C|2 D|2 E|2 F|2 G|2 H|2';
+            const cm = uniqueCopies(fm).join(' ');
+            const cw = uniqueCopies(fw).join(' ');
+            if (cm !== want || cw !== want) return 'copies main=' + cm + ', worker=' + cw + ', expected=' + want;
+            return null;
+        }
+    );
+    await runParity(
+        'L9 unknown op 1,99',
+        withRows([['1,99', 'A,B,C,D,E,F,G,H,I']]),
+        { positions: 400, copyNames: [], links: 0, drawn: 27, disulfides: 1 }
+    );
+    await runParity(
+        'L9 unknown op in product 1,(2)(99)',
+        withRows([['1,(2)(99)', 'A,B,C,D,E,F,G,H,I']]),
+        { positions: 400, copyNames: [], links: 0, drawn: 27, disulfides: 1 }
+    );
+    await runParity(
+        'L9 all-unknown op 99',
+        withRows([['99', 'A,B,C,D,E,F,G,H,I']]),
+        { positions: 400, copyNames: [], links: 0, drawn: 27, disulfides: 1 }
+    );
+
+    // L10: every key a-b in BOND_MAX_BY_PAIR has a <= b, and distance bonding uses sorted keys
+    {
+        const table = vm.runInContext('typeof BOND_MAX_BY_PAIR !== "undefined" ? BOND_MAX_BY_PAIR : null', ctx);
+        let pairTable = table;
+        if (!pairTable) {
+            const side = {};
+            vm.createContext(side);
+            vm.runInContext(fs.readFileSync(path.join(ROOT, 'src/io/bonds.js'), 'utf8'), side, { filename: 'src/io/bonds.js' });
+            pairTable = vm.runInContext('BOND_MAX_BY_PAIR', side);
+        }
+        const keys = Object.keys(pairTable || {});
+        checks++;
+        if (!keys.length) {
+            failures.push('L10 table: BOND_MAX_BY_PAIR is empty or missing');
+        } else {
+            const unsorted = keys.filter((k) => {
+                const parts = k.split('-');
+                return parts.length !== 2 || parts[0] > parts[1];
+            });
+            if (unsorted.length) {
+                failures.push('L10 table: unsorted keys unreachable in bondMaxFor: ' + unsorted.join(', '));
+            }
+        }
+
+        // Synthetic ligand-by-distance fixture requiring BR-C (2.2), FE-N (2.5), MG-O (2.5), CA-S (3.0)
+        // at distances strictly above the 2.0 A flat cutoff and below each pair's table cutoff.
+        const l10Cif = [
+            'data_L10_DIST', '#', 'loop_',
+            '_atom_site.group_PDB', '_atom_site.id', '_atom_site.type_symbol', '_atom_site.label_atom_id',
+            '_atom_site.label_comp_id', '_atom_site.label_asym_id', '_atom_site.label_seq_id',
+            '_atom_site.Cartn_x', '_atom_site.Cartn_y', '_atom_site.Cartn_z',
+            '_atom_site.B_iso_or_equiv', '_atom_site.pdbx_PDB_model_num',
+            'HETATM 1 C C1 L10 A 1 0.000 0.000 0.000 50.0 1',
+            'HETATM 2 BR BR1 L10 A 1 2.100 0.000 0.000 50.0 1',
+            'HETATM 3 N N1 L10 A 1 0.000 10.000 0.000 50.0 1',
+            'HETATM 4 FE FE1 L10 A 1 2.300 10.000 0.000 50.0 1',
+            'HETATM 5 O O1 L10 A 1 0.000 20.000 0.000 50.0 1',
+            'HETATM 6 MG MG1 L10 A 1 2.300 20.000 0.000 50.0 1',
+            'HETATM 7 S S1 L10 A 1 0.000 30.000 0.000 50.0 1',
+            'HETATM 8 CA CA1 L10 A 1 2.700 30.000 0.000 50.0 1',
+            '#',
+        ].join('\n') + '\n';
+        await runParity(
+            'L10 ligand-by-distance',
+            l10Cif,
+            { positions: 8, copyNames: [], links: 0, drawn: 4, disulfides: 0 },
+            (fm, fw) => {
+                for (const [who, f] of [['main', fm], ['worker', fw]]) {
+                    const drawn = drawnBonds(rule, f, f);
+                    for (const pair of ['0-1', '2-3', '4-5', '6-7']) {
+                        if (!drawn.has(pair)) return who + ' missing L10 ligand bond ' + pair + ' (got ' + [...drawn].join(',') + ')';
+                    }
+                }
+                return null;
+            }
+        );
+    }
+
+    if (W.terminate) W.terminate();
+    return { checks, failures };
+}
+
 async function main() {
     const o = parseArgs(process.argv.slice(2));
     if (o.child) {
@@ -812,6 +1005,11 @@ async function main() {
             if (lines.length) console.log('  ' + tag + ' (' + timing + ')\n' + lines.join('\n'));
             else if (o.verbose) console.log('  ' + tag + ' (' + timing + '): every check agrees');
         }
+    }
+    if (!o.only.length) {
+        const a1 = await runA1Checks(o.bundle, o.sources);
+        pass += (a1.checks - a1.failures.length);
+        for (const f of a1.failures) failures.push(f);
     }
     if (full) {
         for (const m of EXPECTED_FAILURES) {
