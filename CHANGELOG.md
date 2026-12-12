@@ -5,11 +5,7 @@
 ### New
 
 - **TypeScript host contract in `types/py2dmol.embed.d.ts`.** Ships supported declarations (wired via `package.json` `"types"`) for `show`, `showAsync`, `mountGridAsync`, `syncCameras`, `setClipSlab`, `setClipFade`, `getCamera`, `setCamera`, `exportCameraJSON`, `importCameraJSON`, `batch`, `dispose`, optional `signal?: AbortSignal`, and the exact clip tuple `clip: [number | null, number | null, number] | null`.
-
-### Fixed
-
-- **`setClipSlab(near, far)` and `setClipFade(fade)` skip unchanged renders (PF14).** Both clip setters in `src/parts/clip.js` normalize their inputs (and current values) before checking for changes and return early without calling `render()` when the effective clip state did not change. Camera sync broadcasts that repeat unchanged clip settings inside `batch()` drop from 3 WebGL draws per apply to 1.
-- **Canonical `[near, far, fade] | null` clip validation in `src/parts/camera.js`.** `_normClipInput`, `_resolveCameraInputs`, `_syncApplyCamera`, and `getCamera` reject malformed clip forms (including objects and non-finite entries beside `null`) and preserve `[null, null, fade]` instead of coercing `null` slab endpoints to `0`.
+- **`AbortSignal` support and `SurfaceMeshCache` telemetry (`A2`, `A3`).** `showAsync()`, `mountGridAsync()`, and `framesFromTextAsync()` accept `{ signal?: AbortSignal }` and immediately terminate superseded/aborted worker parses (`worker_pool.js` PF18); `window.py2dmolSurfaceCache` / `surfaceMeshCacheStats()` / `configureSurfaceMeshCache()` expose the unified pending+finished mesh cache and byte budget.
 
 ### Breaking
 
@@ -107,6 +103,15 @@ change the decoder, fix it in bcif-lite, then run
 `python3 tools/sync_bcif_lite.py sync --ref <tag>`.
 
 ### Fixed
+
+**Viewers own and cleanly release their resources across embed, notebook, panels, and scheduler (`A2`).**
+`dispose()` and viewer unmount paths now release the scheduler's `_urgentList`/`_bgSpinList` and `boxMap` entries, cancel pending panel rAFs/timers/observers (`heatmap`, `scatter`, `plddt`, `seq`, `msa`, `slots`), clean refcounted embed/selection stylesheets, and guard host DOM and `window.py2dmol_configs` cleanup by viewer identity. In notebook mode, per-viewer `MutationObserver` instances are replaced by a singleton per-document page hub that routes mailbox updates in O(1) and auto-disposes removed viewer outputs (PF17).
+
+**Unified `SurfaceMeshCache` with complete mesher-input identity, leases, and R7 memoization (`A3`).**
+Pending and finished Gaussian/isosurface builds share one cache (`window.py2dmolSurfaceCache`) with per-`(viewer, slot)` leases, pending publication before worker dispatch, typed-array byte-capped LRU eviction (`64 MiB` / `64 entries` default), and 128-bit digest + exact input equality (`extractGaussianInput` / `extractIsosurfaceInput`). Isosurface grid/point transforms support arbitrary rigid/reflected matrices with outward CCW winding, normalized Gaussian `maxPoints` is forwarded cleanly, dead per-renderer caches are removed, and `_syncSurfaceForCurrentFrame` skips unchanged renders before copying aligned or merged frames (`R7`).
+
+**`setClipSlab(near, far)` and `setClipFade(fade)` skip unchanged renders and validate canonical clip tuples (`A4`, PF14).**
+Both clip setters in `src/parts/clip.js` normalize their inputs (and current values) before checking for changes and return early without calling `render()` when the effective clip state did not change, reducing repeated clip sync broadcasts inside `batch()` from 3 WebGL draws per apply to 1. `_normClipInput`, `_resolveCameraInputs`, `_syncApplyCamera`, and `getCamera` reject malformed clip forms and preserve `[null, null, fade]` instead of coercing `null` slab endpoints to `0`.
 
 **Split Python frame normalization, scene snapshots, and notebook publishing into internal owners (A6).**
 Extracted `py2Dmol/_frame_codec.py` (`FRAME_FIELD_TABLE` with wire spelling, scope, clear/inherit rules, and precision; single-pass input normalization; separate saved/wire decode entry point; and sparse `frame_colors_patch` delta generation), `py2Dmol/_scene_snapshot.py` (snapshot projection for `save_state` and static HTML bootstrap plus validated temporary-scene decode preserving destination `viewer_id` and notebook handles), and `py2Dmol/_notebook_publisher.py` (`NotebookPublisher` explicit operations `append`, `replace-last`, `replace-all`, and `metadata-patch`, post-emission cursor advance, idempotent retries, Q4 replace-last in both persistence modes, and flat U6 coloured stream byte/time scaling). `py2Dmol/viewer.py` delegates these responsibilities to the three owner modules without altering public signatures or notebook BroadcastChannel wire messages.
