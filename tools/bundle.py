@@ -942,6 +942,8 @@ def stage(dest):
                  + r.stderr.decode(errors='replace').strip())
     copied = 0
     for rel in dict.fromkeys(n for n in r.stdout.decode('utf-8', 'surrogateescape').split('\0') if n):
+        if rel == 'node_modules' or rel.startswith('node_modules/'):
+            continue
         src = os.path.join(ROOT, rel)
         if not os.path.lexists(src):        # deleted here, not yet in git
             continue
@@ -954,8 +956,10 @@ def stage(dest):
         copied += 1
     if not copied:
         sys.exit(f'stage: git lists no files in {ROOT}')
-    if os.path.isdir(os.path.join(ROOT, 'node_modules')):
-        os.symlink(os.path.join(ROOT, 'node_modules'), os.path.join(dest, 'node_modules'))
+    nm_src = os.path.join(ROOT, 'node_modules')
+    nm_dst = os.path.join(dest, 'node_modules')
+    if os.path.isdir(nm_src) and not os.path.lexists(nm_dst):
+        os.symlink(os.path.realpath(nm_src), nm_dst)
     # `release` in the copy writes its bundles and RECORD. It also regenerates
     # dev.html, which is not a release artefact: `check` must see the copy's own,
     # or a dev.html left stale here would pass the gate.

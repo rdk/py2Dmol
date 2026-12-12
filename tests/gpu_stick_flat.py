@@ -27,8 +27,8 @@ import http.server, json, os, re, shutil, socketserver, subprocess, sys, threadi
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from probe_js import HELPERS_BLIT, DEADLINE, check_js  # noqa: E402
 
-ROOT = "/Users/mini/Documents/GitHub/py2Dmol"
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+import cdp  # noqa: E402
 PROBE = os.path.join(ROOT, "_gpustickflat.html")
 FILE = sys.argv[1] if len(sys.argv) > 1 else "6MRR.cif"
 
@@ -125,10 +125,7 @@ socketserver.ThreadingTCPServer.allow_reuse_address = True
 httpd = socketserver.ThreadingTCPServer(("127.0.0.1", 9305), H)
 httpd.daemon_threads = True
 threading.Thread(target=httpd.serve_forever, daemon=True).start()
-p = subprocess.Popen([CHROME, "--headless=new", "--user-data-dir=/tmp/py2dmol-gpustickflat",
-                      "--no-first-run", "--window-size=1100,900",
-                      "http://127.0.0.1:9305/_gpustickflat.html?f=" + FILE],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+p, _cdp_prof = cdp.launch_url("http://127.0.0.1:9305/_gpustickflat.html?f=" + FILE, '/tmp/py2dmol-gpustickflat', extra_args=['--window-size=1100,900'])
 # ...WITH ITS OWN BUDGET. Six legs, two structures and a dozen camera flights
 # to wait out: 15 s alone against the shared 30, which the parallel UI lane
 # doubles often enough to fail as "no result posted" - a timeout wearing a
@@ -139,7 +136,7 @@ while not box and time.time() < end:
 p.kill(); httpd.shutdown()
 try: os.remove(PROBE)
 except OSError: pass
-shutil.rmtree("/tmp/py2dmol-gpustickflat", ignore_errors=True)
+shutil.rmtree(_cdp_prof, ignore_errors=True)
 R = box[0] if box else {"error": "no result posted"}
 if R.get("error"):
     sys.exit("page error: " + R["error"])

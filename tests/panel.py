@@ -31,7 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from probe_js import HELPERS, DEADLINE, check_js  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+import cdp  # noqa: E402
 PROBE = os.path.join(ROOT, '_panel.html')
 PORT = 9726
 
@@ -149,17 +149,13 @@ socketserver.ThreadingTCPServer.request_queue_size = 128
 httpd = socketserver.ThreadingTCPServer(("127.0.0.1", PORT), H)
 httpd.daemon_threads = True
 threading.Thread(target=httpd.serve_forever, daemon=True).start()
-proc = subprocess.Popen(
-    [CHROME, "--headless=new", "--user-data-dir=/tmp/py2dmol-panel",
-     "--no-first-run", "--window-size=1500,1000",
-     f"http://127.0.0.1:{PORT}/_panel.html"],
-    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+proc, _cdp_prof = cdp.launch_url(f"http://127.0.0.1:{PORT}/_panel.html", '/tmp/py2dmol-panel', extra_args=['--window-size=1500,1000'])
 end = time.time() + DEADLINE
 while not box and time.time() < end:
     time.sleep(0.5)
 proc.kill()
 httpd.shutdown()
-shutil.rmtree("/tmp/py2dmol-panel", ignore_errors=True)
+shutil.rmtree(_cdp_prof, ignore_errors=True)
 try:
     os.remove(PROBE)
 except OSError:

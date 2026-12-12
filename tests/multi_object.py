@@ -25,7 +25,7 @@ from probe_js import HELPERS_BLIT, DEADLINE, check_js  # noqa: E402
 import subprocess, sys, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+import cdp  # noqa: E402
 PROBE = os.path.join(ROOT, "_multi_probe.html")
 
 PAGE_JS = """
@@ -1059,23 +1059,18 @@ def main():
     ap.add_argument("--png")
     ap.add_argument("--timeout", type=int, default=180)
     a = ap.parse_args()
-    if not os.path.exists(CHROME):
-        sys.exit("Google Chrome not found at " + CHROME)
     build_probe()
     box = []
     httpd = serve(a.port, box)
     url = (f"http://127.0.0.1:{a.port}/_multi_probe.html?a={a.a}&b={a.b}"
            + ("&png=1" if a.png else ""))
-    proc = subprocess.Popen(
-        [CHROME, "--headless=new", f"--user-data-dir=/tmp/py2dmol-multi-{os.getpid()}",
-         "--no-first-run", "--disable-extensions", "--window-size=1200,1200", url],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc, _cdp_prof = cdp.launch_url(url, f"/tmp/py2dmol-multi-{os.getpid()}", extra_args=['--disable-extensions', '--window-size=1200,1200'])
     deadline = time.time() + min(a.timeout, DEADLINE)
     while not box and time.time() < deadline:
         time.sleep(0.5)
     proc.kill()
     httpd.shutdown()
-    shutil.rmtree(f"/tmp/py2dmol-multi-{os.getpid()}", ignore_errors=True)
+    shutil.rmtree(_cdp_prof, ignore_errors=True)
     try:
         os.remove(PROBE)
     except OSError:

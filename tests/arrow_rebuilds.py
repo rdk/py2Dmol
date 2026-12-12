@@ -50,10 +50,10 @@ every step, which is the decision after it was made. Two earlier versions of
 this measurement reported exactly that and were wrong.
 """
 import json, os, sys, shutil, http.server, socketserver, threading
-sys.path.insert(0, "/Users/mini/Documents/GitHub/py2Dmol/tests")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cdp
 from probe_js import HELPERS
-ROOT = "/Users/mini/Documents/GitHub/py2Dmol"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROBE = os.path.join(ROOT, "_arrowreb.html")
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 FILE = ARGS[0] if ARGS else "_traj_1tim.pdb"

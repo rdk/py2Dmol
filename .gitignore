@@ -26,7 +26,7 @@ implementation_plan.md
 # that are committed; `npx terser` took whatever the registry served that day.
 !/package.json
 !/package-lock.json
-node_modules/
+node_modules
 *.egg-info/
 
 # cartoon test harness output (regenerate with python tests/build.py)

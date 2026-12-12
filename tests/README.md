@@ -103,9 +103,11 @@ scripts and the by-hand demonstrations; on anything else it is a question.
 | `anim_profile.py` | tool | A CPU profile of a trajectory being stepped, aggregated by function. |
 | `arrow_faces_2d.py` | gpu | THE 2D PAINTER DRAWS AN ARROWHEAD'S FACES WHERE THE GPU DOES. |
 | `arrow_rebuilds.py` | gpu | ARROWS NO LONGER MAKE A TRAJECTORY REBUILD, and this is the gate on that. |
+| `bcif.js` | node | THE REAL FILES ARE COMMITTED, SO THE REAL-FILE CHECKS ALWAYS RUN. They used |
 | `bench.js` | tool | Render-time benchmark. Requires tests/out/bench.html (python tests/make_bench.py). |
 | `bleed.py` | tool | Does one amino acid bleed through one helical turn? Worked out, not drawn. |
 | `bundles.js` | node | WHAT EACH SHIPPED BUNDLE PUTS ON THE PAGE, AND WHAT IT MUST NOT. |
+| `camera_state.js` | node | Camera state, SO(3) SLERP/Rodrigues, orient null-endpoint flight & pocket framing tests. |
 | `capture_once.py` | gpu | ONE 2D GEOMETRY PASS PER FRAME, rebuild or not. |
 | `cartoon_station.js` | node | WHAT A RIBBON STATION IS, pinned as an invariant. |
 | `chain_order.js` | node | A FILE'S CHAINS ARE DRAWN IN THE FILE'S ORDER. |
@@ -121,7 +123,7 @@ scripts and the by-hand demonstrations; on anything else it is a question.
 | `covalent_links.js` | node | A COVALENT BOND WHOSE PROTEIN END IS A SIDE-CHAIN ATOM. |
 | `cut_ligands.py` | ui | What an edit leaves behind: the object's LIGAND GROUPS. |
 | `cyclic_bench.js` | node | Score the renderer's secondary structure on CYCLIC peptides. |
-| `cyclic_bench.py` | node | Build the cyclic-peptide secondary-structure benchmark. |
+| `cyclic_bench.py` | tool | Build the cyclic-peptide secondary-structure benchmark. |
 | `cyclic_partner.js` | node | A CYCLIC PEPTIDE BOUND TO SOMETHING ELSE MUST NOT LOSE ITS STRANDS. |
 | `default_object.py` | gpu | Which object a viewer opens on when several arrive together. |
 | `dev_rebuild_light.py` | gpu | The dev page says when the cartoon mesh was rebuilt, and only then. |
@@ -161,13 +163,17 @@ scripts and the by-hand demonstrations; on anything else it is a question.
 | `heatmap_visibility.py` | ui | A PAE box is a selection like any other, and survives like one. |
 | `hidden_reload.py` | ui | Everything switched off is a state you can come back from. |
 | `hover_echo.py` | ui | A rebuilt sequence strip forgets the hover; a copy does not echo. |
+| `index.py` | node | Every probe in this directory must be findable from tests/README.md. |
 | `interaction.js` | node | Gesture-degrade tests for core/mol.js: the outline drop during a gesture, |
 | `junction_math.py` | tool | Geometry of the ligand sticks in the cartoon renderer, derived and checked. |
 | `junction_sp3.py` | tool | Can an sp3 (tetrahedral) junction be mitred the way a planar one is? |
+| `layers_browser.py` | gpu | Headless WebGL2 browser verification for py2Dmol Gaussian Surface, |
+| `lifetime_browser.py` | gpu | What a viewer takes from the page, and gives back: headless WebGL2 checks. |
 | `lift.js` | tool | LIFTING SHIPPED CODE OUT OF THE SOURCE, from however many files it lives in. |
 | `live_python.py` | node | A LIVE add() IN PYTHON COSTS THE SAME AT FRAME 12,000 AS AT 2,000. |
 | `live_stream.py` | ui | A LONG LIVE STREAM COSTS THE SAME PER add() AT FRAME 3,000 AS AT FRAME 500. |
 | `load_work.py` | gpu | WHAT LOADING A STRUCTURE COSTS, IN THINGS DONE RATHER THAN MILLISECONDS. |
+| `loaders.js` | node | ============================================================================ |
 | `math.js` | node | The 3x3 linear algebra that replaced numeric.js. |
 | `minimal_input.py` | ui | The bare minimum: an Nx3 array of CA coordinates and nothing else. |
 | `mixed_sidechains.py` | ui | SHOW, OVER A SELECTION THAT IS NOT ALL ONE KIND OF RESIDUE. |
@@ -230,6 +236,7 @@ scripts and the by-hand demonstrations; on anything else it is a question.
 | `sheet_bench.py` | tool | Fit the peptide table the cartoon rebuilds backbones with, and score the frames. |
 | `sheet_merge.py` | gpu | A GAP IN A SHEET CLOSING MUST NOT LEAVE A LINE ACROSS IT. |
 | `short_peptide.js` | node | A PEPTIDE TOO SHORT TO HAVE A SHAPE IS DRAWN AS WHAT IT IS: A LIGAND. |
+| `showcase_sync_browser.py` | gpu | Headless WebGL2 browser verification for showcase HTML examples & 125Hz synced drags. |
 | `sidechain_chain.js` | node | Side chains, end to end through the WEB APP's own chain: |
 | `sidechain_toggle.py` | ui | Side chains survive the eyes: toggling one object must not strip another's. |
 | `slots.py` | ui | N slots, every view, and nothing paid twice. |
@@ -243,6 +250,7 @@ scripts and the by-hand demonstrations; on anything else it is a question.
 | `ss_every.py` | gpu | HOW OFTEN A MOVING STRUCTURE PAYS FOR ITS SECONDARY STRUCTURE. |
 | `ss_legacy.js` | tool | THE SUPERSEDED C-ALPHA-ONLY SECONDARY STRUCTURE, kept as a baseline. |
 | `ss_tune.js` | tool | Tune the CA-only SS parameters against pydssp by coordinate descent. |
+| `state_roundtrip.py` | node | A STATE FILE COMES BACK AS IT WAS SAVED, INTO THE VIEWER THAT LOADS IT. |
 | `station_controls.py` | gpu | DOES THE STATION PATH DRAW WHAT A REBUILD DRAWS, CONTROL BY CONTROL? |
 | `station_corners.py` | gpu | The corners a station table implies are the corners the mesh was built from. |
 | `station_edges.py` | gpu | THE EDGE ARRAYS, BUILT TWICE AND DIFFED ELEMENT BY ELEMENT. |
@@ -264,10 +272,14 @@ scripts and the by-hand demonstrations; on anything else it is a question.
 | `strip_flash.py` | ui | A RESIDUE WHOSE LETTER CHANGED FLASHES ON THE SEQUENCE STRIP. |
 | `strip_host.py` | ui | THE SEQUENCE STRIP'S BUTTONS WORK ON A HOST'S PAGE, NOT ONLY ON THE WEBSITE. |
 | `style_per_object.py` | ui | The style belongs to the object, and its settings belong to the style. |
+| `surface_bench.js` | tool | CPU micro-benchmark and geometric/AO/IDW parity harness for py2Dmol Surface Mesher. |
+| `surface_gpu_bench.py` | tool | Headless WebGL2 micro-benchmark and pixel-parity harness for py2Dmol surfaces. |
+| `surface_mesher.js` | node | Unit tests for Mode A / Mode B heavy atoms, Gaussian surface mesher, |
 | `test_absolute_focus.py` | tool | ABSOLUTE FOCUS TEST: Compares renders before entering focus mode directly against |
 | `topology_survey.py` | gpu | WHICH CONTROLS ACTUALLY CHANGE THE MESH'S TOPOLOGY, and which only move it. |
 | `unknown_nucleotides.js` | node | THE DICTIONARY'S UNKNOWN NUCLEOTIDES, DN AND N, ARE NUCLEIC. |
 | `weld_open.py` | gpu | A WELD ACROSS A COLLAPSED STATION MUST NOT OUTLIVE THE COLLAPSE. |
+| `worker_pool.js` | node | Node test suite for src/io/worker_pool.js: |
 
 <!-- END INDEX -->
 

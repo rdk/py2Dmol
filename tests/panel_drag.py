@@ -72,7 +72,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from probe_js import HELPERS, DEADLINE, check_js  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+import cdp  # noqa: E402
 PROBE = os.path.join(ROOT, "_paneldrag.html")
 FILE = sys.argv[1] if len(sys.argv) > 1 else "1TIM.cif"
 STEPS = 7
@@ -215,17 +215,14 @@ socketserver.ThreadingTCPServer.allow_reuse_address = True
 httpd = socketserver.ThreadingTCPServer(("127.0.0.1", 9813), H)
 httpd.daemon_threads = True
 threading.Thread(target=httpd.serve_forever, daemon=True).start()
-p = subprocess.Popen([CHROME, "--headless=new", "--user-data-dir=/tmp/py2dmol-paneldrag",
-                      "--no-first-run", "--window-size=900,900",
-                      f"http://127.0.0.1:9813/_paneldrag.html?f={FILE}&steps={STEPS}"],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+p, _cdp_prof = cdp.launch_url(f"http://127.0.0.1:9813/_paneldrag.html?f={FILE}&steps={STEPS}", '/tmp/py2dmol-paneldrag', extra_args=['--window-size=900,900'])
 end = time.time() + DEADLINE
 while not box and time.time() < end:
     time.sleep(0.5)
 p.kill(); httpd.shutdown()
 try: os.remove(PROBE)
 except OSError: pass
-shutil.rmtree("/tmp/py2dmol-paneldrag", ignore_errors=True)
+shutil.rmtree(_cdp_prof, ignore_errors=True)
 R = box[0] if box else {"error": "no result posted"}
 if R.get("error"):
     sys.exit("page error: " + R["error"])

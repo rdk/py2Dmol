@@ -15,8 +15,8 @@ and looks at the real structure and the real canvas.
 import http.server, json, os, re, shutil, socketserver, subprocess, threading, time, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from probe_js import HELPERS, DEADLINE, check_js  # noqa: E402
-ROOT="/Users/mini/Documents/GitHub/py2Dmol"
-CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+import cdp  # noqa: E402
 PROBE=os.path.join(ROOT,"_selpanel.html")
 JS="""
 <script>
@@ -451,11 +451,10 @@ class H(http.server.SimpleHTTPRequestHandler):
 socketserver.ThreadingTCPServer.allow_reuse_address=True
 httpd=socketserver.ThreadingTCPServer(("127.0.0.1",9711),H); httpd.daemon_threads=True
 threading.Thread(target=httpd.serve_forever,daemon=True).start()
-p=subprocess.Popen([CHROME,"--headless=new","--user-data-dir=/tmp/py2dmol-selpanel","--no-first-run",
-  "--window-size=1100,950","http://127.0.0.1:9711/_selpanel.html"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+p, _cdp_prof = cdp.launch_url("http://127.0.0.1:9711/_selpanel.html", '/tmp/py2dmol-selpanel', extra_args=['--window-size=1100,950'])
 end = time.time() + DEADLINE
 while not box and time.time()<end: time.sleep(0.5)
-p.kill(); httpd.shutdown(); os.remove(PROBE); shutil.rmtree("/tmp/py2dmol-selpanel",ignore_errors=True)
+p.kill(); httpd.shutdown(); os.remove(PROBE); shutil.rmtree(_cdp_prof,ignore_errors=True)
 R=box[0] if box else {"error":"no result posted"}
 if R.get("error"): sys.exit("page error: " + R["error"])
 

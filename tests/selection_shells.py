@@ -38,8 +38,8 @@ import http.server, json, os, shutil, socketserver, subprocess, sys, threading, 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from probe_js import HELPERS_BLIT, DEADLINE, check_js  # noqa: E402
 
-ROOT = '/Users/mini/Documents/GitHub/py2Dmol'
-CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+import cdp  # noqa: E402
 PORT = 9803          # ...its own, see the note in tests/msa_paired_ui.py
 
 # viewer.py imports IPython at module scope and the suite's python has none -
@@ -325,10 +325,7 @@ def serve_and_measure(page_html, tag):
     httpd.daemon_threads = True
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     prof = '/tmp/py2dmol-selshell-' + tag
-    p = subprocess.Popen([CHROME, '--headless=new', '--user-data-dir=' + prof,
-                          '--no-first-run', '--window-size=1000,900',
-                          f'http://127.0.0.1:{PORT}/_selshell.html'],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    p, prof = cdp.launch_url(f'http://127.0.0.1:{PORT}/_selshell.html', prof, extra_args=['--window-size=1000,900'])
     end = time.time() + DEADLINE
     while not box and time.time() < end:
         time.sleep(0.4)
