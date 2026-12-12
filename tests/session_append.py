@@ -35,7 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from probe_js import HELPERS_BLIT, DEADLINE, check_js  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+import cdp  # noqa: E402
 PROBE = os.path.join(ROOT, '_sessappend.html')
 
 JS = """
@@ -274,18 +274,14 @@ socketserver.ThreadingTCPServer.allow_reuse_address = True
 httpd = socketserver.ThreadingTCPServer(('127.0.0.1', 9304), H)
 httpd.daemon_threads = True
 threading.Thread(target=httpd.serve_forever, daemon=True).start()
-proc = subprocess.Popen([CHROME, '--headless=new',
-                         '--user-data-dir=/tmp/py2dmol-sessappend', '--no-first-run',
-                         '--window-size=1200,1000',
-                         'http://127.0.0.1:9304/_sessappend.html'],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+proc, _cdp_prof = cdp.launch_url('http://127.0.0.1:9304/_sessappend.html', '/tmp/py2dmol-sessappend', extra_args=['--window-size=1200,1000'])
 end = time.time() + DEADLINE
 while not box and time.time() < end:
     time.sleep(0.5)
 proc.kill(); httpd.shutdown()
 try: os.remove(PROBE)
 except OSError: pass
-shutil.rmtree('/tmp/py2dmol-sessappend', ignore_errors=True)
+shutil.rmtree(_cdp_prof, ignore_errors=True)
 R = box[0] if box else {'errors': ['no result posted']}
 
 print(f"  saved     {R.get('saved')}")

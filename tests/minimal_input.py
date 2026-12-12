@@ -32,8 +32,8 @@ import http.server, json, os, re, shutil, socketserver, subprocess, sys, threadi
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from probe_js import HELPERS_BLIT, DEADLINE, check_js  # noqa: E402
 
-ROOT = '/Users/mini/Documents/GitHub/py2Dmol'
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+import cdp  # noqa: E402
 PROBE = os.path.join(ROOT, '_minimal.html')
 
 try:
@@ -689,25 +689,22 @@ def main():
     httpd = socketserver.ThreadingTCPServer(('127.0.0.1', 9715), H)
     httpd.daemon_threads = True
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    p = subprocess.Popen([CHROME, '--headless=new', '--user-data-dir=/tmp/py2dmol-min',
-                          '--no-first-run', '--window-size=1200,1000',
-                          # 🔴 WIDER THAN 980, WHICH IS WHERE THE SECOND
-                          # SLOT GOES (src/parts/slots.js). This ran at
-                          # 900 and the viewer correctly parked its
-                          # heatmap panel - the probe then read the map
-                          # off a panel that is holding nothing and
-                          # reported the PAE as missing. One slot on a
-                          # narrow screen is measured in
-                          # tests/mobile_layout.py; this is about the wire.
-                          'http://127.0.0.1:9715/_minimal.html'],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # 🔴 WIDER THAN 980, WHICH IS WHERE THE SECOND
+    # SLOT GOES (src/parts/slots.js). This ran at
+    # 900 and the viewer correctly parked its
+    # heatmap panel - the probe then read the map
+    # off a panel that is holding nothing and
+    # reported the PAE as missing. One slot on a
+    # narrow screen is measured in
+    # tests/mobile_layout.py; this is about the wire.
+    p, _cdp_prof = cdp.launch_url('http://127.0.0.1:9715/_minimal.html', '/tmp/py2dmol-min', extra_args=['--window-size=1200,1000'])
     end = time.time() + DEADLINE
     while not box and time.time() < end:
         time.sleep(0.5)
     p.kill(); httpd.shutdown()
     try: os.remove(PROBE)
     except OSError: pass
-    shutil.rmtree('/tmp/py2dmol-min', ignore_errors=True)
+    shutil.rmtree(_cdp_prof, ignore_errors=True)
     R = box[0] if box else {'errors': ['no result posted']}
 
     for style in ('tube', 'cartoon'):

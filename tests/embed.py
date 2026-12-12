@@ -42,7 +42,7 @@ from probe_js import DEADLINE  # noqa: E402
 DEADLINE = max(DEADLINE, 100)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+import cdp  # noqa: E402
 PROBE = os.path.join(ROOT, '_embed_probe.html')
 PORT = 9677
 
@@ -1561,22 +1561,18 @@ def run():
     httpd = socketserver.ThreadingTCPServer(("127.0.0.1", PORT), H)
     httpd.daemon_threads = True
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    p = subprocess.Popen(
-        [CHROME, "--headless=new", "--user-data-dir=/tmp/py2dmol-embed",
-         "--no-first-run", "--window-size=1200,1000",
-                          # 🔴 WIDER THAN 980, WHICH IS WHERE THE SECOND SLOT
-                          # GOES (src/parts/slots.js). At 900 the viewer parks
-                          # its heatmap panel, and the ink count below then
-                          # reads pixels left on a hidden canvas - a pass that
-                          # means nothing either way.
-         f"http://127.0.0.1:{PORT}/_embed_probe.html"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # 🔴 WIDER THAN 980, WHICH IS WHERE THE SECOND SLOT
+    # GOES (src/parts/slots.js). At 900 the viewer parks
+    # its heatmap panel, and the ink count below then
+    # reads pixels left on a hidden canvas - a pass that
+    # means nothing either way.
+    p, _cdp_prof = cdp.launch_url(f"http://127.0.0.1:{PORT}/_embed_probe.html", '/tmp/py2dmol-embed', extra_args=['--window-size=1200,1000'])
     end = time.time() + DEADLINE
     while not box and time.time() < end:
         time.sleep(0.5)
     p.kill()
     httpd.shutdown()
-    shutil.rmtree("/tmp/py2dmol-embed", ignore_errors=True)
+    shutil.rmtree(_cdp_prof, ignore_errors=True)
     if not box:
         sys.exit('FAIL: the page never posted a result')
     return box[0]

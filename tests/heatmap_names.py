@@ -33,8 +33,8 @@ import http.server, json, os, re, shutil, socketserver, subprocess, sys, threadi
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from probe_js import HELPERS, DEADLINE, check_js  # noqa: E402
 
-ROOT = '/Users/mini/Documents/GitHub/py2Dmol'
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+import cdp  # noqa: E402
 PROBE = os.path.join(ROOT, '_heatmap_names.html')
 FILE = '1UBQ.cif'
 
@@ -245,17 +245,14 @@ socketserver.ThreadingTCPServer.allow_reuse_address = True
 httpd = socketserver.ThreadingTCPServer(('127.0.0.1', 9798), H)
 httpd.daemon_threads = True
 threading.Thread(target=httpd.serve_forever, daemon=True).start()
-p = subprocess.Popen([CHROME, '--headless=new', '--user-data-dir=/tmp/py2dmol-hmnames',
-                      '--no-first-run', '--window-size=1200,1000',
-                      'http://127.0.0.1:9798/_heatmap_names.html'],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+p, _cdp_prof = cdp.launch_url('http://127.0.0.1:9798/_heatmap_names.html', '/tmp/py2dmol-hmnames', extra_args=['--window-size=1200,1000'])
 end = time.time() + DEADLINE
 while not box and time.time() < end:
     time.sleep(0.5)
 p.kill(); httpd.shutdown()
 try: os.remove(PROBE)
 except OSError: pass
-shutil.rmtree('/tmp/py2dmol-hmnames', ignore_errors=True)
+shutil.rmtree(_cdp_prof, ignore_errors=True)
 R = box[0] if box else {'errors': ['no result posted']}
 
 bad = list(R.get('errors') or [])

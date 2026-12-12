@@ -44,8 +44,8 @@ the shape that breaks us: separate documents, one origin, arbitrary order.
 """
 import http.server, json, os, re, shutil, socketserver, subprocess, sys, threading, time, types
 
-ROOT = '/Users/mini/Documents/GitHub/py2Dmol'
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+import cdp  # noqa: E402
 NADD = 3
 
 # --- a notebook front end, in twenty lines -----------------------------------
@@ -303,10 +303,7 @@ def run(cells, label, kill_channel=False):
 
     prof = f'/tmp/py2dmol-colab-{label}'
     shutil.rmtree(prof, ignore_errors=True)
-    p = subprocess.Popen([CHROME, '--headless=new', f'--user-data-dir={prof}',
-                          '--no-first-run', '--window-size=1200,1000',
-                          f'http://127.0.0.1:{port}/'],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    p, prof = cdp.launch_url(f'http://127.0.0.1:{port}/', prof, extra_args=['--window-size=1200,1000'])
     end = time.time() + 40
     while not box and time.time() < end:
         time.sleep(0.3)

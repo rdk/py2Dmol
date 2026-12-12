@@ -14,7 +14,7 @@ loop, and --virtual-time-budget does not end one either.
 No dependency: the WebSocket framing below is about sixty lines, against
 adding websockets/playwright to a project that has none.
 """
-import base64, glob, json, os, socket, struct, subprocess, time, urllib.request, shutil
+import base64, glob, hashlib, json, os, shutil, socket, struct, subprocess, sys, time, urllib.request
 
 
 class WS:
@@ -106,8 +106,53 @@ def chrome_binary():
     raise RuntimeError("no Chrome found: set PY2DMOL_CHROME, or install google-chrome/chromium")
 
 
+def safe_profile_dir(profile):
+    """Return a Chromium --user-data-dir short enough for SingletonSocket (< 108 B)."""
+    abs_profile = os.path.abspath(profile)
+    if len(os.path.join(abs_profile, "SingletonSocket")) <= 95:
+        return abs_profile
+    digest = hashlib.sha256(abs_profile.encode("utf-8")).hexdigest()[:16]
+    return os.path.join("/tmp", "py2dmol-cdp-" + digest)
+
+
+def chrome_args(profile, extra_args=None):
+    """Build portable headless Chromium flags shared by CDP and HTTP-POST probes.
+
+    --password-store=basic prevents hanging on a locked desktop keyring while
+    loading loopback pages, and --disable-background-networking /
+    --disable-component-update keep tests offline. Linux disables Chromium's
+    sandbox where unprivileged user namespaces are restricted.
+    """
+    resolved = safe_profile_dir(profile)
+    args = list(extra_args) if extra_args else []
+    cmd = [
+        chrome_binary(),
+        "--headless=new",
+        "--user-data-dir=" + resolved,
+        "--no-first-run",
+        "--hide-scrollbars",
+        "--password-store=basic",
+        "--disable-background-networking",
+        "--disable-component-update",
+    ]
+    if sys.platform.startswith("linux"):
+        if "--no-sandbox" not in args:
+            cmd.append("--no-sandbox")
+        if not any(a.startswith("--use-gl") or a.startswith("--use-angle") for a in args):
+            cmd.extend(["--use-gl=angle", "--use-angle=swiftshader",
+                        "--enable-webgl", "--ignore-gpu-blocklist"])
+    cmd.extend(args)
+    return resolved, cmd
+
+
+def _prepare_profile(resolved):
+    subprocess.run(["pkill", "-9", "-f", "user-data-dir=" + resolved],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    shutil.rmtree(resolved, ignore_errors=True)
+
+
 def launch(port, profile, extra_args=None):
-    # 🔴 AN ORPHAN CHROME FROM A CRASHED RUN SQUATS THE DEBUGGING PORT, AND
+    # AN ORPHAN CHROME FROM A CRASHED RUN SQUATS THE DEBUGGING PORT, AND
     # WHAT IT SERVES YOU IS ITS OWN WARM CACHE.
     #
     # A probe that raises - a timeout, a page error, a bad expression - never
@@ -115,34 +160,14 @@ def launch(port, profile, extra_args=None):
     # and goes on listening on this port. The next run's Popen then cannot bind
     # it, `/json/list` answers from the OLD browser, and Page.navigate drives
     # that one instead: same URL, same server, but a cache filled before your
-    # edit. The symptom is an edit that provably reaches the server and
-    # provably is not in the page - measured here as a method whose source in
-    # the file and source in the browser differed, over four runs, while
-    # `fetch('/src/core/mol.js')` from inside that same page returned the new
-    # text.
+    # edit.
     #
     # The profile directory is unique per probe, so matching on it kills this
     # probe's leftovers and never another lane's browser or the developer's.
-    subprocess.run(["pkill", "-9", "-f", "user-data-dir=" + profile],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    shutil.rmtree(profile, ignore_errors=True)
-    # AND A FRESH PROFILE ASKS THE DESKTOP FOR THINGS, WHICH MAKES THE RESULT
-    # DEPEND ON THE DESKTOP. Chromium asks the Secret Service for a cookie key,
-    # and while the keyring is locked that request waits for an unlock prompt
-    # nobody answers: no loopback page loads (file:// still does), and
-    # tests/layers_browser.py died on Page.navigate after 60 s - with the
-    # keyring locked on 10 December, and again on 11 December. CI has no desktop
-    # session, so it never saw this. `--password-store=basic` keeps the key in
-    # the profile instead, and the other two switch off the component updater
-    # and Chromium's own background requests to Google's servers, which a test
-    # run has no use for.
-    cmd = [chrome_binary(),
-        "--headless=new", "--user-data-dir=" + profile, "--no-first-run",
-        "--hide-scrollbars", "--remote-debugging-port=%d" % port,
-        "--password-store=basic", "--disable-background-networking",
-        "--disable-component-update"]
-    if extra_args:
-        cmd.extend(list(extra_args))
+    resolved, cmd = chrome_args(profile, extra_args=extra_args)
+    _prepare_profile(resolved)
+    # Insert remote-debugging-port before any trailing caller flags, then open about:blank.
+    cmd.insert(cmd.index("--hide-scrollbars") + 1, "--remote-debugging-port=%d" % port)
     cmd.append("about:blank")
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     end = time.time() + 25
@@ -153,6 +178,15 @@ def launch(port, profile, extra_args=None):
                 if t.get("type") == "page": return p, WS(t["webSocketDebuggerUrl"])
         except Exception: time.sleep(0.3)
     p.kill(); raise RuntimeError("no CDP target")
+
+
+def launch_url(url, profile, extra_args=None, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
+    """Launch headless Chrome directly on URL with hermetic flags and safe profile path."""
+    resolved, cmd = chrome_args(profile, extra_args=extra_args)
+    _prepare_profile(resolved)
+    cmd.append(url)
+    p = subprocess.Popen(cmd, stdout=stdout, stderr=stderr)
+    return p, resolved
 
 
 def evaluate(ws, expr, await_promise=True):

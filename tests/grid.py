@@ -21,7 +21,7 @@ reaches the viewer beside it, which is the one thing the old flag got right.
 
 No browser: this counts outputs, and that is the whole of the fault.
 """
-import json, re, sys, types
+import atexit, json, os, re, sys, tempfile, types
 
 CALLS = []
 
@@ -68,12 +68,53 @@ except ImportError:
 else:
     _stub_ipython()          # ...ours either way: the count is the measurement
 
-sys.path.insert(0, '/Users/mini/Documents/GitHub/py2Dmol')
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
 import numpy as np  # noqa: E402
 import py2Dmol  # noqa: E402
 
-ROOT = '/Users/mini/Documents/GitHub/py2Dmol'
 bad = []
+
+
+def _write_pdb(path, n_res=12, models=1):
+    """Write a synthetic protein chain (optionally multi-model) for from_pdb()."""
+    lines = []
+    for m in range(1, models + 1):
+        if models > 1:
+            lines.append(f'MODEL     {m:4d}')
+        atom_id = 1
+        shift = (m - 1) * 0.25
+        for i in range(n_res):
+            res_seq = i + 1
+            x = i * 3.8 + shift
+            y = (i % 2) * 1.5
+            z = ((i % 3) - 1) * 0.4
+            for name, dx, dy, dz, elem in (
+                ('N',  -0.6,  0.2, 0.0, 'N'),
+                ('CA',  0.0,  0.0, 0.0, 'C'),
+                ('C',   0.7, -0.1, 0.2, 'C'),
+                ('O',   0.9, -0.9, 0.8, 'O'),
+                ('CB',  0.1,  0.8, 0.9, 'C'),
+            ):
+                lines.append(
+                    f'ATOM  {atom_id:5d}  {name:<3s} ALA A{res_seq:4d}    '
+                    f'{x + dx:8.3f}{y + dy:8.3f}{z + dz:8.3f}  1.00 50.00          {elem:>2s}'
+                )
+                atom_id += 1
+        lines.append('TER')
+        if models > 1:
+            lines.append('ENDMDL')
+    lines.append('END')
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines) + '\n')
+
+
+_FIXTURE_TMP = tempfile.TemporaryDirectory(prefix='py2dmol-grid-')
+atexit.register(_FIXTURE_TMP.cleanup)
+_SINGLE_PDB = os.path.join(_FIXTURE_TMP.name, 'single.pdb')
+_NMR_PDB = os.path.join(_FIXTURE_TMP.name, 'nmr.pdb')
+_write_pdb(_SINGLE_PDB, n_res=12, models=1)
+_write_pdb(_NMR_PDB, n_res=12, models=5)
 
 
 def helix(n=12):
@@ -82,15 +123,15 @@ def helix(n=12):
 
 
 # --- FOUR VIEWERS, ONE OUTPUT --------------------------------------------
-# 1YNE is the fixture that made this visible: an NMR ensemble, so add_pdb
-# adds a frame per model and each one used to be its own update.
+# A multi-model NMR ensemble adds a frame per model, so add_pdb used to emit
+# an output per frame rather than keeping one grid output.
 CALLS.clear()
 with py2Dmol.grid(2, 2, size=(300, 300), box=True) as g:
-    g.view(color='chain').from_pdb(ROOT + '/6MRR.cif')
-    g.view().from_pdb(ROOT + '/1UBQ.cif', color='red')
-    g.view(rotate=True).from_pdb(ROOT + '/6MRR.cif',
+    g.view(color='chain').from_pdb(_SINGLE_PDB)
+    g.view().from_pdb(_SINGLE_PDB, color='red')
+    g.view(rotate=True).from_pdb(_SINGLE_PDB,
                                  contacts=[[0, 10, 1.0, 'yellow']])
-    g.view(autoplay=True).from_pdb(ROOT + '/1YNE.cif')
+    g.view(autoplay=True).from_pdb(_NMR_PDB)
 outs = list(CALLS)
 print(f"  four viewers, one of them an NMR ensemble: {len(outs)} output(s)"
       f" of {[o[1] for o in outs]} bytes")
@@ -271,7 +312,7 @@ if len(_second) > len(_first) / 4:
 # anyway; _managed must not override an explicit ask.
 CALLS.clear()
 g3 = py2Dmol.Grid(cols=1)
-g3.view().from_pdb(ROOT + '/1UBQ.cif', show=True)
+g3.view().from_pdb(_SINGLE_PDB, show=True)
 if not CALLS:
     bad.append('from_pdb(show=True) on a collected viewer showed nothing -'
                ' _managed is a default, not a veto')

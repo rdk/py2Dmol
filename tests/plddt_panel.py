@@ -28,7 +28,7 @@ from probe_js import HELPERS, DEADLINE, check_js  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROBE = os.path.join(ROOT, '_plddt.html')
-CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+import cdp  # noqa: E402
 
 FILE = '1UBQ.cif'
 
@@ -216,10 +216,7 @@ def serve_and_read(page_html, port, profile):
     httpd = socketserver.ThreadingTCPServer(('127.0.0.1', port), H)
     httpd.daemon_threads = True
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    proc = subprocess.Popen([CHROME, '--headless=new', '--user-data-dir=' + profile,
-                             '--no-first-run', '--window-size=1200,1000',
-                             'http://127.0.0.1:%d/_plddt.html' % port],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc, profile = cdp.launch_url('http://127.0.0.1:%d/_plddt.html' % port, profile, extra_args=['--window-size=1200,1000'])
     end = time.time() + DEADLINE
     while not box and time.time() < end:
         time.sleep(0.5)

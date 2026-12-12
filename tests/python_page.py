@@ -19,13 +19,14 @@ state that `view.set_color`, `set_sse` and `add_contacts` write:
 IPython is stubbed when it is absent: the module imports it at load time, and
 nothing here displays anything.
 """
-import http.server, json, os, re, shutil, socketserver, subprocess, sys, threading, types, time
+import atexit, http.server, json, os, re, shutil, socketserver, sys, tempfile, threading, types, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cdp  # noqa: E402
 from probe_js import HELPERS, DEADLINE, check_js  # noqa: E402
 
-ROOT = '/Users/mini/Documents/GitHub/py2Dmol'
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-PROBE = os.path.join(ROOT, '_pypage.html')
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROBE_NAME = f'_pypage_{os.getpid()}.html'
+PROBE = os.path.join(ROOT, PROBE_NAME)
 
 try:
     import IPython.display  # noqa: F401
@@ -38,14 +39,49 @@ except ImportError:
 sys.path.insert(0, ROOT)
 import py2Dmol
 
+
+def _write_chain_pdb(path, n_res):
+    """Write a synthetic protein chain (N, CA, C, O, CB) with n_res positions."""
+    lines = []
+    atom_id = 1
+    for i in range(n_res):
+        res_seq = i + 1
+        # Extended 3.76 A step zig-zag chain so unforced SSE stays coil/'none' at index 5
+        # while staying within CA-CA step limits for sidechain local frames.
+        x = i * 3.3
+        y = 1.8 if (i % 2 == 0) else 0.0
+        z = ((i % 3) - 1) * 0.3
+        for name, dx, dy, dz, elem in (
+            ('N',  -0.6,  0.2, 0.0, 'N'),
+            ('CA',  0.0,  0.0, 0.0, 'C'),
+            ('C',   0.7, -0.1, 0.2, 'C'),
+            ('O',   0.9, -0.9, 0.8, 'O'),
+            ('CB',  0.1,  0.8, 0.9, 'C'),
+        ):
+            lines.append(
+                f'ATOM  {atom_id:5d}  {name:<3s} VAL A{res_seq:4d}    '
+                f'{x + dx:8.3f}{y + dy:8.3f}{z + dz:8.3f}  1.00 50.00          {elem:>2s}'
+            )
+            atom_id += 1
+    lines.extend(('TER', 'END'))
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines) + '\n')
+
+
+_FIXTURE_TMP = tempfile.TemporaryDirectory(prefix='py2dmol-pypage-fix-')
+atexit.register(_FIXTURE_TMP.cleanup)
+_UBQ_FIXTURE = os.path.join(_FIXTURE_TMP.name, 'ubq76.pdb')
+_PEP_FIXTURE = os.path.join(_FIXTURE_TMP.name, 'pep68.pdb')
+_write_chain_pdb(_UBQ_FIXTURE, 76)
+_write_chain_pdb(_PEP_FIXTURE, 68)
+
 # ...and the state pipeline both ways, before the page: what Python saves must
 # reload in Python, and what the WEB saves - which carries keys Python has
 # never seen, `shown_objects` among them - must not choke it.
 def _check_state_round_trip():
-    import tempfile
     a = py2Dmol.view()
-    a.add_pdb(ROOT + '/1UBQ.cif', name='ubq')
-    a.add_pdb(ROOT + '/6MRR.cif', name='pep')
+    a.add_pdb(_UBQ_FIXTURE, name='ubq')
+    a.add_pdb(_PEP_FIXTURE, name='pep')
     a.set_color('red', name='ubq', position=3)
     a.add_contacts([['A', 10, 'A', 20, 1.0]], name='pep')
     # chain= AND position= TOGETHER MEANT THE UNION, and the selector on the JS
@@ -107,8 +143,8 @@ SAME, WEB_FRAMES, VIEWER_OWN = _check_state_round_trip()
 # The flag carries the atoms - without it there is no table and nothing to draw
 # - and the two verbs are RELATIVE, so this is 10-14 minus 12.
 v = py2Dmol.view(sidechains=True)
-v.add_pdb(ROOT + '/1UBQ.cif', name='ubq')
-v.add_pdb(ROOT + '/6MRR.cif', name='pep')
+v.add_pdb(_UBQ_FIXTURE, name='ubq')
+v.add_pdb(_PEP_FIXTURE, name='pep')
 v.set_color('red', name='ubq', position=3)      # ubq's OWN residue 3
 v.set_color('blue', name='pep', position=3)     # pep's own residue 3
 v.set_sse('H', name='pep', position=5)
@@ -235,16 +271,20 @@ class H(http.server.SimpleHTTPRequestHandler):
         self.end_headers(); self.wfile.write(b'ok')
 
 socketserver.ThreadingTCPServer.allow_reuse_address = True
-httpd = socketserver.ThreadingTCPServer(('127.0.0.1', 9601), H); httpd.daemon_threads = True
+httpd = socketserver.ThreadingTCPServer(('127.0.0.1', 0), H); httpd.daemon_threads = True
+port = httpd.server_address[1]
 threading.Thread(target=httpd.serve_forever, daemon=True).start()
-p = subprocess.Popen([CHROME, '--headless=new', '--user-data-dir=/tmp/py2dmol-pypage',
-                      '--no-first-run', '--window-size=1000,1000',
-                      'http://127.0.0.1:9601/_pypage.html'],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-end = time.time() + DEADLINE
-while not box and time.time() < end: time.sleep(0.5)
-p.kill(); httpd.shutdown(); os.remove(PROBE)
-shutil.rmtree('/tmp/py2dmol-pypage', ignore_errors=True)
+prof = os.path.join(tempfile.gettempdir(), f'py2dmol-pypage-{os.getpid()}')
+p, prof = cdp.launch_url(f'http://127.0.0.1:{port}/{PROBE_NAME}', prof,
+                         extra_args=['--window-size=1000,1000'])
+try:
+    end = time.time() + DEADLINE
+    while not box and time.time() < end: time.sleep(0.5)
+finally:
+    p.kill(); httpd.shutdown()
+    try: os.remove(PROBE)
+    except OSError: pass
+    shutil.rmtree(prof, ignore_errors=True)
 R = box[0] if box else {'error': 'no result posted'}
 if R.get('error'):
     sys.exit('page error: ' + R['error'])

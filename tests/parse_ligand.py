@@ -25,7 +25,7 @@ that found this is somebody's design run and is not in the tree.
 import os, sys, tempfile, types
 from collections import Counter
 
-ROOT = '/Users/mini/Documents/GitHub/py2Dmol'
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ip = types.ModuleType('IPython'); disp = types.ModuleType('IPython.display')
 for _n in ('display', 'HTML', 'Javascript', 'update_display'):
     setattr(disp, _n, lambda *a, **k: None)

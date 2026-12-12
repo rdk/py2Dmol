@@ -34,7 +34,7 @@ were.
 import http.server, json, os, re, shutil, socketserver, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cdp import launch, evaluate, wait_for  # noqa: E402
-ROOT = "/Users/mini/Documents/GitHub/py2Dmol"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROBE = os.path.join(ROOT, "_mobile.html")
 PORT, DBG = 9663, 9226
 

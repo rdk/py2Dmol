@@ -35,7 +35,7 @@ import http.server, json, os, re, shutil, socketserver, subprocess, sys, threadi
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from probe_js import HELPERS_BLIT, check_js
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+import cdp  # noqa: E402
 PROBE = os.path.join(ROOT, "_colcentre.html")
 FILE = sys.argv[1] if len(sys.argv) > 1 else "1TIM.cif"
 
@@ -145,16 +145,13 @@ socketserver.ThreadingTCPServer.allow_reuse_address = True
 httpd = socketserver.ThreadingTCPServer(("127.0.0.1", 9308), H)
 httpd.daemon_threads = True
 threading.Thread(target=httpd.serve_forever, daemon=True).start()
-p = subprocess.Popen([CHROME, "--headless=new", "--user-data-dir=/tmp/py2dmol-colcentre",
-                      "--no-first-run", "--window-size=1000,1000",
-                      "http://127.0.0.1:9308/_colcentre.html?f=" + FILE],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+p, _cdp_prof = cdp.launch_url("http://127.0.0.1:9308/_colcentre.html?f=" + FILE, '/tmp/py2dmol-colcentre', extra_args=['--window-size=1000,1000'])
 end = time.time() + 300
 while not box and time.time() < end: time.sleep(0.5)
 p.kill(); httpd.shutdown()
 try: os.remove(PROBE)
 except OSError: pass
-shutil.rmtree("/tmp/py2dmol-colcentre", ignore_errors=True)
+shutil.rmtree(_cdp_prof, ignore_errors=True)
 R = box[0] if box else {"error": "no result"}
 if R.get("error"): sys.exit("page error: " + R["error"])
 
