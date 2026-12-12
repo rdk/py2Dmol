@@ -36,7 +36,7 @@ import json, os, shutil, subprocess, sys, http.server, socketserver, threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cdp  # noqa: E402
-from probe_js import HELPERS  # noqa: E402
+from probe_js import HELPERS_BLIT  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROBE = os.path.join(ROOT, "_stationtail.html")
@@ -112,7 +112,7 @@ JS = """
   await leg('plugin');
   return out;
 """
-JS = JS.replace('//HELPERS', HELPERS).replace('%TRAJ%', TRAJ)
+JS = JS.replace('//HELPERS', HELPERS_BLIT).replace('%TRAJ%', TRAJ)
 
 open(PROBE, 'w').write(open(os.path.join(ROOT, 'dev.html')).read())
 

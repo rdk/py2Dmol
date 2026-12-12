@@ -29,7 +29,7 @@ import json, os, sys, shutil, http.server, socketserver, threading
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 import cdp  # noqa: E402
-from probe_js import HELPERS  # noqa: E402
+from probe_js import HELPERS_BLIT  # noqa: E402
 
 PROBE = os.path.join(ROOT, "_ribbonbypass.html")
 PORT = 9891
@@ -172,7 +172,7 @@ window.addEventListener('load', () => {
   window.__ready = true;
 });
 """
-SETUP = SETUP.replace("//HELPERS", HELPERS)
+SETUP = SETUP.replace("//HELPERS", HELPERS_BLIT)
 open(PROBE, "w").write(
     open(os.path.join(ROOT, "dev.html")).read()
     .replace("</body>", "<script>" + SETUP + "</script></body>"))

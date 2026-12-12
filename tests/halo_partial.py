@@ -30,7 +30,7 @@ import json, os, sys, shutil, http.server, socketserver, threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cdp  # noqa: E402
-from probe_js import HELPERS  # noqa: E402
+from probe_js import HELPERS_BLIT  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROBE = os.path.join(ROOT, "_halopartial.html")
@@ -115,7 +115,7 @@ window.addEventListener('load', () => {
   window.__ready = true;
 });
 """
-SETUP = SETUP.replace("//HELPERS", HELPERS)
+SETUP = SETUP.replace("//HELPERS", HELPERS_BLIT)
 open(PROBE, "w").write(
     open(os.path.join(ROOT, "dev.html")).read()
     .replace("</body>", "<script>" + SETUP + "</script></body>"))

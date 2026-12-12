@@ -119,7 +119,7 @@ import json, os, subprocess, sys, shutil, http.server, socketserver, threading, 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cdp  # noqa: E402
-from probe_js import HELPERS  # noqa: E402
+from probe_js import HELPERS_BLIT  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT, DEBUG_PORT = 9993, 9994
@@ -222,7 +222,7 @@ JS = """(async () => {
   }
   return JSON.stringify(out);
 })()"""
-JS = JS.replace("//HELPERS", HELPERS).replace("%FILES%", json.dumps(FILES))
+JS = JS.replace("//HELPERS", HELPERS_BLIT).replace("%FILES%", json.dumps(FILES))
 
 open(PROBE, "w").write(open(os.path.join(ROOT, "dev.html")).read())
 http.server.SimpleHTTPRequestHandler.log_message = lambda *a: None

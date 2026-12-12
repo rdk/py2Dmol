@@ -21,7 +21,7 @@ than being scraped, and every local script src is stamped per run.
 """
 import argparse, base64, http.server, json, os, re, shutil, socketserver, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from probe_js import HELPERS, DEADLINE, check_js  # noqa: E402
+from probe_js import HELPERS_BLIT, DEADLINE, check_js  # noqa: E402
 import subprocess, sys, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1008,7 +1008,7 @@ window.addEventListener('load', () => {
 });
 </script>
 """
-PAGE_JS = PAGE_JS.replace("//HELPERS", HELPERS)
+PAGE_JS = PAGE_JS.replace("//HELPERS", HELPERS_BLIT)
 check_js(JS if "PAGE_JS" not in globals() else PAGE_JS)
 
 

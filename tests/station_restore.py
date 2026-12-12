@@ -40,7 +40,7 @@ import json, os, sys, shutil, http.server, socketserver, threading
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 import cdp
-from probe_js import HELPERS, check_js
+from probe_js import HELPERS_BLIT, check_js
 
 PROBE = os.path.join(ROOT, "_station_restore.html"); PORT = 9943; DEBUG_PORT = 9944
 FILE = sys.argv[1] if len(sys.argv) > 1 else "1YNE.cif"
@@ -104,7 +104,7 @@ window.addEventListener('load', () => {
   window.__ready = true;
 });
 """
-SETUP = SETUP.replace("//HELPERS", HELPERS)
+SETUP = SETUP.replace("//HELPERS", HELPERS_BLIT)
 check_js(SETUP)
 open(PROBE, "w").write(open(os.path.join(ROOT, "dev.html")).read()
     .replace("</body>", "<script>" + SETUP + "</script></body>"))

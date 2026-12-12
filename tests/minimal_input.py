@@ -30,7 +30,7 @@ open-panel cue on the Capture button.
 """
 import http.server, json, os, re, shutil, socketserver, subprocess, sys, threading, types, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from probe_js import HELPERS, DEADLINE, check_js  # noqa: E402
+from probe_js import HELPERS_BLIT, DEADLINE, check_js  # noqa: E402
 
 ROOT = '/Users/mini/Documents/GitHub/py2Dmol'
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -577,7 +577,7 @@ window.addEventListener('load', () => {
 });
 </script>
 """
-JS = JS.replace("//HELPERS", HELPERS)
+JS = JS.replace("//HELPERS", HELPERS_BLIT)
 check_js(JS if "PAGE_JS" not in globals() else PAGE_JS)
 
 # A CA TRACE AND NOTHING ELSE - three turns of an alpha helix followed by a

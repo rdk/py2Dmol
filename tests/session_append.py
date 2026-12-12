@@ -32,7 +32,7 @@ is the renderer's rule and not this option's business.
 """
 import http.server, json, os, re, shutil, socketserver, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from probe_js import HELPERS, DEADLINE, check_js  # noqa: E402
+from probe_js import HELPERS_BLIT, DEADLINE, check_js  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -251,7 +251,7 @@ window.addEventListener('load', () => {
 });
 </script>
 """
-JS = JS.replace('//HELPERS', HELPERS)
+JS = JS.replace('//HELPERS', HELPERS_BLIT)
 check_js(JS)
 
 open(PROBE, 'w').write(

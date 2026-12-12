@@ -36,7 +36,7 @@ What is measured, in both, and why each would pass against a half-done move:
 import http.server, json, os, shutil, socketserver, subprocess, sys, threading, time, types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from probe_js import HELPERS, DEADLINE, check_js  # noqa: E402
+from probe_js import HELPERS_BLIT, DEADLINE, check_js  # noqa: E402
 
 ROOT = '/Users/mini/Documents/GitHub/py2Dmol'
 CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
@@ -301,7 +301,7 @@ window.addEventListener('load', () => {
 });
 </script>
 """
-JS = JS.replace('//HELPERS', HELPERS).replace('//MEASURE', MEASURE).replace('//DRIVE', DRIVE)
+JS = JS.replace('//HELPERS', HELPERS_BLIT).replace('//MEASURE', MEASURE).replace('//DRIVE', DRIVE)
 check_js(JS)
 
 

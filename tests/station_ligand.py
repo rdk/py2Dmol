@@ -54,7 +54,7 @@ import json, os, shutil, subprocess, sys, http.server, socketserver, threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cdp  # noqa: E402
-from probe_js import HELPERS  # noqa: E402
+from probe_js import HELPERS_BLIT  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROBE = os.path.join(ROOT, "_stationligand.html")
@@ -277,7 +277,7 @@ JS = """
                  ao: { reads: aoReads, diff: aoDiff, ink: aoInk, moved: aoMoved },
                  spans: G.partSpans ? G.partSpans() : null };
 """
-JS = JS.replace('//HELPERS', HELPERS).replace('%TRAJ%', TRAJ)
+JS = JS.replace('//HELPERS', HELPERS_BLIT).replace('%TRAJ%', TRAJ)
 
 src = open(os.path.join(ROOT, 'dev.html')).read()
 open(PROBE, 'w').write(src)
