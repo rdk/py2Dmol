@@ -4,6 +4,13 @@
 
 ### Breaking
 
+**`replace()` in `persistence=False` replaces only the last frame.**
+Previously `replace()` documented and cleared all local frames when
+`persistence=False` while the browser replaced only the last frame, and later
+`add()` calls on unnamed objects appended to an orphaned list. In both
+`persistence=False` and `persistence=True`, `replace()` now replaces the last
+frame in place (or appends if empty) to match the browser.
+
 **BinaryCIF input builds its biological assembly on the main thread.**
 `show()`, `framesFromText` and the website's loader decoded a BinaryCIF file's
 assembly and then ignored it: the test for an assembly looked for the category
@@ -77,6 +84,12 @@ change the decoder, fix it in bcif-lite, then run
 `python3 tools/sync_bcif_lite.py sync --ref <tag>`.
 
 ### Fixed
+
+**`replace()` keeps the active frame list and updates the send cursor.**
+Replacing in `persistence=False`, or calling `replace()` as the first operation
+on an object in either persistence mode, no longer replaces `target_obj["frames"]`
+with a new list that orphans `_current_object_data`, and now updates
+`_sent_frame_count` so subsequent `add()` calls neither drop nor re-send frames.
 
 **A surface is rebuilt when only side chains or residue names differ.** A mesh
 is shared between viewers, and kept across a trajectory step, whenever two
