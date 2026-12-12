@@ -23,6 +23,9 @@ let lastSequenceFrameIndex = -1; // Track which frame the sequence view is showi
 let sequenceViewMode = true;  // Default: show sequence (enabled by default)
 let lastSequenceUpdateHash = null;
 let renderScheduled = false; // Flag to prevent multiple queued renders
+let sequenceRenderRaf = 0;
+let activeSequenceDragCleanup = null;
+const boundSeqRenderers = typeof WeakSet === 'function' ? new WeakSet() : null;
 // HOVER IS THE RENDERER'S, NOT OURS. This module used to own a second
 // canvas over the molecule and paint the hover marks and their tooltip on
 // it, on its own schedule - which is how they went out of step with the
@@ -204,7 +207,8 @@ function drawFlash(ctx, letter, x, y, width, height, level) {
 function scheduleRender() {
     if (renderScheduled) return;
     renderScheduled = true;
-    requestAnimationFrame(() => {
+    sequenceRenderRaf = requestAnimationFrame(() => {
+        sequenceRenderRaf = 0;
         renderScheduled = false;
         renderSequenceCanvas();
     });
@@ -1706,6 +1710,7 @@ function buildSequenceViewInner() {
     // Get renderer instance
     const renderer = callbacks.getRenderer ? callbacks.getRenderer() : null;
     if (!renderer) { wipe(); return; }
+    _hookSeqRendererDispose(renderer);
 
     // Get object name from dropdown first, fallback to renderer's currentObjectName
     const objectSelect = callbacks.getObjectSelect ? callbacks.getObjectSelect() : null;
@@ -2883,16 +2888,22 @@ function setupCanvasSequenceEvents() {
         const gesture = beginGesture(pos, e.shiftKey);
         if (!gesture) return;
 
+        const cleanupMouseDrag = () => {
+            window.removeEventListener('mousemove', handleMove);
+            window.removeEventListener('mouseup', handleUp);
+            if (activeSequenceDragCleanup === cleanupMouseDrag) activeSequenceDragCleanup = null;
+        };
         const handleMove = (ev) => {
             const buttons = ev.buttons !== undefined ? ev.buttons : (ev.which || 0);
             if (!(buttons & 1)) return;
             gesture.moveTo(getCanvasPositionFromMouse(ev, newCanvas));
         };
         const handleUp = (ev) => {
-            window.removeEventListener('mousemove', handleMove);
-            window.removeEventListener('mouseup', handleUp);
+            cleanupMouseDrag();
             gesture.finish(getCanvasPositionFromMouse(ev, newCanvas));
         };
+        if (activeSequenceDragCleanup) activeSequenceDragCleanup();
+        activeSequenceDragCleanup = cleanupMouseDrag;
         window.addEventListener('mousemove', handleMove);
         window.addEventListener('mouseup', handleUp);
     });
@@ -2944,6 +2955,12 @@ function setupCanvasSequenceEvents() {
         const gesture = beginGesture(pos, false);
         if (!gesture) return;
 
+        const cleanupTouchDrag = () => {
+            window.removeEventListener('touchmove', handleMove);
+            window.removeEventListener('touchend', handleEnd);
+            window.removeEventListener('touchcancel', handleEnd);
+            if (activeSequenceDragCleanup === cleanupTouchDrag) activeSequenceDragCleanup = null;
+        };
         const handleMove = (ev) => {
             if (ev.touches.length !== 1) return;
             ev.preventDefault();
@@ -2951,12 +2968,12 @@ function setupCanvasSequenceEvents() {
         };
         const handleEnd = (ev) => {
             ev.preventDefault();
-            window.removeEventListener('touchmove', handleMove);
-            window.removeEventListener('touchend', handleEnd);
-            window.removeEventListener('touchcancel', handleEnd);
+            cleanupTouchDrag();
             const t = (ev.changedTouches && ev.changedTouches[0]) || null;
             gesture.finish(t ? getCanvasPositionFromMouse(t, newCanvas) : null);
         };
+        if (activeSequenceDragCleanup) activeSequenceDragCleanup();
+        activeSequenceDragCleanup = cleanupTouchDrag;
         window.addEventListener('touchmove', handleMove, { passive: false });
         window.addEventListener('touchend', handleEnd, { passive: false });
         window.addEventListener('touchcancel', handleEnd, { passive: false });
@@ -3068,6 +3085,24 @@ function forgetPositionState() {
     endPreviewOnRenderer();
 }
 
+function _hookSeqRendererDispose(renderer) {
+    if (!renderer || renderer._disposed || typeof renderer._onDispose !== 'function') return;
+    if (boundSeqRenderers) {
+        if (boundSeqRenderers.has(renderer)) return;
+        boundSeqRenderers.add(renderer);
+    } else if (renderer._seqDisposeHooked) {
+        return;
+    } else {
+        renderer._seqDisposeHooked = true;
+    }
+    renderer._onDispose(() => {
+        const cur = callbacks.getRenderer ? callbacks.getRenderer() : null;
+        if (!cur || cur === renderer) {
+            if (window.SEQ && typeof window.SEQ.clear === 'function') window.SEQ.clear();
+        }
+    });
+}
+
 // ============================================================================
 // PUBLIC API
 // ============================================================================
@@ -3077,6 +3112,8 @@ window.SEQ = {
     setCallbacks: function (cb) {
         callbacks = Object.assign({}, callbacks, cb);
         if (cb && 'listsChain' in cb) listsChainGen += 1;
+        const renderer = callbacks.getRenderer ? callbacks.getRenderer() : null;
+        if (renderer) _hookSeqRendererDispose(renderer);
     },
 
     // WHAT THE STRIP LAID OUT, for tests: the sections, the chain rows and
@@ -3119,6 +3156,29 @@ window.SEQ = {
 
     // Clear state
     clear: function () {
+        if (activeSequenceDragCleanup) {
+            try { activeSequenceDragCleanup(); } catch (_) {}
+            activeSequenceDragCleanup = null;
+        }
+        if (deferredBuild) {
+            if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(deferredBuild);
+            deferredBuild = 0;
+        }
+        if (sequenceRenderRaf) {
+            if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(sequenceRenderRaf);
+            sequenceRenderRaf = 0;
+        }
+        renderScheduled = false;
+        if (sequenceWidthObserver) {
+            try { sequenceWidthObserver.disconnect(); } catch (_) {}
+            sequenceWidthObserver = null;
+        }
+        sequenceObservedWidth = 0;
+        lastSequenceShownKey = '';
+        if (typeof document !== 'undefined') {
+            const el = document.getElementById('sequenceView');
+            if (el) el.innerHTML = '';
+        }
         sequenceCanvasData = null;
         lastLetters = null;
         flashStarted.clear();

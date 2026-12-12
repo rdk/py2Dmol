@@ -26,7 +26,9 @@ function wireEmbedUI(containerElement, viewerId, Pseudo3DRenderer) {
     // and writes window.viewerConfig on the way past; nothing does it before
     // either wirer runs, so reading that global gave undefined and the first
     // `config.display` threw inside setupViewport.
-    const raw = (window.py2dmol_configs || {})[viewerId] || window.viewerConfig || {};
+    const cfgMap = (typeof window !== 'undefined' && window.py2dmol_configs) ? window.py2dmol_configs : null;
+    const rawFromMap = cfgMap ? cfgMap[viewerId] : null;
+    const raw = rawFromMap || window.viewerConfig || {};
     const config = normalizeConfig(raw);
     config.viewer_id = viewerId;
     window.viewerConfig = config;
@@ -35,6 +37,7 @@ function wireEmbedUI(containerElement, viewerId, Pseudo3DRenderer) {
 
     const renderer = new Pseudo3DRenderer(viewport.canvas, config);
     renderer.viewerId = viewerId;
+    if (rawFromMap) renderer._registryConfig = rawFromMap;
     viewport.attach(renderer);
     renderer.animate();
 
@@ -62,16 +65,88 @@ let seq = 0;
 // the older one superseded. A WeakMap, so an element that leaves the page
 // takes its number with it.
 const _mountRequests = new WeakMap();
-const _claimMount = (el) => {
-    const n = (_mountRequests.get(el) || 0) + 1;
-    _mountRequests.set(el, n);
-    return n;
+let _mountReqSeq = 0;
+const _claimMount = (el, onSupersede) => {
+    const prev = _mountRequests.get(el);
+    if (prev && typeof prev.onSupersede === 'function') {
+        const cb = prev.onSupersede;
+        prev.onSupersede = null;
+        try { cb(); } catch (_) {}
+    }
+    const rec = { n: ++_mountReqSeq, onSupersede: onSupersede || null };
+    _mountRequests.set(el, rec);
+    return rec;
 };
-const _superseded = (what) => {
-    const message = what + ': superseded by a newer mount on the same element';
-    return typeof DOMException === 'function'
-        ? new DOMException(message, 'AbortError')
-        : Object.assign(new Error(message), { name: 'AbortError' });
+const _isMountCurrent = (el, rec) => _mountRequests.get(el) === rec;
+const _makeAbortError = (message) => {
+    if (typeof DOMException === 'function') {
+        return new DOMException(message, 'AbortError');
+    }
+    const err = new Error(message);
+    err.name = 'AbortError';
+    return err;
+};
+const _superseded = (what) =>
+    _makeAbortError(what + ': superseded by a newer mount on the same element');
+const _abortedError = (what, signal) => {
+    const r = signal && signal.reason;
+    const reasonMsg = (typeof r === 'string' && r) ? r : (r && r.message ? r.message : '');
+    return _makeAbortError(reasonMsg ? `${what}: aborted (${reasonMsg})` : `${what}: aborted`);
+};
+const _awaitWithAbort = (promise, signal, makeErr) => {
+    if (signal && signal.aborted) {
+        return Promise.reject(makeErr());
+    }
+    if (!signal || typeof signal.addEventListener !== 'function') {
+        return promise;
+    }
+    return new Promise((resolve, reject) => {
+        let done = false;
+        const finish = (fn, val) => {
+            if (done) return;
+            done = true;
+            if (typeof signal.removeEventListener === 'function') {
+                signal.removeEventListener('abort', onAbort);
+            }
+            fn(val);
+        };
+        const onAbort = () => finish(reject, makeErr());
+        signal.addEventListener('abort', onAbort, { once: true });
+        Promise.resolve(promise).then(
+            (val) => finish(resolve, val),
+            (err) => finish(reject, signal.aborted ? makeErr() : err)
+        );
+    });
+};
+const _linkAbortSignals = (signals, cleanups) => {
+    const active = signals.filter(Boolean);
+    if (active.length === 0) return null;
+    if (active.length === 1) return active[0];
+    if (typeof AbortController !== 'function') return active[0];
+    const ac = new AbortController();
+    for (let i = 0; i < active.length; i++) {
+        const s = active[i];
+        if (s.aborted) {
+            try { ac.abort(s.reason); } catch (_) {}
+            return ac.signal;
+        }
+    }
+    for (let i = 0; i < active.length; i++) {
+        const s = active[i];
+        if (typeof s.addEventListener !== 'function') continue;
+        const fn = () => {
+            if (!ac.signal.aborted) {
+                try { ac.abort(s.reason); } catch (_) {}
+            }
+        };
+        s.addEventListener('abort', fn, { once: true });
+        cleanups.push(() => {
+            if (typeof s.removeEventListener === 'function') {
+                s.removeEventListener('abort', fn);
+            }
+        });
+    }
+    return ac.signal;
 };
 
 /**
@@ -125,77 +200,209 @@ async function showAsync(target, text, options) {
         throw new Error('py2Dmol.showAsync: needs the text of a PDB/mmCIF file or BinaryCIF bytes');
     }
     const opts = options || {};
-    const request = _claimMount(el);
+    const callerSignal = opts.signal || null;
+    if (callerSignal && callerSignal.aborted) {
+        throw _abortedError('py2Dmol.showAsync', callerSignal);
+    }
+
+    const cleanups = [];
+    const localAc = typeof AbortController === 'function' ? new AbortController() : null;
+    let superseded = false;
+    let abortedByCaller = false;
+    const triggerAbort = (reason) => {
+        if (localAc && !localAc.signal.aborted) {
+            try { localAc.abort(reason); } catch (_) {}
+        }
+    };
+    if (callerSignal && typeof callerSignal.addEventListener === 'function') {
+        const onCallerAbort = () => {
+            abortedByCaller = true;
+            triggerAbort(callerSignal.reason);
+        };
+        callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+        cleanups.push(() => {
+            if (typeof callerSignal.removeEventListener === 'function') {
+                callerSignal.removeEventListener('abort', onCallerAbort);
+            }
+        });
+    }
+    const req = _claimMount(el, () => {
+        superseded = true;
+        triggerAbort('superseded');
+    });
+    const combinedSignal = localAc ? localAc.signal : callerSignal;
+    const parseOpts = combinedSignal ? Object.assign({}, opts, { signal: combinedSignal }) : opts;
     const id = el.id || ('py2dmol_embed_' + (++seq));
     el.id = id;
-    const frames = await framesFromTextAsync(text, opts);
-    if (_mountRequests.get(el) !== request) throw _superseded('py2Dmol.showAsync');
-    return _mountFrames(el, id, frames, opts);
+    try {
+        const frames = await _awaitWithAbort(
+            framesFromTextAsync(text, parseOpts),
+            combinedSignal,
+            () => (abortedByCaller || (callerSignal && callerSignal.aborted))
+                ? _abortedError('py2Dmol.showAsync', callerSignal)
+                : _superseded('py2Dmol.showAsync')
+        );
+        if (abortedByCaller || (callerSignal && callerSignal.aborted)) {
+            throw _abortedError('py2Dmol.showAsync', callerSignal);
+        }
+        if (superseded || !_isMountCurrent(el, req)) {
+            throw _superseded('py2Dmol.showAsync');
+        }
+        return _mountFrames(el, id, frames, opts);
+    } finally {
+        req.onSupersede = null;
+        for (let i = 0; i < cleanups.length; i++) {
+            cleanups[i]();
+        }
+    }
 }
 
 async function mountGridAsync(items, options) {
     const list = Array.isArray(items) ? items : [];
     const globalOpts = options || {};
+    const globalSignal = globalOpts.signal || null;
+    if (globalSignal && globalSignal.aborted) {
+        throw _abortedError('py2Dmol.mountGridAsync', globalSignal);
+    }
     const sliceBudgetMs = Math.max(2, globalOpts.sliceBudgetMs || 8);
     if (typeof window !== 'undefined' && window.py2dmolWorkers && globalOpts.prewarm !== false) {
         window.py2dmolWorkers.prewarm(Math.min(list.length || 4, 8));
     }
-    // One number per ELEMENT, however many items name it: a grid that puts
-    // two items in one element is not a newer request on itself.
+
+    const cleanups = [];
+    const gridAc = typeof AbortController === 'function' ? new AbortController() : null;
+    let anySuperseded = false;
+    let abortedByCaller = false;
+    const abortGrid = (reason) => {
+        if (gridAc && !gridAc.signal.aborted) {
+            try { gridAc.abort(reason); } catch (_) {}
+        }
+    };
+    if (globalSignal && typeof globalSignal.addEventListener === 'function') {
+        const onGlobalAbort = () => {
+            abortedByCaller = true;
+            abortGrid(globalSignal.reason);
+        };
+        globalSignal.addEventListener('abort', onGlobalAbort, { once: true });
+        cleanups.push(() => {
+            if (typeof globalSignal.removeEventListener === 'function') {
+                globalSignal.removeEventListener('abort', onGlobalAbort);
+            }
+        });
+    }
+
+    // One request record per ELEMENT, however many items name it: a grid that
+    // puts two items in one element is not a newer request on itself.
     const requests = new Map();
     for (const item of list) {
         const t = typeof item.target === 'string' ? document.getElementById(item.target) : item.target;
-        if (t && !requests.has(t)) requests.set(t, _claimMount(t));
+        if (t && !requests.has(t)) {
+            requests.set(t, _claimMount(t, () => {
+                anySuperseded = true;
+                abortGrid('superseded');
+            }));
+        }
     }
-    const superseded = (t) => _mountRequests.get(t) !== requests.get(t);
-    const parsedTasks = list.map((item) => {
-        const merged = Object.assign({}, globalOpts, item.options || {});
-        const payload = item.data !== undefined ? item.data : item.text;
-        return framesFromTextAsync(payload, merged).then((frames) => ({ item, frames, merged }));
-    });
-    const resolved = new Array(list.length);
-    const pending = parsedTasks.map((p, idx) => p.then((val) => { resolved[idx] = val; }));
-    await Promise.all(pending);
-    // Superseded while parsing: mount none of it. A newer request that takes
-    // an element during the time slices below stops the grid there instead;
-    // what is already mounted was still the latest for its own element.
-    for (const t of requests.keys()) {
-        if (superseded(t)) throw _superseded('py2Dmol.mountGridAsync');
-    }
-
+    const superseded = (t) => !_isMountCurrent(t, requests.get(t));
+    const gridSignal = gridAc ? gridAc.signal : globalSignal;
     const renderers = new Array(list.length);
-    let idx = 0;
-    const nextFrameYield = () => new Promise((r) => {
-        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => r());
-        else setTimeout(r, 0);
-    });
-    while (idx < resolved.length) {
-        const tStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-        do {
-            const entry = resolved[idx];
-            const tgt = typeof entry.item.target === 'string'
-                ? document.getElementById(entry.item.target) : entry.item.target;
-            if (!tgt) throw new Error('py2Dmol.mountGridAsync: missing target at index ' + idx);
-            if (superseded(tgt)) throw _superseded('py2Dmol.mountGridAsync');
-            const id = tgt.id || ('py2dmol_embed_' + (++seq));
-            tgt.id = id;
-            renderers[idx] = _mountFrames(tgt, id, entry.frames, entry.merged);
-            idx++;
-        } while (idx < resolved.length
-            && (((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - tStart) < sliceBudgetMs);
-        if (idx < resolved.length) await nextFrameYield();
+    const cleanupMountedPartial = () => {
+        for (let i = 0; i < renderers.length; i++) {
+            const r = renderers[i];
+            if (r && !r._disposed) {
+                try { r.dispose(); } catch (_) {}
+            }
+        }
+    };
+
+    try {
+        const parsedTasks = list.map((item) => {
+            const itemOpts = item.options || {};
+            const itemSignal = _linkAbortSignals([gridSignal, itemOpts.signal || null], cleanups);
+            const merged = Object.assign({}, globalOpts, itemOpts);
+            const parseMerged = itemSignal ? Object.assign({}, merged, { signal: itemSignal }) : merged;
+            const payload = item.data !== undefined ? item.data : item.text;
+            return framesFromTextAsync(payload, parseMerged).then((frames) => ({ item, frames, merged }));
+        });
+        const resolved = new Array(list.length);
+        const pending = parsedTasks.map((p, idx) => p.then((val) => { resolved[idx] = val; }));
+        await _awaitWithAbort(
+            Promise.all(pending),
+            gridSignal,
+            () => (abortedByCaller || (globalSignal && globalSignal.aborted))
+                ? _abortedError('py2Dmol.mountGridAsync', globalSignal)
+                : _superseded('py2Dmol.mountGridAsync')
+        );
+        if (abortedByCaller || (globalSignal && globalSignal.aborted)) {
+            throw _abortedError('py2Dmol.mountGridAsync', globalSignal);
+        }
+        // Superseded while parsing: mount none of it. A newer request that takes
+        // an element during the time slices below stops the grid there instead;
+        // what is already mounted was still the latest for its own element.
+        for (const t of requests.keys()) {
+            if (superseded(t)) throw _superseded('py2Dmol.mountGridAsync');
+        }
+
+        let idx = 0;
+        const nextFrameYield = () => new Promise((r) => {
+            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => r());
+            else setTimeout(r, 0);
+        });
+        while (idx < resolved.length) {
+            const tStart = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+            do {
+                if (abortedByCaller || (globalSignal && globalSignal.aborted)) {
+                    cleanupMountedPartial();
+                    throw _abortedError('py2Dmol.mountGridAsync', globalSignal);
+                }
+                const entry = resolved[idx];
+                const tgt = typeof entry.item.target === 'string'
+                    ? document.getElementById(entry.item.target) : entry.item.target;
+                if (!tgt) throw new Error('py2Dmol.mountGridAsync: missing target at index ' + idx);
+                if (superseded(tgt)) throw _superseded('py2Dmol.mountGridAsync');
+                const id = tgt.id || ('py2dmol_embed_' + (++seq));
+                tgt.id = id;
+                renderers[idx] = _mountFrames(tgt, id, entry.frames, entry.merged);
+                idx++;
+            } while (idx < resolved.length
+                && (((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - tStart) < sliceBudgetMs);
+            if (idx < resolved.length) {
+                await _awaitWithAbort(
+                    nextFrameYield(),
+                    gridSignal,
+                    () => (abortedByCaller || (globalSignal && globalSignal.aborted))
+                        ? _abortedError('py2Dmol.mountGridAsync', globalSignal)
+                        : _superseded('py2Dmol.mountGridAsync')
+                );
+            }
+        }
+        return renderers;
+    } catch (err) {
+        if (abortedByCaller || (globalSignal && globalSignal.aborted)) {
+            cleanupMountedPartial();
+        }
+        abortGrid('failed');
+        throw err;
+    } finally {
+        for (const rec of requests.values()) {
+            rec.onSupersede = null;
+        }
+        for (let i = 0; i < cleanups.length; i++) {
+            cleanups[i]();
+        }
     }
-    return renderers;
 }
 
 function _mountFrames(el, id, frames, opts) {
     const prevReg = (typeof window !== 'undefined' && window.py2dmol_viewers) ? window.py2dmol_viewers[id] : null;
+    const prevElRenderer = el ? el._py2dmolRenderer : null;
     if (prevReg && prevReg.renderer && typeof prevReg.renderer.dispose === 'function') {
         try { prevReg.renderer.dispose(); } catch (_) {}
-    } else if (el && el._py2dmolRenderer && typeof el._py2dmolRenderer.dispose === 'function') {
-        try { el._py2dmolRenderer.dispose(); } catch (_) {}
     }
-    if (el) el._py2dmolRenderer = null;
+    if (prevElRenderer && prevElRenderer !== (prevReg && prevReg.renderer) && typeof prevElRenderer.dispose === 'function') {
+        try { prevElRenderer.dispose(); } catch (_) {}
+    }
+    if (el && el._py2dmolRenderer === prevElRenderer) el._py2dmolRenderer = null;
 
     // ...with chrome, that means the notebook's own markup and wiring; without
     // it, a bare canvas and nothing else.
@@ -210,8 +417,9 @@ function _mountFrames(el, id, frames, opts) {
     const wantsPlay = opts.play !== undefined
         ? !!opts.play : frames.length > 1;
     const wantsChrome = !!(opts.controls || wantsPlay);
+    let releaseEmbedCss = null;
     if (wantsChrome) {
-        installShell(el, id);
+        releaseEmbedCss = installShell(el, id);
     } else {
         el.innerHTML = '';
         const canvas = document.createElement('canvas');
@@ -302,7 +510,18 @@ function _mountFrames(el, id, frames, opts) {
     const entry = (window.py2dmol_viewers || {})[id];
     if (!entry) throw new Error('py2Dmol.show: the viewer did not start');
     const renderer = entry.renderer;
-    if (el) el._py2dmolRenderer = renderer;
+    renderer._registryConfig = config;
+    if (el) {
+        el._py2dmolRenderer = renderer;
+        if (typeof renderer._onDispose === 'function') {
+            renderer._onDispose(() => {
+                if (el._py2dmolRenderer === renderer) el._py2dmolRenderer = null;
+            });
+        }
+    }
+    if (releaseEmbedCss && typeof renderer._onDispose === 'function') {
+        renderer._onDispose(releaseEmbedCss);
+    }
     attach(renderer);
     // ...the Style panel only when asked; the play strip is part of the shell
     // and the renderer hides it itself when there is nothing to play.
@@ -517,15 +736,32 @@ const SHELL_CSS = (rawId) => {
 `;
 };
 
-/** Put the shell and its stylesheet into the container, once. */
+const _embedCssRefs = new Map();
+
+/** Put the shell and its stylesheet into the container, once per active owner. */
 function installShell(el, id) {
-    if (!document.getElementById('py2dmol-embed-css-' + id)) {
+    const key = 'py2dmol-embed-css-' + id;
+    if (!document.getElementById(key)) {
         const style = document.createElement('style');
-        style.id = 'py2dmol-embed-css-' + id;
+        style.id = key;
         style.textContent = SHELL_CSS(id);
         document.head.appendChild(style);
     }
+    _embedCssRefs.set(key, (_embedCssRefs.get(key) || 0) + 1);
     el.innerHTML = SHELL(id);
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        const left = (_embedCssRefs.get(key) || 0) - 1;
+        if (left > 0) {
+            _embedCssRefs.set(key, left);
+        } else {
+            _embedCssRefs.delete(key);
+            const node = document.getElementById(key);
+            if (node) node.remove();
+        }
+    };
 }
 
 /** [a, b) as a list, which is what Python's (start, end) tuple means. */
@@ -1081,16 +1317,27 @@ function frameFromText(text, opts) {
 
 /** Async Web Worker Pool parse + convert returning Transferable-backed frames, with CSP/main fallback. */
 async function framesFromTextAsync(text, opts) {
+    const signal = opts && opts.signal;
+    if (signal && signal.aborted) {
+        throw _abortedError('py2Dmol.framesFromTextAsync', signal);
+    }
     let payload = text;
     if (typeof isBinaryCifInput === 'function' && isBinaryCifInput(payload)
         && typeof isGzipBinaryInput === 'function' && isGzipBinaryInput(payload)) {
-        payload = await decompressGzipBinaryAsync(payload);
+        payload = await _awaitWithAbort(
+            decompressGzipBinaryAsync(payload),
+            signal,
+            () => _abortedError('py2Dmol.framesFromTextAsync', signal)
+        );
     }
     if (typeof window !== 'undefined' && window.py2dmolWorkers) {
         return window.py2dmolWorkers.parseTextAsync(payload, opts, framesFromText);
     }
     if (typeof py2dmolWorkers !== 'undefined' && py2dmolWorkers) {
         return py2dmolWorkers.parseTextAsync(payload, opts, framesFromText);
+    }
+    if (signal && signal.aborted) {
+        throw _abortedError('py2Dmol.framesFromTextAsync', signal);
     }
     return framesFromText(payload, opts);
 }

@@ -1788,9 +1788,33 @@ function _createPy2dmolWorkerPool() {
         return Math.max(2, Math.min(8, hc));
     }
 
+    function _makeAbortError(signal) {
+        const reason = signal && signal.reason;
+        const message = (typeof reason === 'string' && reason)
+            ? reason
+            : (reason && reason.message ? reason.message : 'The operation was aborted.');
+        if (typeof DOMException === 'function') {
+            return new DOMException(message, 'AbortError');
+        }
+        const err = new Error(message);
+        err.name = 'AbortError';
+        return err;
+    }
+
+    function _cleanupEntry(entry) {
+        if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+        if (entry.cleanupSignal) {
+            const fn = entry.cleanupSignal;
+            entry.cleanupSignal = null;
+            fn();
+        }
+    }
+
     function _rejectPendingMap(slot, errMsg, markUnavailable) {
         for (const entry of slot.pending.values()) {
-            if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+            entry.settled = true;
+            entry.slot = null;
+            _cleanupEntry(entry);
             const err = new Error(errMsg);
             if (markUnavailable) err._workerUnavailable = true;
             entry.reject(err);
@@ -1813,6 +1837,8 @@ function _createPy2dmolWorkerPool() {
     function _rejectQueuedAll(errMsg, markUnavailable) {
         while (taskQueue.length) {
             const entry = taskQueue.shift();
+            entry.settled = true;
+            _cleanupEntry(entry);
             const err = new Error(errMsg);
             if (markUnavailable) err._workerUnavailable = true;
             entry.reject(err);
@@ -1849,7 +1875,9 @@ function _createPy2dmolWorkerPool() {
                 }
                 const entry = slot.pending.get(id);
                 if (!entry) return;
-                if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+                entry.settled = true;
+                entry.slot = null;
+                _cleanupEntry(entry);
                 slot.pending.delete(id);
                 slot.active = Math.max(0, slot.active - 1);
                 stats.activeWorkers = Math.max(0, stats.activeWorkers - 1);
@@ -1901,6 +1929,7 @@ function _createPy2dmolWorkerPool() {
         slot.active++;
         stats.activeWorkers++;
         if (stats.activeWorkers > stats.peakActiveWorkers) stats.peakActiveWorkers = stats.activeWorkers;
+        entry.slot = slot;
         if (entry.timeoutMs > 0) {
             const tid = entry.id;
             entry.timer = setTimeout(() => {
@@ -1919,7 +1948,9 @@ function _createPy2dmolWorkerPool() {
                 slot.worker.postMessage(Object.assign({ id: entry.id, cmd: entry.cmd }, entry.payload));
             }
         } catch (err) {
-            if (entry.timer) { clearTimeout(entry.timer); entry.timer = null; }
+            entry.settled = true;
+            entry.slot = null;
+            _cleanupEntry(entry);
             slot.pending.delete(entry.id);
             slot.active = Math.max(0, slot.active - 1);
             stats.activeWorkers = Math.max(0, stats.activeWorkers - 1);
@@ -1948,6 +1979,10 @@ function _createPy2dmolWorkerPool() {
     }
 
     function runTask(cmd, payload, transferList, timeoutMs, cancelKey, taskOpts) {
+        const signal = taskOpts && taskOpts.signal;
+        if (signal && signal.aborted) {
+            return Promise.reject(_makeAbortError(signal));
+        }
         if (!updateSupported()) {
             const uErr = new Error(blockedReason || 'worker-unavailable');
             uErr._workerUnavailable = true;
@@ -1963,6 +1998,8 @@ function _createPy2dmolWorkerPool() {
             for (let i = taskQueue.length - 1; i >= 0; i--) {
                 if (taskQueue[i].cancelKey === ck) {
                     const dropped = taskQueue.splice(i, 1)[0];
+                    dropped.settled = true;
+                    _cleanupEntry(dropped);
                     const cErr = new Error('worker-task-superseded');
                     cErr._workerCancelled = true;
                     dropped.reject(cErr);
@@ -1975,7 +2012,7 @@ function _createPy2dmolWorkerPool() {
             : (Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 60000);
         stats.dispatched++;
         return new Promise((resolve, reject) => {
-            taskQueue.push({
+            const entry = {
                 id,
                 cmd,
                 payload,
@@ -1987,7 +2024,44 @@ function _createPy2dmolWorkerPool() {
                 resolve,
                 reject,
                 timer: null,
-            });
+                slot: null,
+                settled: false,
+                cleanupSignal: null,
+            };
+            if (signal && typeof signal.addEventListener === 'function') {
+                const onAbort = () => {
+                    if (entry.settled) return;
+                    entry.settled = true;
+                    _cleanupEntry(entry);
+                    const qIdx = taskQueue.indexOf(entry);
+                    if (qIdx >= 0) {
+                        taskQueue.splice(qIdx, 1);
+                    } else {
+                        const slot = entry.slot;
+                        if (slot && slot.pending.has(entry.id)) {
+                            slot.pending.delete(entry.id);
+                            slot.active = Math.max(0, slot.active - 1);
+                            stats.activeWorkers = Math.max(0, stats.activeWorkers - 1);
+                            entry.slot = null;
+                            // PF18: terminate and replace the worker running this cancelled
+                            // parse so a slow parse does not block subsequent requests.
+                            _evictSlot(slot, 'worker-aborted', false);
+                            if (updateSupported() && workers.length < maxPoolSize()) {
+                                spawnWorkerSlot();
+                            }
+                            drainQueue();
+                        }
+                    }
+                    reject(_makeAbortError(signal));
+                };
+                entry.cleanupSignal = () => {
+                    if (typeof signal.removeEventListener === 'function') {
+                        signal.removeEventListener('abort', onAbort);
+                    }
+                };
+                signal.addEventListener('abort', onAbort, { once: true });
+            }
+            taskQueue.push(entry);
             drainQueue();
         });
     }
@@ -2071,6 +2145,10 @@ function _createPy2dmolWorkerPool() {
     const knownProjectionWorker = new Map();
 
     async function parseTextAsync(text, opts, mainFallbackFn) {
+        const signal = opts && opts.signal;
+        if (signal && signal.aborted) {
+            throw _makeAbortError(signal);
+        }
         const isBin = typeof isBinaryCifInput === 'function' && isBinaryCifInput(text);
         const useWorker = !(opts && opts.noWorker) && updateSupported();
         const workerOpts = opts ? {
@@ -2078,6 +2156,7 @@ function _createPy2dmolWorkerPool() {
             keepHeavyAtoms: !!(opts.keepHeavyAtoms || opts.keepBackbone),
         } : {};
         const timeoutMs = (opts && opts.workerTimeoutMs !== undefined) ? opts.workerTimeoutMs : 0;
+        const taskOpts = signal ? { signal } : undefined;
         if (useWorker) {
             try {
                 let res;
@@ -2089,21 +2168,28 @@ function _createPy2dmolWorkerPool() {
                         bcifBytes: copy,
                         opts: workerOpts,
                         verifyTransfer: !!(opts && opts.verifyTransfer),
-                    }, [copy.buffer], timeoutMs);
+                    }, [copy.buffer], timeoutMs, null, taskOpts);
                 } else {
                     res = await runTask('parseAndConvert', {
                         text,
                         opts: workerOpts,
                         verifyTransfer: !!(opts && opts.verifyTransfer),
-                    }, undefined, timeoutMs);
+                    }, undefined, timeoutMs, null, taskOpts);
+                }
+                if (signal && signal.aborted) {
+                    throw _makeAbortError(signal);
                 }
                 if (!res.needMainThread && Array.isArray(res.frames)) {
                     return res.frames.map(unpackWorkerFrame);
                 }
             } catch (err) {
+                if (signal && signal.aborted) throw _makeAbortError(signal);
                 if (!_isWorkerUnavailableError(err)) throw err;
                 // Fall through cleanly to main-thread parser when workers are unavailable / CSP-blocked.
             }
+        }
+        if (signal && signal.aborted) {
+            throw _makeAbortError(signal);
         }
         stats.fallbackCount++;
         if (typeof mainFallbackFn === 'function') return mainFallbackFn(text, opts);

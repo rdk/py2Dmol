@@ -29,6 +29,175 @@
 //
 // `coords` is not in the list because it is not optional; it is set first and
 // a frame without it never reaches this loop.
+// Singleton page-level MutationObserver per document (PF17):
+// 25 notebook viewers on one page share ONE observer callback for DOM removals
+// and mailbox updates (`py2dmol_live_<id>`), auto-disposing any viewer whose
+// container or cell output wrapper is removed from the document.
+const _pageHubs = typeof WeakMap === 'function' ? new WeakMap() : null;
+let _fallbackPageHub = null;
+
+function _getPageHub(doc) {
+    if (!doc) return null;
+    let hub = _pageHubs ? _pageHubs.get(doc) : _fallbackPageHub;
+    if (hub) return hub;
+
+    const byMailboxId = new Map();
+    const entries = new Set();
+    let observer = null;
+
+    const disconnectIfEmpty = () => {
+        if (entries.size === 0 && observer) {
+            observer.disconnect();
+            observer = null;
+        }
+    };
+
+    const matchMailbox = (node) => {
+        if (!node || node.nodeType !== 1) return null;
+        const id = node.id;
+        return (id && id.startsWith('py2dmol_live_') && byMailboxId.has(id))
+            ? byMailboxId.get(id)
+            : null;
+    };
+
+    const inspectSubtreeMailboxes = (root, outSet) => {
+        if (!root || root.nodeType !== 1) return;
+        const direct = matchMailbox(root);
+        if (direct) outSet.add(direct);
+        if (root.firstElementChild && typeof root.querySelectorAll === 'function'
+            && (!root.id || !root.id.startsWith('py2dmol_live_'))) {
+            const found = root.querySelectorAll('[id^="py2dmol_live_"]');
+            for (let i = 0; i < found.length; i++) {
+                const entry = matchMailbox(found[i]);
+                if (entry) outSet.add(entry);
+            }
+        }
+    };
+
+    const handleMutations = (records) => {
+        const mailboxTargets = new Set();
+        let anyRemoved = false;
+
+        for (let i = 0; i < records.length; i++) {
+            const rec = records[i];
+            if (rec.type === 'characterData') {
+                const entry = matchMailbox(rec.target && rec.target.parentNode);
+                if (entry) mailboxTargets.add(entry);
+                continue;
+            }
+            if (rec.type === 'attributes') {
+                const entry = matchMailbox(rec.target);
+                if (entry) mailboxTargets.add(entry);
+                continue;
+            }
+            const directTarget = matchMailbox(rec.target);
+            if (directTarget) mailboxTargets.add(directTarget);
+            if (rec.addedNodes && rec.addedNodes.length) {
+                for (let j = 0; j < rec.addedNodes.length; j++) {
+                    const n = rec.addedNodes[j];
+                    if (n && n.nodeType === 1) inspectSubtreeMailboxes(n, mailboxTargets);
+                }
+            }
+            if (rec.removedNodes && rec.removedNodes.length && !anyRemoved) {
+                for (let j = 0; j < rec.removedNodes.length; j++) {
+                    const rn = rec.removedNodes[j];
+                    if (rn && rn.nodeType === 1) {
+                        anyRemoved = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        for (const entry of mailboxTargets) {
+            if (!entry.renderer || entry.renderer._disposed) continue;
+            entry.processMailbox();
+        }
+
+        for (const entry of Array.from(entries)) {
+            if (!entry.renderer || entry.renderer._disposed) {
+                hub.unregister(entry);
+                continue;
+            }
+            const el = entry.container;
+            if (!el) continue;
+            if (el.isConnected) {
+                entry.wasConnected = true;
+            } else if (anyRemoved && entry.wasConnected) {
+                hub.unregister(entry);
+                try { entry.renderer.dispose(); } catch (_) {}
+            }
+        }
+        disconnectIfEmpty();
+    };
+
+    const ensureObserver = () => {
+        if (observer || entries.size === 0 || typeof MutationObserver !== 'function') return;
+        const root = doc.body || doc.documentElement;
+        if (!root) return;
+        observer = new MutationObserver(handleMutations);
+        observer.observe(root, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+            attributes: true,
+            attributeFilter: ['data-seq'],
+        });
+    };
+
+    hub = {
+        register(entry) {
+            entries.add(entry);
+            if (entry.mailboxId) byMailboxId.set(entry.mailboxId, entry);
+            if (entry.container && entry.container.isConnected) {
+                entry.wasConnected = true;
+            }
+            ensureObserver();
+            entry.processMailbox();
+        },
+        unregister(entry) {
+            entries.delete(entry);
+            if (entry.mailboxId && byMailboxId.get(entry.mailboxId) === entry) {
+                byMailboxId.delete(entry.mailboxId);
+            }
+            disconnectIfEmpty();
+        },
+    };
+    if (_pageHubs) _pageHubs.set(doc, hub);
+    else _fallbackPageHub = hub;
+    return hub;
+}
+
+let _activeSelectionOwner = null;
+const _nullSelectionRenderer = () => null;
+
+function _bindSelectionHost(renderer, containerElement, wireFn) {
+    let live = renderer;
+    let owner = renderer;
+    _activeSelectionOwner = owner;
+    if (typeof py2dmolSelectionHost === 'function') {
+        py2dmolSelectionHost({ renderer: () => live, root: containerElement });
+    }
+    if (typeof wireFn === 'function') wireFn();
+    let swatchesFn = (typeof window !== 'undefined') ? window.refreshSelectionSwatches : null;
+    renderer._onDispose(() => {
+        live = null;
+        const owned = owner;
+        owner = null;
+        const sw = swatchesFn;
+        swatchesFn = null;
+        if (typeof window !== 'undefined' && sw && window.refreshSelectionSwatches === sw) {
+            window.refreshSelectionSwatches = null;
+        }
+        if (owned && _activeSelectionOwner === owned) {
+            _activeSelectionOwner = null;
+            if (typeof py2dmolSelectionHost === 'function') {
+                py2dmolSelectionHost({ renderer: _nullSelectionRenderer, root: null });
+            }
+        }
+    });
+}
+
 const STATIC_FRAME_FIELDS = [
     ['chains', 'chains'],
     ['position_types', 'position_types'],
@@ -139,6 +308,7 @@ const { canvas, ctx, dpr: currentDPR, width: displayWidth, height: displayHeight
 
 const renderer = new Pseudo3DRenderer(canvas, config);
 renderer.viewerId = viewerId;  // Store viewerId for config access
+if (registryConfig) renderer._registryConfig = registryConfig;
 viewport.attach(renderer);
 // ...bound now, and asked from the render loop from here on: the heatmap and
 // scatter panels are built further down (one of them possibly after its
@@ -203,8 +373,11 @@ if (renderer.selectionEnabled
         // code drew a correct panel or a bare one depending on a random id, and
         // it took three runs of tests/selection_shells.py to see a second face.
         const id = containerElement.id;
-        window.py2dmolPanel.installSelectionPanelCSS(
+        const releaseSelectionCss = window.py2dmolPanel.installSelectionPanelCSS(
             id ? '#' + (window.CSS && CSS.escape ? CSS.escape(id) : id) : '');
+        if (typeof releaseSelectionCss === 'function') {
+            renderer._onDispose(releaseSelectionCss);
+        }
         mount.appendChild(window.py2dmolPanel.buildSelectionPanel());
     }
 }
@@ -236,16 +409,13 @@ viewport.settle(renderer);
 // that never opens.
 if (typeof wireSelectionPanel === 'function'
     && containerElement.querySelector('#selectionPanel')) {
-    if (typeof py2dmolSelectionHost === 'function') {
-        // ...AND WHICH PANEL IS THIS VIEWER'S. Two viewers with chrome on one
-        // page are two panels with the same ids, and getElementById answers
-        // with whichever is first in the document - so one viewer's click
-        // opened the other's panel while its own stayed shut. Named per
-        // viewer, and re-named here on every wire, which is what makes the
-        // last viewer to be built the one its own controls drive.
-        py2dmolSelectionHost({ renderer: () => renderer, root: containerElement });
-    }
-    wireSelectionPanel();
+    // ...AND WHICH PANEL IS THIS VIEWER'S. Two viewers with chrome on one
+    // page are two panels with the same ids, and getElementById answers
+    // with whichever is first in the document - so one viewer's click
+    // opened the other's panel while its own stayed shut. Named per
+    // viewer, and re-named here on every wire, which is what makes the
+    // last viewer to be built the one its own controls drive.
+    _bindSelectionHost(renderer, containerElement, wireSelectionPanel);
 }
 
 // 4. Setup the heatmap panel (if enabled).
@@ -266,6 +436,7 @@ if (config.plddt?.enabled && window.Plddt && window.Plddt.initialize) {
 if (config.heatmap?.enabled ?? config.pae?.enabled) {
     // Initialize immediately if the panel is already loaded
     const initHeatmap = () => {
+        if (renderer._disposed) return;
         if (window.Heatmap && window.Heatmap.initialize) {
             window.Heatmap.initialize(renderer, containerElement, config);
         }
@@ -276,6 +447,7 @@ if (config.heatmap?.enabled ?? config.pae?.enabled) {
     } else {
         // Wait for script
         window.addEventListener('py2dmol_heatmap_loaded', initHeatmap, { once: true });
+        renderer._onDispose(() => window.removeEventListener('py2dmol_heatmap_loaded', initHeatmap));
     }
 }
 
@@ -315,6 +487,7 @@ if (config.scatter && config.scatter.enabled) {
                 let lastWidth = scatterDisplaySize;
                 let lastHeight = scatterDisplaySize;
                 const resizeObserver = new ResizeObserver(entries => {
+                    if (renderer._disposed) return;
                     if (!entries || entries.length === 0) return;
                     const rect = entries[0].contentRect || {};
                     const newWidth = Math.max(rect.width || scatterDisplaySize, 1);
@@ -338,18 +511,27 @@ if (config.scatter && config.scatter.enabled) {
                     }
                 });
                 resizeObserver.observe(scatterContainer);
+                renderer._onDispose(() => resizeObserver.disconnect());
             } else if (!window.ResizeObserver) {
                 console.warn("py2dmol: ResizeObserver not supported. Scatter resizing will not work.");
             }
 
             // Function to initialize scatter renderer
             const initializeScatterRenderer = () => {
-                if (!window.ScatterPlotViewer) {
+                if (renderer._disposed || !window.ScatterPlotViewer) {
                     return;
                 }
 
                 const scatterRenderer = new window.ScatterPlotViewer(scatterCanvas, renderer);
                 renderer.setScatterRenderer(scatterRenderer);
+                renderer._onDispose(() => {
+                    if (typeof scatterRenderer.destroy === 'function') {
+                        try { scatterRenderer.destroy(); } catch (_) {}
+                    }
+                    if (renderer.scatterRenderer === scatterRenderer) {
+                        renderer.scatterRenderer = null;
+                    }
+                });
 
                 // Initialize with empty data (labels will be set when object metadata is available)
                 scatterRenderer.setData([], [], 'X', 'Y');
@@ -451,7 +633,8 @@ if (config.scatter && config.scatter.enabled) {
             };
 
             // Try to initialize immediately (offline mode) or wait for scatter script load event
-            requestAnimationFrame(() => {
+            const scatterInitRaf = requestAnimationFrame(() => {
+                if (renderer._disposed) return;
                 if (window.ScatterPlotViewer) {
                     initializeScatterRenderer();
                 } else {
@@ -465,6 +648,10 @@ if (config.scatter && config.scatter.enabled) {
                     // the moment the panel arrives any other way.
                     document.addEventListener('py2dmol_scatter_loaded', initializeScatterRenderer, { once: true });
                 }
+            });
+            renderer._onDispose(() => {
+                cancelAnimationFrame(scatterInitRaf);
+                document.removeEventListener('py2dmol_scatter_loaded', initializeScatterRenderer);
             });
         }
     } catch (e) {
@@ -1624,6 +1811,14 @@ if ((window.py2dmol_staticData && window.py2dmol_staticData[viewerId]) && (windo
             }
             if (config.cameraStorageKey && typeof renderer.enableCameraPersistence === 'function' && !renderer._cameraPersistUnsub) {
                 renderer._cameraPersistUnsub = renderer.enableCameraPersistence(config.cameraStorageKey);
+                if (typeof renderer._cameraPersistUnsub === 'function') {
+                    renderer._onDispose(() => {
+                        if (typeof renderer._cameraPersistUnsub === 'function') {
+                            try { renderer._cameraPersistUnsub(); } catch (_) {}
+                            renderer._cameraPersistUnsub = null;
+                        }
+                    });
+                }
             }
             // AN ASKED-FOR ORIENTATION REPLACES THE AUTOMATIC ONE. It runs
             // after it rather than instead of it because the automatic pass is
@@ -1644,7 +1839,8 @@ if ((window.py2dmol_staticData && window.py2dmol_staticData[viewerId]) && (windo
             if (config.focus) applyFocus(config.focus);
             // Update PAE container visibility after initial load
             // Use requestAnimationFrame to ensure PAE renderer is initialized
-            requestAnimationFrame(() => {
+            const initSyncRaf = requestAnimationFrame(() => {
+                if (renderer._disposed) return;
                 if (window.Heatmap) {
                     window.Heatmap.syncToDrawn(renderer);
                 }
@@ -1656,6 +1852,7 @@ if ((window.py2dmol_staticData && window.py2dmol_staticData[viewerId]) && (windo
 
                 renderer.updateScatterContainerVisibility();
             });
+            renderer._onDispose(() => cancelAnimationFrame(initSyncRaf));
         }
     } catch (error) {
         console.error("Error loading static object data:", error);
@@ -1794,15 +1991,25 @@ const applyMetadataToObject = (obj, meta) => {
 };
 
 let scatterRefreshPending = false;
+let scatterRefreshRaf = 0;
 const scheduleScatterRefresh = () => {
-    if (scatterRefreshPending) return;
+    if (scatterRefreshPending || renderer._disposed) return;
     scatterRefreshPending = true;
-    requestAnimationFrame(() => {
+    scatterRefreshRaf = requestAnimationFrame(() => {
+        scatterRefreshRaf = 0;
         scatterRefreshPending = false;
+        if (renderer._disposed) return;
         // shows or hides the box, and refreshes the data when it shows
         renderer.updateScatterContainerVisibility();
     });
 };
+renderer._onDispose(() => {
+    if (scatterRefreshRaf) {
+        cancelAnimationFrame(scatterRefreshRaf);
+        scatterRefreshRaf = 0;
+    }
+    scatterRefreshPending = false;
+});
 
 const handleIncrementalStateUpdate = (newFramesByObject, changedMetadataByObject, seq = null, viewerBlock = null) => {
     /**
@@ -2104,26 +2311,20 @@ const processMailbox = () => {
     handleIncrementalStateUpdate(frames, meta, seq, payload.viewer || null);
 };
 
-const mailboxObserver = new MutationObserver(() => processMailbox());
-
-const startMailboxObserver = () => {
-    const node = document.getElementById(mailboxId);
-    if (!node) return false;
-    mailboxObserver.disconnect();
-    mailboxObserver.observe(node, { characterData: true, childList: true });
-    processMailbox();
-    return true;
+const mailboxEntry = {
+    mailboxId,
+    container: containerElement,
+    renderer,
+    wasConnected: !!(containerElement && containerElement.isConnected),
+    processMailbox,
 };
-
-// Observe document for mailbox creation/replacement (update_display swaps the node)
-const mailboxRootObserver = new MutationObserver(() => {
-    startMailboxObserver();
-});
-mailboxRootObserver.observe(document.body, { childList: true, subtree: true });
-renderer._onDispose(() => { mailboxObserver.disconnect(); mailboxRootObserver.disconnect(); });
-
-// Kick off once in case mailbox already exists
-startMailboxObserver();
+const pageHub = _getPageHub(containerElement ? containerElement.ownerDocument : document);
+if (pageHub) {
+    pageHub.register(mailboxEntry);
+    renderer._onDispose(() => pageHub.unregister(mailboxEntry));
+} else {
+    processMailbox();
+}
 
 // 13. Expose Public API
 // Use viewerId parameter passed to function

@@ -118,6 +118,8 @@ class PlddtGraph {
         }
         container.appendChild(svg);
         container.appendChild(this.tip);
+        this._destroyed = false;
+        this._svgCleanups = [];
         this._dirtySize = true;
         this._ro = new ResizeObserver(() => { this._dirtySize = true; });
         this._ro.observe(container);
@@ -447,15 +449,16 @@ class PlddtGraph {
 
     setupInteraction() {
         const svg = this.svg;
-        svg.addEventListener('mousedown', (e) => {
-            if (e.button !== 0 || !this.n) return;
+        const onMouseDown = (e) => {
+            if (e.button !== 0 || !this.n || this._destroyed) return;
             this.isDragging = true;
             this.dragAdds = e.shiftKey;
             this.dragFrom = this.dragTo = this._at(e);
             this._apply();
             e.preventDefault();
-        });
-        svg.addEventListener('mousemove', (e) => {
+        };
+        const onMouseMove = (e) => {
+            if (this._destroyed) return;
             const r = this._at(e);
             if (r >= 0 && this.n) {
                 const b = this.box(), x = xOf(r, this.n, b);
@@ -475,20 +478,53 @@ class PlddtGraph {
             if (!this.isDragging || r === this.dragTo) return;
             this.dragTo = r;
             this._apply();
-        });
-        svg.addEventListener('mouseleave', () => {
+        };
+        const onMouseLeave = () => {
             this.isDragging = false;
             this.hover.setAttribute('visibility', 'hidden');
             this.tip.style.visibility = 'hidden';
-        });
-        svg.addEventListener('mouseup', () => { this.isDragging = false; });
-        svg.addEventListener('dblclick', () => {
+        };
+        const onMouseUp = () => { this.isDragging = false; };
+        const onDblClick = () => {
+            if (this._destroyed) return;
             // The way back out is `clearResidueSelection`, NOT the setter with
             // an empty set: parts/ui.js reads the two differently, and wrapping
             // only the setter is how the gesture a reader makes came to be the
             // one that did not work.
             this.mainRenderer.clearResidueSelection();
+        };
+        svg.addEventListener('mousedown', onMouseDown);
+        svg.addEventListener('mousemove', onMouseMove);
+        svg.addEventListener('mouseleave', onMouseLeave);
+        svg.addEventListener('mouseup', onMouseUp);
+        svg.addEventListener('dblclick', onDblClick);
+        this._svgCleanups.push(() => {
+            svg.removeEventListener('mousedown', onMouseDown);
+            svg.removeEventListener('mousemove', onMouseMove);
+            svg.removeEventListener('mouseleave', onMouseLeave);
+            svg.removeEventListener('mouseup', onMouseUp);
+            svg.removeEventListener('dblclick', onDblClick);
         });
+    }
+
+    destroy() {
+        this._destroyed = true;
+        this.isDragging = false;
+        if (this._ro) {
+            try { this._ro.disconnect(); } catch (_) {}
+            this._ro = null;
+        }
+        if (this._svgCleanups) {
+            for (const fn of this._svgCleanups.splice(0)) {
+                try { fn(); } catch (_) {}
+            }
+        }
+        if (this.svg && this.svg.parentNode) {
+            this.svg.parentNode.removeChild(this.svg);
+        }
+        if (this.tip && this.tip.parentNode) {
+            this.tip.parentNode.removeChild(this.tip);
+        }
     }
 }
 
@@ -571,9 +607,16 @@ window.Plddt = {
         if (renderer.plddtRenderer && renderer.plddtRenderer.container === box) {
             return renderer.plddtRenderer;
         }
-        renderer.plddtRenderer = new PlddtGraph(box, renderer);
+        const graph = new PlddtGraph(box, renderer);
+        renderer.plddtRenderer = graph;
         renderer.plddtContainer = box;
-        return renderer.plddtRenderer;
+        if (typeof renderer._onDispose === 'function') {
+            renderer._onDispose(() => {
+                graph.destroy();
+                if (renderer.plddtRenderer === graph) renderer.plddtRenderer = null;
+            });
+        }
+        return graph;
     },
 
     /**

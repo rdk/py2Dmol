@@ -948,17 +948,34 @@ function selectionPanelCSS(scope) {
     return SELECTION_PANEL_CSS.replace(/\bSCOPE\b/g, scope || '');
 }
 
+const _selectionCssRefs = new Map();
+
 /**
- * ...and inject it, once per scope. Keyed by the scope rather than by a fixed
- * id, because two embeds on one page are two scopes and each needs its own.
+ * ...and inject it, once per scope, returning a cleanup that removes it when
+ * no active viewer still holds that scope.
  */
 function installSelectionPanelCSS(scope) {
     const key = 'py2dmol-selection-css' + (scope ? '-' + scope.replace(/\W/g, '') : '');
-    if (document.getElementById(key)) return;
-    const style = document.createElement('style');
-    style.id = key;
-    style.textContent = selectionPanelCSS(scope);
-    document.head.appendChild(style);
+    if (!document.getElementById(key)) {
+        const style = document.createElement('style');
+        style.id = key;
+        style.textContent = selectionPanelCSS(scope);
+        document.head.appendChild(style);
+    }
+    _selectionCssRefs.set(key, (_selectionCssRefs.get(key) || 0) + 1);
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        const left = (_selectionCssRefs.get(key) || 0) - 1;
+        if (left > 0) {
+            _selectionCssRefs.set(key, left);
+        } else {
+            _selectionCssRefs.delete(key);
+            const node = document.getElementById(key);
+            if (node) node.remove();
+        }
+    };
 }
 
 // ============================================================================

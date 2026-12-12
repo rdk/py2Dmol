@@ -52,6 +52,9 @@ class ScatterPlotViewer {
 
         this.hoveredIndex = -1; // Index of hovered point
         this.currentFrameIndex = -1; // Currently displayed frame
+        this._destroyed = false;
+        this._renderRaf = 0;
+        this._canvasCleanups = [];
 
         this.setupInteraction();
 
@@ -230,7 +233,8 @@ class ScatterPlotViewer {
 
     setupInteraction() {
         // Mouse move for hover
-        this.canvas.addEventListener('mousemove', (e) => {
+        const onMouseMove = (e) => {
+            if (this._destroyed) return;
             const { x, y } = this.getMousePos(e);
             const nearestIndex = this.findNearestPoint(x, y);
 
@@ -241,19 +245,21 @@ class ScatterPlotViewer {
                 // Update cursor
                 this.canvas.style.cursor = nearestIndex >= 0 ? 'pointer' : 'default';
             }
-        });
+        };
 
         // Mouse leave
-        this.canvas.addEventListener('mouseleave', () => {
+        const onMouseLeave = () => {
+            if (this._destroyed) return;
             if (this.hoveredIndex >= 0) {
                 this.hoveredIndex = -1;
                 this.render();
             }
             this.canvas.style.cursor = 'default';
-        });
+        };
 
         // Click to jump to frame
-        this.canvas.addEventListener('click', (e) => {
+        const onClick = (e) => {
+            if (this._destroyed) return;
             const { x, y } = this.getMousePos(e);
             const nearestIndex = this.findNearestPoint(x, y);
 
@@ -261,6 +267,15 @@ class ScatterPlotViewer {
                 // Jump to this frame in the main viewer
                 this.mainRenderer.setFrame(nearestIndex);
             }
+        };
+
+        this.canvas.addEventListener('mousemove', onMouseMove);
+        this.canvas.addEventListener('mouseleave', onMouseLeave);
+        this.canvas.addEventListener('click', onClick);
+        this._canvasCleanups.push(() => {
+            this.canvas.removeEventListener('mousemove', onMouseMove);
+            this.canvas.removeEventListener('mouseleave', onMouseLeave);
+            this.canvas.removeEventListener('click', onClick);
         });
     }
 
@@ -278,13 +293,14 @@ class ScatterPlotViewer {
     /** A render on the next frame; any number of asks before it are one draw. */
     scheduleRender(forceRecalculate = false) {
         this._pendingForce = this._pendingForce || forceRecalculate;
-        if (this._renderPending) return;
+        if (this._destroyed || this._renderPending) return;
         this._renderPending = true;
-        requestAnimationFrame(() => {
+        this._renderRaf = requestAnimationFrame(() => {
+            this._renderRaf = 0;
             this._renderPending = false;
             const f = this._pendingForce;
             this._pendingForce = false;
-            this.render(f);
+            if (!this._destroyed) this.render(f);
         });
     }
 
@@ -618,8 +634,20 @@ class ScatterPlotViewer {
     }
 
     destroy() {
-        if (this.frameChangeHandler) {
+        this._destroyed = true;
+        if (this._renderRaf) {
+            cancelAnimationFrame(this._renderRaf);
+            this._renderRaf = 0;
+        }
+        this._renderPending = false;
+        if (this._canvasCleanups) {
+            for (const fn of this._canvasCleanups.splice(0)) {
+                try { fn(); } catch (_) {}
+            }
+        }
+        if (this.frameChangeHandler && typeof document !== 'undefined') {
             document.removeEventListener('py2dmol-frame-change', this.frameChangeHandler);
+            this.frameChangeHandler = null;
         }
     }
 }

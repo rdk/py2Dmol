@@ -646,6 +646,8 @@ function mountNotebookViewer(viewerId) {
     let parseCount = 0;
     const observers = [];
     const mailboxNode = {
+        nodeType: 1,
+        id: 'py2dmol_live_' + viewerId,
         attrs: {},
         textContent: '',
         getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
@@ -682,6 +684,7 @@ function mountNotebookViewer(viewerId) {
     const canvasEl = makeEl();
     const containerEl = makeEl();
     containerEl.id = 'c_' + viewerId;
+    containerEl.isConnected = true;
     const skipSels = new Set(['#stylePanelMount', '#selectionPanelMount', '#selectionPanel', '#scatterContainer', '#scatterCanvas', '#heatmapCanvas', '#objectSelect']);
     const elCache = new Map([['#canvas', canvasEl]]);
     containerEl.querySelector = (sel) => {
@@ -809,17 +812,23 @@ vPatch.api.handleIncrementalStateUpdate(
 assert.deepStrictEqual(vPatch.api.renderer.objectsData['0'].frames[0].color, { type: 'literal', value: 'purple' });
 assert.strictEqual(vPatch.api.renderer.objectsData['0'].frames[1].color, null);
 
-// 4. processMailbox() skips JSON.parse when data-seq <= mailboxSeq
+// 4. processMailbox() routes through singleton page MutationObserver and skips JSON.parse when data-seq <= mailboxSeq
 const vMb = mountNotebookViewer('u6_mailbox');
-const mailboxObs = vMb.observers.find((o) => o.targets.includes(vMb.mailboxNode));
-const rootObs = vMb.observers.find((o) => o.targets.includes(vMb.docBody));
-assert(mailboxObs && rootObs, 'expected mailbox and root MutationObservers');
+const rootObsList = vMb.observers.filter((o) => o.targets.includes(vMb.docBody));
+const perNodeObsList = vMb.observers.filter((o) => o.targets.includes(vMb.mailboxNode));
+assert.strictEqual(rootObsList.length, 1, 'expected singleton page MutationObserver');
+assert.strictEqual(perNodeObsList.length, 0, 'unexpected per-viewer mailbox MutationObserver');
+const rootObs = rootObsList[0];
 const triggerMailbox = () => {
-    mailboxObs.cb([]);
-    rootObs.cb([]);
+    rootObs.cb([
+        { type: 'attributes', target: vMb.mailboxNode },
+        { type: 'childList', target: vMb.mailboxNode, addedNodes: [], removedNodes: [] },
+    ]);
 };
 const triggerPageDomChange = () => {
-    rootObs.cb([]);
+    rootObs.cb([
+        { type: 'childList', target: vMb.docBody, addedNodes: [{ nodeType: 1, id: 'unrelated_dom_node' }], removedNodes: [] },
+    ]);
 };
 const makeMailboxPayload = (seq) => JSON.stringify({
     seq,
@@ -831,7 +840,7 @@ vMb.mailboxNode.setAttribute('data-seq', '5');
 vMb.mailboxNode.textContent = makeMailboxPayload(5);
 vMb.resetParseCount();
 triggerMailbox();
-assert.strictEqual(vMb.getParseCount(), 1, 'initial mailbox delivery should parse once across both observers');
+assert.strictEqual(vMb.getParseCount(), 1, 'initial mailbox delivery should parse once through singleton observer');
 assert.strictEqual(vMb.api.renderer.objectsData['0'].frames.length, 1);
 
 vMb.resetParseCount();
@@ -844,11 +853,11 @@ assert.strictEqual(vMb.getParseCount(), 0, 'older data-seq < mailboxSeq must ski
 
 // Legacy mailbox node without data-seq still parses and deduplicates via payload.seq
 vMb.mailboxNode.removeAttribute('data-seq');
-mailboxObs.cb([]);
+triggerMailbox();
 assert.strictEqual(vMb.getParseCount(), 1, 'legacy node without data-seq still parses');
 assert.strictEqual(vMb.api.renderer.objectsData['0'].frames.length, 1);
 
-// New data-seq triggers parse once across both observers and applies frame
+// New data-seq triggers parse once through singleton observer and applies frame
 vMb.resetParseCount();
 vMb.mailboxNode.setAttribute('data-seq', '6');
 vMb.mailboxNode.textContent = makeMailboxPayload(6);
