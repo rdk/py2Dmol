@@ -86,6 +86,21 @@ function makeRenderer(frames) {
             this.useGPU = true;
             this.drawMode = false;
             this.renders = [];
+            this._disposed = false;
+            this._cleanups = [];
+        }
+        _onDispose(fn) {
+            if (this._disposed) { try { fn(); } catch (_) {} return; }
+            this._cleanups.push(fn);
+        }
+        dispose() {
+            this._disposed = true;
+            for (const fn of this._cleanups.splice(0)) { try { fn(); } catch (_) {} }
+            this._surfaceLayer = null;
+            if (this._surfaceLayers) this._surfaceLayers.clear();
+            this._surfaceLayers = null;
+            this._surfMergedFrame = null;
+            this._surfMergedCoords = null;
         }
         clipSlabOn() { return this.clipNear !== null && this.clipFar !== null && this.clipNear > this.clipFar; }
         render(reason) { this.renders.push(reason); }
@@ -1037,8 +1052,12 @@ function makeRenderer(frames) {
     {
         const zlib = require('zlib');
         const bytesOf = (a) => Buffer.from(a.buffer, a.byteOffset, a.byteLength);
-        const sameMesh = (a, b) => !!(a && b && a.vertexCount === b.vertexCount
-            && bytesOf(a.positions).equals(bytesOf(b.positions)));
+        const sameMesh = (a, b) => !!(a && b && a.vertexCount === b.vertexCount && a.triCount === b.triCount
+            && bytesOf(a.positions).equals(bytesOf(b.positions))
+            && bytesOf(a.indices).equals(bytesOf(b.indices))
+            && bytesOf(a.resIds).equals(bytesOf(b.resIds))
+            && bytesOf(a.normalsOct).equals(bytesOf(b.normalsOct))
+            && bytesOf(a.enclosure).equals(bytesOf(b.enclosure)));
         // what setSurface's own synchronous branch builds, with no cache in the way
         const indep = (frame, st) => mesher.buildGaussianSurface(
             mesher.collectModeAAtoms(frame, { excludeLigands: st.excludeLigands, includeShortPeptides: st.includeShortPeptides, chains: st.chains }),
@@ -1100,12 +1119,35 @@ function makeRenderer(frames) {
         // A repacked chain and a point mutant, each in a second viewer beside the wild type.
         const rWT = makeRenderer([WT]);
         const mWT = await rWT.setSurface({});
+        const ownWT = indep(WT, slotOf(rWT));
+        assert(sameMesh(mWT, ownWT), 'H1 wild type: warm/cold positions, indices, and ownership match independent build');
+        const cloneFrame = (f) => ({
+            coords: f.coords.map((p) => p.slice()),
+            chains: f.chains ? f.chains.slice() : null,
+            position_types: f.position_types ? f.position_types.slice() : null,
+            position_names: f.position_names ? f.position_names.slice() : null,
+            sidechains: f.sidechains ? {
+                pos: new Int32Array(f.sidechains.pos),
+                frameOf: new Int32Array(f.sidechains.frameOf),
+                coef: new Float32Array(f.sidechains.coef),
+                bonds: f.sidechains.bonds ? new Int32Array(f.sidechains.bonds) : null,
+                toBackbone: f.sidechains.toBackbone ? new Int32Array(f.sidechains.toBackbone) : null,
+                names: f.sidechains.names ? f.sidechains.names.slice() : null,
+                elements: f.sidechains.elements ? f.sidechains.elements.slice() : null,
+                onBackbone: f.sidechains.onBackbone ? new Uint8Array(f.sidechains.onBackbone) : null,
+            } : null,
+        });
+        const mWTWarm = await makeRenderer([cloneFrame(WT)]).setSurface({});
+        assert(mWTWarm === mWT && sameMesh(mWTWarm, ownWT), 'A3 wild type warm hit matches cold independent positions, indices, and ownership');
         for (const [nm, f] of [['repacked chain', REP], ['point mutant W109A', MUT]]) {
             const own = indep(f, slotOf(rWT));
             assert(!sameMesh(own, mWT), `H1 ${nm}: its own build differs from the wild type's`);
             const m = await makeRenderer([f]).setSurface({});
             assert(m !== mWT && sameMesh(m, own),
                 `H1 ${nm}: the second viewer serves ${m && m.vertexCount} vertices, its own build has ${own.vertexCount}`);
+            const mWarm = await makeRenderer([cloneFrame(f)]).setSurface({});
+            assert(mWarm === m && sameMesh(mWarm, own),
+                `A3 ${nm}: warm third viewer with independent frame copy matches cold positions, indices, and ownership`);
         }
 
         // One viewer, a two-model file whose second model repacks the side chains: the step must
@@ -1194,15 +1236,18 @@ function makeRenderer(frames) {
         }
     }
 
-    // 12. H1: one stamp per new trajectory step, none on a second pass or a camera render.
-    // The stamp's memo was written onto the frame object, and _resolvedFrame (core/mol.js) builds
-    // a new copy of the frame on every call, so the memo never hit: a step hashed the frame once in
-    // the sync and again in setSurface, in a second pass through the trajectory as in the first
-    // (renderer/p3f_stamp_recompute.js). The renderer here resolves frames with the shipped
-    // _resolvedFrame, copy and all; window.__surfaceStamps counts the stamps actually computed.
+    // 12. H1 + A3 (R7): one stamp per new trajectory step, none on a second pass or a camera render,
+    // including aligned and merged multi-object trajectories, with zero aligned copy on camera renders.
     {
         const L = require('./lift.js');
-        const lifted = vm.runInContext(`({ ${L.method('_resolvedFrame')} })`, sandbox);
+        const lifted = vm.runInContext(`({
+            ${L.method('_resolvedFrame')},
+            ${L.method('_parkedFrameIndex')},
+            ${L.method('_frameForObject')},
+            ${L.method('_mergeObjects')},
+            ${L.method('_mergeHeavyAtoms')},
+            ${L.method('_mergeSidechainTables')}
+        })`, sandbox);
         const stamps = () => sandbox.__surfaceStamps || 0;
         const model = (dx) => ({
             coords: [[dx, 0, 0], [3.8 + dx, 0, 0], [7.6 + dx, 0, 0], [11.4 + dx, 0, 0]],
@@ -1211,17 +1256,39 @@ function makeRenderer(frames) {
             position_names: ['ALA', 'SER', 'ALA', 'ALA'],
             sidechains: {
                 pos: new Int32Array([1, 1]), frameOf: new Int32Array([-1, -1]), coef: new Float32Array([0, 1.5, 0, 0, 2.4, 0.8]),
-                names: ['CB', 'OG'], onBackbone: new Uint8Array([0, 0]),
+                bonds: new Int32Array(0), toBackbone: new Int32Array(0),
+                names: ['CB', 'OG'], elements: ['C', 'O'], onBackbone: new Uint8Array([0, 0]),
             },
         });
-        const playthrough = async (frames, alignTransform) => {
+        const playthrough = async (frames, alignTransform, opts = {}) => {
             const rr = makeRenderer(frames);
             rr._resolvedFrame = lifted._resolvedFrame;
+            rr._parkedFrameIndex = lifted._parkedFrameIndex;
+            rr._frameForObject = lifted._frameForObject;
+            rr._mergeObjects = lifted._mergeObjects;
+            rr._mergeHeavyAtoms = lifted._mergeHeavyAtoms;
+            rr._mergeSidechainTables = lifted._mergeSidechainTables;
             rr._resolvePlddtData = () => null;
+            rr._timelineLength = () => frames.length;
             if (alignTransform) rr.objectsData.obj1.alignTransform = alignTransform;
+            if (opts.extraObj) {
+                rr.objectsData.obj2 = opts.extraObj;
+                rr.shownObjects = new Set(['obj1', 'obj2']);
+            }
+            let transformedCalls = 0;
+            let resolvedCalls = 0;
+            let mergeCalls = 0;
+            const origTransform = rr._transformedFrame.bind(rr);
+            const origResolved = rr._resolvedFrame.bind(rr);
+            const origMerge = rr._mergeObjects.bind(rr);
+            rr._transformedFrame = function (fr, xf) { transformedCalls++; return origTransform(fr, xf); };
+            rr._resolvedFrame = function (obj, idx) { resolvedCalls++; return origResolved(obj, idx); };
+            rr._mergeObjects = function (names) { mergeCalls++; return origMerge(names); };
             const step = async (k) => {
                 rr.currentFrame = k;
-                rr.coords = frames[k].coords;
+                rr.coords = rr.shownObjects
+                    ? frames[k].coords.map((p) => p.slice()) // merged view builds a fresh coords array per step
+                    : (alignTransform ? frames[k].coords.map((p) => p.slice()) : frames[k].coords);
                 const s0 = stamps();
                 rr._syncSurfaceForCurrentFrame();
                 await tick();
@@ -1232,14 +1299,32 @@ function makeRenderer(frames) {
             await step(0);
             const first = [];
             for (let k = 1; k < frames.length; k++) first.push(await step(k));
+            const tBeforePass2 = transformedCalls;
+            const mBeforePass2 = mergeCalls;
             const second = [];
             for (let k = 0; k < frames.length; k++) second.push(await step(k));
+            const pass2TransformedCalls = transformedCalls - tBeforePass2;
+            const pass2MergeCalls = mergeCalls - mBeforePass2;
+
             const s0 = stamps();
+            const tBeforeCam = transformedCalls;
+            const rBeforeCam = resolvedCalls;
+            const mBeforeCam = mergeCalls;
             const mesh = slotOf(rr).mesh;
             const renders = rr.renders.length;
             for (let i = 0; i < 30; i++) rr._syncSurfaceForCurrentFrame();
             await tick();
-            return { first, second, camera: stamps() - s0, cameraKept: slotOf(rr).mesh === mesh && rr.renders.length === renders };
+            return {
+                first,
+                second,
+                pass2TransformedCalls,
+                pass2MergeCalls,
+                camera: stamps() - s0,
+                cameraTransformedCalls: transformedCalls - tBeforeCam,
+                cameraResolvedCalls: resolvedCalls - rBeforeCam,
+                cameraMergeCalls: mergeCalls - mBeforeCam,
+                cameraKept: slotOf(rr).mesh === mesh && rr.renders.length === renders,
+            };
         };
         const shifting = [0, 1, 2, 3, 4, 5].map((k) => model(20 + 0.3 * k));
         const identical = [0, 1, 2, 3, 4, 5].map(() => model(40));
@@ -1250,12 +1335,36 @@ function makeRenderer(frames) {
         const id = await playthrough(identical);
         assert.deepStrictEqual(id.first, [1, 1, 1, 1, 1], `H1 identical models: one stamp per new step (got ${id.first})`);
         assert.deepStrictEqual(id.second, [0, 0, 0, 0, 0, 0], `H1 identical models: no stamp in a second pass (got ${id.second})`);
-        // An aligned object's frame is a new copy of every array on each call (_transformedFrame),
-        // which no memo can recognise, so a second pass still costs one stamp per step. The sync
-        // hands the frame it stamped to setSurface, which is what keeps it at one rather than two.
+
+        // A3 (R7): aligned single-object trajectory reuses stamps on pass 2 (0 new stamps)
+        // and does zero _transformedFrame / _resolvedFrame coordinate rotations on camera renders.
         const al = await playthrough(shifting, { t: [1, -2, 0.5], u: [0, -1, 0, 1, 0, 0, 0, 0, 1] });
-        assert.deepStrictEqual(al.first, [1, 1, 1, 1, 1], `H1 aligned object: one stamp per new step (got ${al.first})`);
-        assert.deepStrictEqual(al.second, [1, 1, 1, 1, 1, 1], `H1 aligned object: one stamp per step in a second pass (got ${al.second})`);
+        assert.deepStrictEqual(al.first, [1, 1, 1, 1, 1], `A3 aligned object: one stamp per new step (got ${al.first})`);
+        assert.deepStrictEqual(al.second, [0, 0, 0, 0, 0, 0], `A3 aligned object: 0 stamps in a second pass (got ${al.second})`);
+        assert.strictEqual(al.pass2TransformedCalls, 0, `A3 aligned object: 0 _transformedFrame copies on pass 2 (got ${al.pass2TransformedCalls})`);
+        assert.strictEqual(al.camera, 0, `A3 aligned object: 0 stamps on camera renders (got ${al.camera})`);
+        assert(al.cameraKept, 'A3 aligned object: camera renders keep mesh without re-rendering');
+        assert.strictEqual(al.cameraTransformedCalls, 0, `A3 aligned object: 0 _transformedFrame copies on camera renders (got ${al.cameraTransformedCalls})`);
+        assert.strictEqual(al.cameraResolvedCalls, 0, `A3 aligned object: 0 _resolvedFrame calls on camera renders (got ${al.cameraResolvedCalls})`);
+
+        // A3 (R7): merged multi-object trajectory (including alignment) reuses stamps on pass 2 (0 new stamps)
+        // and performs zero _mergeObjects / _transformedFrame copies on pass 2 and camera renders.
+        const shiftingM = [0, 1, 2, 3, 4, 5].map((k) => model(100 + 0.3 * k));
+        const extraObj = {
+            frames: [model(120)],
+            alignTransform: { t: [-2, 1, 0], u: [1, 0, 0, 0, 0, -1, 0, 1, 0] },
+            center: [0, 0, 0],
+            maxExtent: 30,
+        };
+        const mg = await playthrough(shiftingM, { t: [2, 0, -1], u: [0, 1, 0, -1, 0, 0, 0, 0, 1] }, { extraObj });
+        assert.deepStrictEqual(mg.first, [1, 1, 1, 1, 1], `A3 merged trajectory: one stamp per new step (got ${mg.first})`);
+        assert.deepStrictEqual(mg.second, [0, 0, 0, 0, 0, 0], `A3 merged trajectory: 0 stamps in a second pass (got ${mg.second})`);
+        assert.strictEqual(mg.pass2MergeCalls, 0, `A3 merged trajectory: 0 _mergeObjects calls on pass 2 (got ${mg.pass2MergeCalls})`);
+        assert.strictEqual(mg.pass2TransformedCalls, 0, `A3 merged trajectory: 0 _transformedFrame calls on pass 2 (got ${mg.pass2TransformedCalls})`);
+        assert.strictEqual(mg.camera, 0, `A3 merged trajectory: 0 stamps on camera renders (got ${mg.camera})`);
+        assert(mg.cameraKept, 'A3 merged trajectory: camera renders keep mesh');
+        assert.strictEqual(mg.cameraMergeCalls, 0, `A3 merged trajectory: 0 _mergeObjects calls on camera renders (got ${mg.cameraMergeCalls})`);
+        assert.strictEqual(mg.cameraTransformedCalls, 0, `A3 merged trajectory: 0 _transformedFrame calls on camera renders (got ${mg.cameraTransformedCalls})`);
     }
 
     // 13. H1: no pending entry outlives its build, with Workers, without them, and with blob: workers
@@ -1319,8 +1428,11 @@ function makeRenderer(frames) {
                 }
                 const stats = pool.getStats();
                 assert.strictEqual(built, BUILDS, `H1 ${nm}: every build made a mesh`);
-                assert(pendingMaps.size > 0, `H1 ${nm}: the pending map was found`);
-                assert.strictEqual(pendingCount(), 0, `H1 ${nm}: the pending map holds ${pendingCount()} entries after ${BUILDS} builds`);
+                assert.strictEqual(sandbox.window.py2dmolSurfaceCache.meshCacheStats().pending, 0,
+                    `A3 ${nm}: SurfaceMeshCache pending is 0 after ${BUILDS} builds`);
+                if (pendingMaps.size > 0) {
+                    assert.strictEqual(pendingCount(), 0, `H1 ${nm}: the pending map holds ${pendingCount()} entries after ${BUILDS} builds`);
+                }
                 if (nm === 'Workers available') assert(stats.completed >= BUILDS, `H1 ${nm}: the builds ran in workers (${stats.completed} completed)`);
                 else assert.strictEqual(pool.isSupported(), false, `H1 ${nm}: the pool reports no workers`);
                 if (nm === 'blob: workers refused') assert(stats.workerBlocked, `H1 ${nm}: the pool latched itself off`);
@@ -1339,12 +1451,357 @@ function makeRenderer(frames) {
             const fTwin = { coords: [[2000, 60, 0]], chains: ['A'], position_types: ['P'], position_names: ['ALA'], sidechains: null };
             const [mT1, mT2] = await Promise.all([makeRenderer([fTwin]), makeRenderer([fTwin])].map((rr) => rr.setSurface({ preset: 'coarse' })));
             assert(calls === 1 && mT1 && mT1 === mT2, `H1 two viewers, one surface: ${calls} builds, shared ${mT1 === mT2}`);
-            assert.strictEqual(pendingCount(), 0, 'H1 two viewers, one surface: no pending entry left');
+            assert.strictEqual(sandbox.window.py2dmolSurfaceCache.meshCacheStats().pending, 0, 'A3 two viewers, one surface: no pending entry left');
+            if (pendingMaps.size > 0) assert.strictEqual(pendingCount(), 0, 'H1 two viewers, one surface: no pending entry left');
         } finally {
             CtxMap.prototype.set = mapSet;
             for (const pool of pools) pool.terminate();
             delete sandbox.window.py2dmolWorkers;
             for (const g of ['Worker', 'Blob', 'URL', 'navigator']) delete sandbox[g];
+        }
+    }
+
+    // 14. A3: Unified SurfaceMeshCache API, per-(viewer, slot) leases, byte caps,
+    // isosurface origin/transform identity, mid-build viewer disposal, failure/retry & sync fallback.
+    {
+        const cache = sandbox.window.py2dmolSurfaceCache;
+        assert(cache && typeof cache.meshCacheStats === 'function' && typeof cache.setConfig === 'function',
+            'A3: window.py2dmolSurfaceCache exposes meshCacheStats and setConfig');
+        const meshBytes = (m) => {
+            if (!m) return 0;
+            let b = 0;
+            for (const k of Object.keys(m)) {
+                const v = m[k];
+                if (ArrayBuffer.isView(v)) b += v.byteLength;
+            }
+            return b;
+        };
+
+        // 14a. Default working-set sizing (>= 64 MiB for P2Rank + UniWeave gallery) & dead per-renderer cache removed
+        cache.clear();
+        const defStats = cache.meshCacheStats();
+        assert(defStats.maxBytes >= 64 * 1024 * 1024, `A3: default maxBytes >= 64 MiB (got ${defStats.maxBytes})`);
+        assert.strictEqual(defStats.pending, 0, 'A3: pending is 0 when idle');
+        assert.strictEqual(JSON.stringify(r.surfaceMeshCacheStats()), JSON.stringify(defStats),
+            'A3: renderer.surfaceMeshCacheStats matches window.py2dmolSurfaceCache.meshCacheStats');
+
+        // Explicit atoms share across independent viewers with identical inputs, while differing inputs diverge
+        {
+            const pts1 = [[0, 0, 0], [3, 0, 0], [0, 3, 0], [0, 0, 3]];
+            const pts2 = [[0, 0, 0], [3, 0, 0], [0, 3, 0], [0, 0, 3]];
+            const ch = ['A', 'A', 'A', 'A'];
+            const ow = [1, 1, 2, 2];
+            const re1 = makeRenderer([{ coords: [[0, 0, 0]], chains: ['A'], position_types: ['P'], position_names: ['ALA'] }]);
+            const re2 = makeRenderer([{ coords: [[0, 0, 0]], chains: ['A'], position_types: ['P'], position_names: ['ALA'] }]);
+            const me1 = await re1.setSurface({ atomSource: 'explicit', atoms: pts1, owners: ow, chains: ch, preset: 'coarse', sync: true });
+            const me2 = await re2.setSurface({ atomSource: 'explicit', atoms: pts2, owners: ow.slice(), chains: ch.slice(), preset: 'coarse', sync: true });
+            assert(me1 && me2 === me1, 'A3 explicit: identical explicit atom specs share cached mesh');
+            const me3 = await re2.setSurface({ atomSource: 'explicit', atoms: pts2, owners: [1, 1, 3, 3], chains: ch.slice(), preset: 'coarse', sync: true });
+            assert(me3 && me3 !== me1, 'A3 explicit: changed owners rebuilds geometry');
+            re1.dispose();
+            re2.dispose();
+            cache.clear();
+        }
+        {
+            const L = require('./lift.js');
+            const lifted = vm.runInContext(`({ ${L.method('_resolvedFrame')} })`, sandbox);
+            const fSingle = {
+                coords: [[10, 20, 30], [13.8, 20, 30], [17.6, 20, 30], [21.4, 20, 30]],
+                chains: ['A', 'A', 'A', 'A'],
+                position_types: ['P', 'P', 'P', 'P'],
+                position_names: ['ALA', 'GLY', 'VAL', 'LEU'],
+            };
+            const rSingle = makeRenderer([fSingle]);
+            rSingle._resolvedFrame = lifted._resolvedFrame;
+            rSingle._resolvePlddtData = () => null;
+            let dispatches = 0;
+            sandbox.window.py2dmolWorkers = {
+                isSupported: () => true,
+                buildSurfaceAsync: async (atomData, opts) => {
+                    dispatches++;
+                    await tick();
+                    return mesher.buildGaussianSurface(atomData, Object.assign({}, opts, { noWorker: true }));
+                },
+            };
+            try {
+                const m1 = await rSingle.setSurface({ preset: 'coarse' });
+                assert.strictEqual(rSingle._surfaceCache, undefined, 'A3: dead per-renderer _surfaceCache removed');
+                assert.strictEqual(rSingle._surfaceLru, undefined, 'A3: dead per-renderer _surfaceLru removed');
+                assert.strictEqual(dispatches, 1, 'A3: initial build dispatches once');
+                // Switch spacing then revert on same single-object path (_resolvedFrame creates fresh copy each call)
+                await rSingle.setSurface({ spacing: 1.65 });
+                assert.strictEqual(dispatches, 2);
+                const mBack = await rSingle.setSurface({ preset: 'coarse' });
+                assert.strictEqual(mBack, m1, 'A3: unified cache hits on single-object revisit through _resolvedFrame');
+                assert.strictEqual(dispatches, 2, 'A3: zero extra worker dispatches on single-object revisit');
+                rSingle.dispose();
+            } finally {
+                delete sandbox.window.py2dmolWorkers;
+            }
+        }
+
+        // 14b. Isosurface origin & transform rebuild geometry while style/opacity changes do not
+        {
+            cache.clear();
+            const gn = 10;
+            const vals = new Float32Array(gn * gn * gn);
+            for (let k = 0; k < gn; k++) {
+                const z = k - 4.5;
+                for (let j = 0; j < gn; j++) {
+                    const y = j - 4.5;
+                    for (let i = 0; i < gn; i++) {
+                        const x = i - 4.5;
+                        vals[i + gn * (j + gn * k)] = Math.exp(-(x * x + y * y + z * z) / 5.0);
+                    }
+                }
+            }
+            let isoDispatches = 0;
+            sandbox.window.py2dmolWorkers = {
+                isSupported: () => true,
+                buildIsosurfaceAsync: async (fieldSpec, opts) => {
+                    isoDispatches++;
+                    await tick();
+                    return mesher.buildScalarFieldIsosurface(fieldSpec, Object.assign({}, opts, { noWorker: true }));
+                },
+            };
+            try {
+                const rIso1 = makeRenderer([{ coords: [[0, 0, 0]], chains: ['A'], position_types: ['P'], position_names: ['ALA'] }]);
+                const rIso2 = makeRenderer([{ coords: [[0, 0, 0]], chains: ['A'], position_types: ['P'], position_names: ['ALA'] }]);
+                const m0 = await rIso1.setIsosurface('esp', {
+                    values: vals, dims: [gn, gn, gn], origin: [0, 0, 0], spacing: 1.0, iso: 0.35, opacity: 0.7,
+                });
+                assert(m0 && m0.vertexCount > 20, 'A3 iso: initial isosurface builds');
+                assert.strictEqual(isoDispatches, 1);
+
+                // Style/opacity update via both updateSurfaceStyle and setIsosurface must NOT rebuild
+                rIso1.updateSurfaceStyle('esp', { opacity: 0.4, style: 'fresnel' });
+                assert.strictEqual(rIso1.getSurface('esp').mesh, m0, 'A3 iso: updateSurfaceStyle preserves mesh');
+                const mStyle = await rIso1.setIsosurface('esp', { opacity: 0.55, style: 'shaded', colormap: 'plasma' });
+                assert.strictEqual(mStyle, m0, 'A3 iso: style-only setIsosurface preserves mesh');
+                assert.strictEqual(isoDispatches, 1, 'A3 iso: style-only changes trigger 0 rebuilds');
+
+                // Independent viewer with identical grid + origin shares cached mesh
+                const mShared = await rIso2.setIsosurface('esp', {
+                    values: new Float32Array(vals), dims: [gn, gn, gn], origin: [0, 0, 0], spacing: 1.0, iso: 0.35, opacity: 0.9,
+                });
+                assert.strictEqual(mShared, m0, 'A3 iso: independent viewer shares mesh for identical field+origin');
+                assert.strictEqual(isoDispatches, 1, 'A3 iso: zero dispatch on shared isosurface hit');
+
+                // Changing origin MUST rebuild geometry and shift centre
+                const mOrig = await rIso1.setIsosurface('esp', { origin: [5, -2, 3] });
+                assert(mOrig && mOrig !== m0, 'A3 iso: changing origin rebuilds geometry');
+                assert.strictEqual(isoDispatches, 2, 'A3 iso: origin change dispatches build');
+                assert(Math.abs((mOrig.centre[0] - m0.centre[0]) - 5) < 1e-4
+                    && Math.abs((mOrig.centre[1] - m0.centre[1]) + 2) < 1e-4
+                    && Math.abs((mOrig.centre[2] - m0.centre[2]) - 3) < 1e-4,
+                    `A3 iso: origin shift reflected in mesh centre (${m0.centre} -> ${mOrig.centre})`);
+
+                // Changing transform MUST rebuild geometry; style change afterwards must NOT
+                const xfIso = { t: [2, 3, -1], u: [0, -1, 0, 1, 0, 0, 0, 0, 1] };
+                const mXf = await rIso1.setIsosurface('esp', { transform: xfIso });
+                assert(mXf && mXf !== mOrig, 'A3 iso: changing transform rebuilds geometry');
+                assert.strictEqual(isoDispatches, 3);
+                const mXfStyle = await rIso1.setIsosurface('esp', { opacity: 0.25 });
+                assert.strictEqual(mXfStyle, mXf, 'A3 iso: style update after transform change preserves mesh');
+                assert.strictEqual(isoDispatches, 3);
+
+                // Reflected transform (det < 0) rebuilds and keeps outward CCW winding
+                const mRefl = await rIso1.setIsosurface('esp', { transform: { t: [0, 0, 0], u: [-1, 0, 0, 0, 1, 0, 0, 0, 1] } });
+                assert(mRefl && mRefl !== mXf, 'A3 iso: negative-determinant transform rebuilds geometry');
+                assert.strictEqual(isoDispatches, 4);
+                const decOctIso = (o2) => {
+                    const ox = mRefl.normalsOct[o2] / 32767, oy = mRefl.normalsOct[o2 + 1] / 32767;
+                    let nx = ox, ny = oy, nz = 1 - Math.abs(ox) - Math.abs(oy);
+                    if (nz < 0) { nx = (1 - Math.abs(oy)) * (ox >= 0 ? 1 : -1); ny = (1 - Math.abs(ox)) * (oy >= 0 ? 1 : -1); }
+                    const l = Math.hypot(nx, ny, nz) || 1;
+                    return [nx / l, ny / l, nz / l];
+                };
+                let reflBad = 0;
+                for (let t = 0; t < mRefl.indices.length; t += 3) {
+                    const a = mRefl.indices[t], b = mRefl.indices[t + 1], c = mRefl.indices[t + 2];
+                    const a3 = a * 3, b3 = b * 3, c3 = c * 3;
+                    const ux = mRefl.positions[b3] - mRefl.positions[a3], uy = mRefl.positions[b3 + 1] - mRefl.positions[a3 + 1], uz = mRefl.positions[b3 + 2] - mRefl.positions[a3 + 2];
+                    const vx = mRefl.positions[c3] - mRefl.positions[a3], vy = mRefl.positions[c3 + 1] - mRefl.positions[a3 + 1], vz = mRefl.positions[c3 + 2] - mRefl.positions[a3 + 2];
+                    const fx = uy * vz - uz * vy, fy = uz * vx - ux * vz, fz = ux * vy - uy * vx;
+                    const na = decOctIso(a * 2), nb = decOctIso(b * 2), nc = decOctIso(c * 2);
+                    if (fx * (na[0] + nb[0] + nc[0]) + fy * (na[1] + nb[1] + nc[1]) + fz * (na[2] + nb[2] + nc[2]) < -1e-5) reflBad++;
+                }
+                assert.strictEqual(reflBad, 0, 'A3 iso: reflected transform keeps outward CCW triangle winding');
+                rIso1.dispose();
+                rIso2.dispose();
+            } finally {
+                delete sandbox.window.py2dmolWorkers;
+            }
+        }
+
+        // 14c. Two viewers requesting one mesh where either disposes mid-build -> 1 dispatch & correct survivor
+        {
+            cache.clear();
+            const fLease = { coords: [[300, 300, 300], [303.8, 300, 300], [307.6, 300, 300]], chains: ['A', 'A', 'A'], position_types: ['P', 'P', 'P'], position_names: ['ALA', 'GLY', 'VAL'] };
+            for (const disposeWhich of ['first', 'second', 'removeSecond']) {
+                cache.clear();
+                let dispatches = 0;
+                let resolvePending = null;
+                let pendingArgs = null;
+                sandbox.window.py2dmolWorkers = {
+                    isSupported: () => true,
+                    buildSurfaceAsync: (atomData, opts) => {
+                        dispatches++;
+                        pendingArgs = { atomData, opts };
+                        return new Promise((res) => { resolvePending = res; });
+                    },
+                };
+                try {
+                    const rA = makeRenderer([fLease]);
+                    const rB = makeRenderer([fLease]);
+                    const pA = rA.setSurface({ preset: 'coarse' });
+                    const pB = rB.setSurface({ preset: 'coarse' });
+                    assert.strictEqual(dispatches, 1, `A3 lease (${disposeWhich}): exactly 1 worker dispatch`);
+                    assert.strictEqual(cache.meshCacheStats().pending, 1, 'A3 lease: 1 pending build while in flight');
+                    if (disposeWhich === 'first') rA.dispose();
+                    else if (disposeWhich === 'second') rB.dispose();
+                    else rB.removeSurface('default');
+                    assert.strictEqual(cache.meshCacheStats().pending, 1,
+                        `A3 lease (${disposeWhich}): pending entry stays alive for surviving waiter`);
+
+                    const built = mesher.buildGaussianSurface(pendingArgs.atomData, Object.assign({}, pendingArgs.opts, { noWorker: true }));
+                    resolvePending(built);
+                    const [resA, resB] = await Promise.all([pA, pB]);
+                    assert.strictEqual(cache.meshCacheStats().pending, 0, 'A3 lease: pending cleared once settled');
+                    if (disposeWhich === 'first') {
+                        assert.strictEqual(resA, null, 'A3 lease: disposed first viewer gets null');
+                        assert(resB && resB === built && rB.getSurface().mesh === built, 'A3 lease: surviving second viewer gets built mesh');
+                        rB.dispose();
+                    } else {
+                        assert(resA && resA === built && rA.getSurface().mesh === built, 'A3 lease: surviving first viewer gets built mesh');
+                        assert.strictEqual(resB, null, `A3 lease (${disposeWhich}): cancelled second viewer gets null`);
+                        rA.dispose();
+                        rB.dispose();
+                    }
+                } finally {
+                    delete sandbox.window.py2dmolWorkers;
+                }
+            }
+
+            // Single viewer disposing mid-build clears pending entry immediately with 0 leaks / rejections
+            cache.clear();
+            let resolveLonely = null;
+            sandbox.window.py2dmolWorkers = {
+                isSupported: () => true,
+                buildSurfaceAsync: () => new Promise((res) => { resolveLonely = res; }),
+            };
+            try {
+                const rLonely = makeRenderer([fLease]);
+                const pLonely = rLonely.setSurface({ preset: 'coarse' });
+                assert.strictEqual(cache.meshCacheStats().pending, 1);
+                rLonely.dispose();
+                assert.strictEqual(cache.meshCacheStats().pending, 0, 'A3 lease: disposing sole waiter immediately clears pending entry');
+                resolveLonely(mesher.buildGaussianSurface(mesher.collectModeAAtoms(fLease, {}), { spacing: 1.45 }));
+                assert.strictEqual(await pLonely, null, 'A3 lease: disposed sole waiter resolves cleanly to null');
+                assert.strictEqual(cache.meshCacheStats().pending, 0);
+            } finally {
+                delete sandbox.window.py2dmolWorkers;
+            }
+        }
+
+        // 14d. Worker failure + retry, and sync fallback past cache limits
+        {
+            const fRetry = { coords: [[400, 400, 400], [403.8, 400, 400], [407.6, 400, 400]], chains: ['A', 'A', 'A'], position_types: ['P', 'P', 'P'], position_names: ['ALA', 'ALA', 'ALA'] };
+            const fSync = { coords: [[450, 400, 400], [453.8, 400, 400], [457.6, 400, 400]], chains: ['A', 'A', 'A'], position_types: ['P', 'P', 'P'], position_names: ['ALA', 'ALA', 'ALA'] };
+            cache.clear();
+            cache.setConfig({ maxBytes: 1024, maxEntries: 1 });
+            let shouldFail = true;
+            let attempts = 0;
+            sandbox.window.py2dmolWorkers = {
+                isSupported: () => true,
+                buildSurfaceAsync: async (atomData, opts) => {
+                    attempts++;
+                    await tick();
+                    if (shouldFail) throw new Error('boom-worker-a3');
+                    return mesher.buildGaussianSurface(atomData, Object.assign({}, opts, { noWorker: true }));
+                },
+            };
+            try {
+                const r1 = makeRenderer([fRetry]);
+                const r2 = makeRenderer([fRetry]);
+                const [e1, e2] = await Promise.allSettled([
+                    r1.setSurface({ preset: 'coarse' }),
+                    r2.setSurface({ preset: 'coarse' }),
+                ]);
+                assert.strictEqual(e1.status, 'rejected');
+                assert.strictEqual(e2.status, 'rejected');
+                assert.strictEqual(attempts, 1, 'A3 fail: shared failed build only dispatched once');
+                assert.strictEqual(cache.meshCacheStats().pending, 0, 'A3 fail: pending empty after failure');
+                assert.strictEqual(r1.getSurface().building, false);
+                assert.strictEqual(r2.getSurface().building, false);
+
+                // Retry succeeds even though mesh size exceeds tiny 1024-byte cap
+                shouldFail = false;
+                const mRetry = await r1.setSurface({ preset: 'coarse' });
+                assert(mRetry && mRetry.vertexCount > 20, 'A3 retry: worker retry succeeds past cache byte limit');
+                assert.strictEqual(cache.meshCacheStats().pending, 0);
+                assert(cache.meshCacheStats().retainedBytes <= 1024, 'A3 retry: oversized mesh not retained past maxBytes');
+
+                // Sync fallback past 0-byte / 1024-byte limit
+                const mSync1 = await r2.setSurface({ preset: 'coarse', sync: true });
+                assert(mSync1 && mSync1.vertexCount > 20, 'A3 sync fallback works past maxBytes=1024');
+                cache.setConfig({ maxBytes: 0, maxEntries: 0 });
+                const mSync0 = await makeRenderer([fSync]).setSurface({ preset: 'coarse', sync: true });
+                assert(mSync0 && mSync0.vertexCount > 20, 'A3 sync fallback works when cache disabled (maxBytes=0)');
+                assert.strictEqual(cache.meshCacheStats().retainedBytes, 0);
+                assert.strictEqual(cache.meshCacheStats().pending, 0);
+                r1.dispose();
+                r2.dispose();
+            } finally {
+                delete sandbox.window.py2dmolWorkers;
+                cache.setConfig(null);
+            }
+        }
+
+        // 14e. Deterministic retainedBytes tracking & byte-capped eviction (leased preserved over unleased)
+        {
+            cache.clear();
+            const mkFrame = (dx) => ({
+                coords: [[dx, 500, 0], [dx + 3.8, 500, 0], [dx + 7.6, 500, 0], [dx + 11.4, 500, 0]],
+                chains: ['A', 'A', 'A', 'A'],
+                position_types: ['P', 'P', 'P', 'P'],
+                position_names: ['ALA', 'ALA', 'ALA', 'ALA'],
+            });
+            const rKeep = makeRenderer([mkFrame(0)]);
+            const mKeep = await rKeep.setSurface({ preset: 'coarse', sync: true });
+            const oneBytes = meshBytes(mKeep);
+            assert.strictEqual(cache.meshCacheStats().retainedBytes, oneBytes,
+                'A3 bytes: retainedBytes matches exact typed-array bytes of stored mesh');
+
+            // Cap at 2.2x one mesh: holds at most 2 meshes
+            cache.setConfig({ maxBytes: Math.floor(oneBytes * 2.2), maxEntries: 64 });
+            const rDisp = makeRenderer([mkFrame(50)]);
+            const mDisp = await rDisp.setSurface({ preset: 'coarse', sync: true });
+            rDisp.dispose(); // release lease so mDisp becomes evictable ahead of rKeep's leased mKeep
+
+            const rNew = makeRenderer([mkFrame(100)]);
+            const mNew = await rNew.setSurface({ preset: 'coarse', sync: true });
+            const stNow = cache.meshCacheStats();
+            assert(stNow.retainedBytes <= Math.floor(oneBytes * 2.2),
+                `A3 bytes: retainedBytes (${stNow.retainedBytes}) stays bounded under maxBytes (${stNow.maxBytes})`);
+            assert.strictEqual(stNow.entries, 2, 'A3 bytes: evicted down to 2 entries under byte cap');
+            // Re-requesting rKeep's frame hits cache (mKeep preserved ahead of unleased rDisp!)
+            let checkDispatches = 0;
+            sandbox.window.py2dmolWorkers = {
+                isSupported: () => true,
+                buildSurfaceAsync: async (ad, opts) => { checkDispatches++; return mesher.buildGaussianSurface(ad, opts); },
+            };
+            try {
+                const mKeepAgain = await makeRenderer([mkFrame(0)]).setSurface({ preset: 'coarse' });
+                assert.strictEqual(mKeepAgain, mKeep, 'A3 eviction: leased mesh preserved ahead of disposed unleased mesh');
+                assert.strictEqual(checkDispatches, 0);
+            } finally {
+                delete sandbox.window.py2dmolWorkers;
+                rKeep.dispose();
+                rNew.dispose();
+                cache.setConfig(null);
+                cache.clear();
+            }
         }
     }
 

@@ -3,12 +3,14 @@
 // --------------------
 // AI Context: GAUSSIAN & ISOSURFACE MOLECULAR SURFACE STATE, SLOTS & DISPATCH
 // - Registers setSurface, setIsosurface, updateSurfaceStyle,
-//   setSurfaceCategoryState, removeSurface, clearSurface, getSurface, and
-//   getSurfaces on Pseudo3DRenderer.prototype via window.py2dmolMolParts.
-// - Supports multiple concurrent named surface slots (e.g. 'protein' glass skin
-//   + 'pockets' colored cavity blobs + 'electro' scalar-field isosurfaces).
-// - Preserves 100% backward compatibility with single-surface setSurface(opts)
-//   and clearSurface() calling patterns ('default' slot).
+//   setSurfaceCategoryState, removeSurface, clearSurface, getSurface,
+//   getSurfaces, surfaceMeshCacheStats, and configureSurfaceMeshCache on
+//   Pseudo3DRenderer.prototype via window.py2dmolMolParts.
+// - Unified SurfaceMeshCache (window.py2dmolSurfaceCache) owns both pending and
+//   finished surface meshes behind one API with per-(viewer, slot) leases,
+//   deterministic byte tracking, and a configurable byte cap (default 64 MiB).
+// - Canonical mesher-input extraction and 128-bit digest + equality checking
+//   ensure reuse is strictly a property of the mesher input.
 // - Gaussian molecular surface preset/meshing and adaptive scaling lineage
 //   adapted from molart (https://github.com/martin-steinegger/molart,
 //   src/geometry/surface.ts, MIT License) by Martin Steinegger.
@@ -23,37 +25,17 @@ const SURFACE_PRESETS = {
     sas: { sigma: 2.05, iso: 0.72, spacing: 1.0, softProbe: true },
 };
 
-const MAX_SURFACE_LRU = 24;
-const MAX_SHARED_SURFACE_LRU = 16;
-const SHARED_SURFACE_CACHE = new Map();
-const SHARED_INFLIGHT = new Map();
-const STD_PEP_SET = new Set([
-    'ALA', 'ARG', 'ASN', 'ASP', 'CYS', 'GLN', 'GLU', 'GLY', 'HIS', 'ILE',
-    'LEU', 'LYS', 'MET', 'MSE', 'PHE', 'PRO', 'HYP', 'SER', 'THR', 'TRP',
-    'TYR', 'VAL', 'SEC', 'PYL', 'UNK',
-]);
+// Sized well above P2Rank showcase (~10 meshes, ~7-10 MB) and UniWeave's largest gallery
+// so page revisits do not thrash while keeping retained typed-array bytes strictly bounded.
+const DEFAULT_SURFACE_CACHE_MAX_BYTES = 64 * 1024 * 1024;
+const DEFAULT_SURFACE_CACHE_MAX_ENTRIES = 64;
+const MAX_EXACT_GAUSSIAN_SNAPSHOT_BYTES = 8 * 1024 * 1024;
+const MAX_EXACT_ISO_SNAPSHOT_BYTES = 1 * 1024 * 1024;
+
 let _nextMeshId = 1;
-let _nextExplicitId = 1;
-let _nextIsoId = 1;
 
-function _getSharedMesh(key) {
-    if (!key) return null;
-    const mesh = SHARED_SURFACE_CACHE.get(key);
-    if (!mesh) return null;
-    SHARED_SURFACE_CACHE.delete(key);
-    SHARED_SURFACE_CACHE.set(key, mesh);
-    return mesh;
-}
-
-function _putSharedMesh(key, mesh) {
-    if (!key || !mesh) return;
-    SHARED_SURFACE_CACHE.delete(key);
-    SHARED_SURFACE_CACHE.set(key, mesh);
-    while (SHARED_SURFACE_CACHE.size > MAX_SHARED_SURFACE_LRU) {
-        const oldestKey = SHARED_SURFACE_CACHE.keys().next().value;
-        if (oldestKey === key) break;
-        SHARED_SURFACE_CACHE.delete(oldestKey);
-    }
+function _mesher() {
+    return (typeof window !== 'undefined') ? window.py2dmolSurfaceMesher : null;
 }
 
 function _cmapHelper() {
@@ -136,10 +118,15 @@ function _cloneNumMap(obj) {
     return Object.assign({}, obj);
 }
 
+function _cloneTransformSpec(raw) {
+    const m = _mesher();
+    if (m && typeof m.normalizeTransform === 'function') return m.normalizeTransform(raw);
+    return raw || null;
+}
+
 function _normIsoSpec(o, prevSpec) {
     const src = o.field || o.grid || o;
     const base = prevSpec ? Object.assign({}, prevSpec) : {
-        _isoId: _nextIsoId++,
         cloudId: null,
         channel: null,
         points: null,
@@ -147,6 +134,7 @@ function _normIsoSpec(o, prevSpec) {
         dims: null,
         origin: null,
         spacing: null,
+        transform: null,
         iso: 0.25,
         sign: null,
         smoothPasses: null,
@@ -155,9 +143,6 @@ function _normIsoSpec(o, prevSpec) {
         negOwner: 2,
         maxPoints: 1400000,
     };
-    const geomChanged = (src.points !== undefined || src.values !== undefined || src.dims !== undefined
-        || o.cloudId !== undefined || o.channel !== undefined);
-    if (geomChanged) base._isoId = _nextIsoId++;
     if (o.cloudId !== undefined) {
         base.cloudId = o.cloudId ? String(o.cloudId) : null;
         if (base.cloudId && src.points === undefined && src.dims === undefined && src.values === undefined) {
@@ -174,17 +159,32 @@ function _normIsoSpec(o, prevSpec) {
         base.dims = (Array.isArray(src.dims) || ArrayBuffer.isView(src.dims)) ? Array.from(src.dims).slice(0, 3) : null;
         if (src.points === undefined && o.cloudId === undefined) { base.points = null; base.cloudId = null; base.channel = null; }
     }
-    if (src.origin !== undefined) {
-        base.origin = (Array.isArray(src.origin) || ArrayBuffer.isView(src.origin)) ? Array.from(src.origin).slice(0, 3) : null;
+    if (src.origin !== undefined || o.origin !== undefined) {
+        const rawOrg = src.origin !== undefined ? src.origin : o.origin;
+        base.origin = (Array.isArray(rawOrg) || ArrayBuffer.isView(rawOrg)) ? Array.from(rawOrg).slice(0, 3) : null;
     }
-    if (src.spacing !== undefined) base.spacing = src.spacing;
+    if (src.spacing !== undefined || o.spacing !== undefined) {
+        const rawSp = src.spacing !== undefined ? src.spacing : o.spacing;
+        base.spacing = rawSp === null ? null : (Array.isArray(rawSp) || ArrayBuffer.isView(rawSp) ? Array.from(rawSp).slice(0, 3) : rawSp);
+    }
+    if (src.transform !== undefined || o.transform !== undefined || src.gridTransform !== undefined || o.gridTransform !== undefined) {
+        const rawXf = src.transform !== undefined ? src.transform
+            : (o.transform !== undefined ? o.transform
+                : (src.gridTransform !== undefined ? src.gridTransform : o.gridTransform));
+        base.transform = _cloneTransformSpec(rawXf);
+    }
     if (o.iso !== undefined && Number.isFinite(Number(o.iso))) base.iso = Number(o.iso);
     else if (src.iso !== undefined && Number.isFinite(Number(src.iso))) base.iso = Number(src.iso);
-    if (typeof (o.sign || src.sign) === 'string') base.sign = String(o.sign || src.sign).toLowerCase();
-    if (o.smoothPasses !== undefined || src.smoothPasses !== undefined) {
+    if (o.sign === null || src.sign === null) base.sign = null;
+    else if (typeof (o.sign || src.sign) === 'string') base.sign = String(o.sign || src.sign).toLowerCase();
+    if (o.smoothPasses === null || src.smoothPasses === null) {
+        base.smoothPasses = null;
+    } else if (o.smoothPasses !== undefined || src.smoothPasses !== undefined) {
         base.smoothPasses = (o.smoothPasses ?? src.smoothPasses) | 0;
     }
-    if (o.splatRadius !== undefined || src.splatRadius !== undefined) {
+    if (o.splatRadius === null || src.splatRadius === null) {
+        base.splatRadius = null;
+    } else if (o.splatRadius !== undefined || src.splatRadius !== undefined) {
         const sr = Number(o.splatRadius ?? src.splatRadius);
         if (Number.isFinite(sr) && sr > 0) base.splatRadius = sr;
     }
@@ -192,7 +192,7 @@ function _normIsoSpec(o, prevSpec) {
     if (typeof (o.negOwner ?? src.negOwner) === 'number') base.negOwner = (o.negOwner ?? src.negOwner) | 0;
     if (typeof (o.maxPoints ?? src.maxPoints) === 'number') {
         const mp = Number(o.maxPoints ?? src.maxPoints);
-        if (Number.isFinite(mp)) base.maxPoints = Math.min(20000000, Math.max(4096, Math.floor(mp)));
+        if (Number.isFinite(mp)) base.maxPoints = mp <= 0 ? 0 : Math.min(20000000, Math.max(4096, Math.floor(mp)));
     }
     return base;
 }
@@ -227,6 +227,7 @@ function _normSurfaceStyle(raw, prev, slotId) {
         softProbe: false,
         adaptSmall: true,
         caOnly: false,
+        maxPoints: 800000,
         excludeLigands: true,
         includeShortPeptides: false,
         chains: null,
@@ -236,18 +237,30 @@ function _normSurfaceStyle(raw, prev, slotId) {
         projection: null,
         mesh: null,
         meshKey: '',
+        pendingMeshKey: '',
         building: false,
         version: 1,
     };
     const o = raw || {};
+    if (prev && o === prev) {
+        return Object.assign({}, prev, {
+            categoryVisible: _cloneNumMap(prev.categoryVisible),
+            categoryOpacity: _cloneNumMap(prev.categoryOpacity),
+            projection: prev.projection ? Object.assign({}, prev.projection) : null,
+            building: false,
+            pendingMeshKey: '',
+        });
+    }
     const out = Object.assign({}, base);
     out.id = slotId || out.id || 'default';
     out.categoryVisible = _cloneNumMap(base.categoryVisible);
     out.categoryOpacity = _cloneNumMap(base.categoryOpacity);
     out.projection = base.projection ? Object.assign({}, base.projection) : null;
+    out.pendingMeshKey = '';
 
     const hasIsoSpec = o.source === 'isosurface' || o.field !== undefined || o.grid !== undefined
-        || o.points !== undefined || o.dims !== undefined || o.cloudId !== undefined;
+        || o.points !== undefined || o.dims !== undefined || o.cloudId !== undefined
+        || o.origin !== undefined || o.transform !== undefined || o.gridTransform !== undefined;
     const hasAtomSpec = o.preset !== undefined || o.atoms !== undefined || o.atomSource !== undefined
         || o.chains !== undefined || o.sigma !== undefined;
     if (hasIsoSpec) out.source = 'isosurface';
@@ -323,6 +336,9 @@ function _normSurfaceStyle(raw, prev, slotId) {
     if (o.softProbe !== undefined) out.softProbe = !!o.softProbe;
     if (o.adaptSmall !== undefined) out.adaptSmall = !!o.adaptSmall;
     if (o.caOnly !== undefined) out.caOnly = !!o.caOnly;
+    if (typeof o.maxPoints === 'number' && Number.isFinite(o.maxPoints)) {
+        out.maxPoints = o.maxPoints <= 0 ? 0 : Math.min(20000000, Math.max(4096, Math.floor(o.maxPoints)));
+    }
     if (o.excludeLigands !== undefined) out.excludeLigands = o.excludeLigands;
     if (o.includeShortPeptides !== undefined) out.includeShortPeptides = !!o.includeShortPeptides;
     const isExplicit = o.atomSource === 'explicit' || (o.atoms && !o.atomSource);
@@ -375,7 +391,6 @@ function _normalizeExplicitAtoms(atoms, owners, chains) {
             chArr = new Uint16Array(n);
         }
         return {
-            _expId: _nextExplicitId++,
             coords: new Float32Array(atoms.coords),
             owners: ownArr,
             chains: chArr,
@@ -422,200 +437,1075 @@ function _normalizeExplicitAtoms(atoms, owners, chains) {
         chDict.push('A');
     }
     const chArr = chDict.length > 65535 ? rawCids : new Uint16Array(rawCids);
-    return { _expId: _nextExplicitId++, coords, owners: ownArr, chains: chArr, chainNames: chDict, caOnly: false, nResidues: n };
+    return { coords, owners: ownArr, chains: chArr, chainNames: chDict, caOnly: false, nResidues: n };
 }
 
-// THE STAMP IS THE FRAME HALF OF THE SHARED-MESH KEY, SO IT COVERS EVERYTHING THE MESHER READS.
-// Two frames with one stamp share one mesh: across viewers through SHARED_SURFACE_CACHE, and
-// across a trajectory step through _syncSurfaceForCurrentFrame. It used to hash the rounded trace,
-// the heavy atoms when kept, and the first and last character of each residue type and chain,
-// while collectModeAAtoms (surface/mesher.js) also rebuilds every side-chain atom from the
-// side-chain table and reads the residue names. A rotamer repack, a point mutant, a trajectory
-// step that moved only side chains and a C-alpha payload followed by the full chain were each
-// served a mesh built for other atoms: 7,902 vertices where the frame's own build has 8,300.
-//
-// Hashed: positions rounded to 0.01 A (the trace and the kept heavy atoms, a tolerance far under
-// any grid spacing), every character of every string Mode A or Mode B compares (residue types and
-// names, chains, side-chain atom names, heavy-atom chain names), the side-chain table's integer
-// columns, and its coefficients by their bits. Not hashed, because neither mode reads them:
-// elements, bonds, toBackbone.
-//
-// One running word hash. Plain FNV-1a over words only moves bits upwards, so two words that
-// differ in their top bit alone (a float's sign) leave states that differ there alone, and a
-// second such pair cancels the first. The shift folds the top bits back down on every word.
-function _mixWord(h, v) {
-    h = Math.imul(h ^ v, 16777619);
-    return h ^ (h >>> 15);
+// ============================================================================
+// 128-BIT CANONICAL CONTENT DIGEST & EXACT EQUALITY CHECK
+// ============================================================================
+const HASH_ABSENT = 0x7e0001;
+const HASH_STR_END = 0x10000;
+const HASH_NAN_HI = 0x7ff80000;
+const _hashF64 = new Float64Array(1);
+const _hashF64Words = new Int32Array(_hashF64.buffer);
+
+function _newDigestState() {
+    return [2166136261 | 0, -1640531527 | 0, 123456789 | 0, 987654321 | 0];
 }
 
-// Words a sequence needs besides its values: an absent array, a hole, the end of a string. All
-// are above 0xFFFF, so none can be read as a character.
-const STAMP_ABSENT = 0x7e0001;
-const STAMP_HOLE = 0x7e0002;
-const STAMP_STR_END = 0x10000;
-const STAMP_NULL = 0x10001;
-const STAMP_UNDEFINED = 0x10002;
-const STAMP_OTHER_END = 0x10003;
-
-function _hashStrArr(h, arr) {
-    if (!arr) return _mixWord(h, STAMP_ABSENT);
-    const n = arr.length;
-    h = _mixWord(h, n);
-    for (let i = 0; i < n; i++) {
-        let s = arr[i];
-        let end = STAMP_STR_END;
-        if (typeof s !== 'string') {
-            if (s === null) { h = _mixWord(h, STAMP_NULL); continue; }
-            if (s === undefined) { h = _mixWord(h, STAMP_UNDEFINED); continue; }
-            // Mode A compares neighbouring chains with ===, so 1 and '1' are different chains
-            s = String(s);
-            end = STAMP_OTHER_END;
-        }
-        for (let j = 0; j < s.length; j++) h = _mixWord(h, s.charCodeAt(j));
-        h = _mixWord(h, end);
-    }
-    return h;
+function _mixDigestWord(s, v) {
+    let h0 = Math.imul(s[0] ^ v, 16777619);
+    h0 ^= h0 >>> 15;
+    let h1 = Math.imul(s[1] ^ ((v + 0x9e3779b9) | 0), 2246822519);
+    h1 ^= h1 >>> 13;
+    let h2 = Math.imul(s[2] ^ ((v ^ (h0 >>> 7)) | 0), 3266489917);
+    h2 ^= h2 >>> 16;
+    let h3 = Math.imul(s[3] ^ Math.imul(v ^ 0x517cc1b7, 668265263), 374761393);
+    h3 ^= h3 >>> 14;
+    s[0] = h0 | 0;
+    s[1] = h1 | 0;
+    s[2] = h2 | 0;
+    s[3] = h3 | 0;
 }
 
-function _hashIntArr(h, arr) {
-    if (!arr) return _mixWord(h, STAMP_ABSENT);
-    const n = arr.length;
-    h = _mixWord(h, n);
-    for (let i = 0; i < n; i++) h = _mixWord(h, arr[i]);
-    return h;
-}
-
-function _hashRoundedFlat(h, arr) {
-    if (!arr) return _mixWord(h, STAMP_ABSENT);
-    const n = arr.length;
-    h = _mixWord(h, n);
-    for (let i = 0; i < n; i++) {
-        const v = arr[i];
-        h = _mixWord(h, Number.isFinite(v) ? Math.round(v * 100) : STAMP_HOLE);
-    }
-    return h;
-}
-
-const _stampF64 = new Float64Array(1);
-const _stampF64Words = new Int32Array(_stampF64.buffer);
-
-// The coefficients, once, by their bits: a single pass over an integer view of the same memory
-// when they are a 4- or 8-byte typed array (a float32 is one word, a float64 two), and one float64
-// at a time otherwise, so a plain array from a host is covered too.
-function _hashFloatBits(h, arr) {
-    if (!arr) return _mixWord(h, STAMP_ABSENT);
-    h = _mixWord(h, arr.length);
-    const bpe = ArrayBuffer.isView(arr) ? arr.BYTES_PER_ELEMENT : 0;
-    if ((bpe === 4 || bpe === 8) && (arr.byteOffset & 3) === 0) {
-        const words = new Int32Array(arr.buffer, arr.byteOffset, arr.length * (bpe >> 2));
-        for (let i = 0; i < words.length; i++) h = _mixWord(h, words[i]);
-        return h;
-    }
-    for (let i = 0; i < arr.length; i++) {
-        _stampF64[0] = arr[i];
-        h = _mixWord(_mixWord(h, _stampF64Words[0]), _stampF64Words[1]);
-    }
-    return h;
-}
-
-// THE MEMO IS KEPT AGAINST THE STORED ARRAYS, NOT ON THE FRAME OBJECT. _resolvedFrame (core/mol.js)
-// returns a new copy of the frame on every call, sharing the stored arrays, so a memo written onto
-// the frame was never found again: every trajectory step hashed its frame once in the sync and
-// again in setSurface, on a second pass through the trajectory as on the first. It is keyed by the
-// coordinate array and holds while every other array and value the stamp read is the same.
-const STAMP_MEMO = new WeakMap();
-
-function _stampInputs(coords, heavy, frame) {
-    const sc = frame ? frame.sidechains : null;
-    return [
-        coords.length, coords[0], coords[coords.length - 1],
-        heavy, heavy && heavy.coords, heavy && heavy.coords && heavy.coords.length, heavy && heavy.owners,
-        heavy && heavy.chains, heavy && heavy.chainNames, heavy && heavy.nResidues, heavy && heavy.caOnly,
-        frame && frame.position_types, frame && frame.chains, frame && frame.position_names,
-        sc, sc && sc.pos, sc && sc.frameOf, sc && sc.onBackbone, sc && sc.names, sc && sc.coef,
-    ];
-}
-
-function _coordsStamp(coords, heavy, frame) {
-    if (!coords || !coords.length) return '0';
-    const inputs = _stampInputs(coords, heavy, frame);
-    const memo = STAMP_MEMO.get(coords);
-    if (memo) {
-        let same = true;
-        for (let i = 0; i < inputs.length && same; i++) same = memo.inputs[i] === inputs[i];
-        if (same) return memo.stamp;
-    }
-    // HOW MANY STAMPS ARE ACTUALLY COMPUTED, beside window.__faceBuilds for the cartoon mesh. A
-    // memo hit is not counted, so a probe can read the cost per trajectory step.
-    if (typeof window !== 'undefined') window.__surfaceStamps = (window.__surfaceStamps || 0) + 1;
-    const n = coords.length;
-    let h = _mixWord(2166136261 | 0, n);
-    for (let i = 0; i < n; i++) {
-        const p = coords[i];
-        let x = NaN, y = NaN, z = NaN;
-        if (p) {
-            if (Array.isArray(p)) { x = p[0]; y = p[1]; z = p[2]; } else { x = p.x; y = p.y; z = p.z; }
-        }
-        if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
-            h = _mixWord(h, Math.round(x * 100));
-            h = _mixWord(h, Math.round(y * 100));
-            h = _mixWord(h, Math.round(z * 100));
+function _hashFloat64(s, v) {
+    if (!Number.isFinite(v)) {
+        if (Number.isNaN(v)) {
+            _mixDigestWord(s, HASH_NAN_HI);
+            _mixDigestWord(s, 0);
         } else {
-            // the mesher skips it, but which position it is still matters
-            h = _mixWord(h, STAMP_HOLE);
+            _mixDigestWord(s, v > 0 ? 0x7ff00000 : -1048576);
+            _mixDigestWord(s, 0);
         }
+        return;
     }
-    if (heavy) {
-        h = _hashRoundedFlat(h, heavy.coords);
-        h = _hashIntArr(h, heavy.owners);
-        h = _hashIntArr(h, heavy.chains);
-        h = _hashStrArr(h, heavy.chainNames);
-        h = _mixWord(h, heavy.nResidues | 0);
-        h = _mixWord(h, heavy.caOnly ? 1 : 0);
-    } else {
-        h = _mixWord(h, STAMP_ABSENT);
-    }
-    h = _hashStrArr(h, frame ? frame.position_types : null);
-    h = _hashStrArr(h, frame ? frame.chains : null);
-    h = _hashStrArr(h, frame ? frame.position_names : null);
-    const sc = frame ? frame.sidechains : null;
-    if (sc) {
-        h = _hashIntArr(h, sc.pos);
-        h = _hashIntArr(h, sc.frameOf);
-        h = _hashIntArr(h, sc.onBackbone);
-        h = _hashStrArr(h, sc.names);
-        h = _hashFloatBits(h, sc.coef);
-    } else {
-        h = _mixWord(h, STAMP_ABSENT);
-    }
-    const stamp = `${n}:${h >>> 0}:${heavy && heavy.coords ? heavy.coords.length : 0}`;
-    STAMP_MEMO.set(coords, { inputs, stamp });
-    return stamp;
+    _hashF64[0] = v === 0 ? 0 : v;
+    _mixDigestWord(s, _hashF64Words[0]);
+    _mixDigestWord(s, _hashF64Words[1]);
 }
 
-function _getCanonicalSurfaceFrame(renderer) {
-    if (!renderer) return null;
-    if (renderer.shownObjects instanceof Set && renderer.shownObjects.size > 0 && typeof renderer._mergeObjects === 'function') {
-        const active = Array.from(renderer.shownObjects);
-        const sig = active.join('|');
+function _hashFloat32Arr(s, arr) {
+    if (!arr) { _mixDigestWord(s, HASH_ABSENT); return; }
+    const n = arr.length;
+    _mixDigestWord(s, n);
+    if (arr instanceof Float32Array && (arr.byteOffset & 3) === 0) {
+        const words = new Int32Array(arr.buffer, arr.byteOffset, n);
+        for (let i = 0; i < n; i++) {
+            let w = words[i];
+            if (w === -2147483648) w = 0;
+            else if ((w & 0x7fffffff) > 0x7f800000) w = 0x7fc00000;
+            _mixDigestWord(s, w);
+        }
+        return;
+    }
+    for (let i = 0; i < n; i++) _hashFloat64(s, Number(arr[i]));
+}
+
+function _hashIntArr(s, arr) {
+    if (!arr) { _mixDigestWord(s, HASH_ABSENT); return; }
+    const n = arr.length;
+    _mixDigestWord(s, n);
+    for (let i = 0; i < n; i++) _mixDigestWord(s, arr[i] | 0);
+}
+
+function _hashStr(s, str) {
+    _mixDigestWord(s, str.length);
+    for (let j = 0; j < str.length; j++) _mixDigestWord(s, str.charCodeAt(j));
+    _mixDigestWord(s, HASH_STR_END);
+}
+
+function _hashStrArr(s, arr) {
+    if (!arr) { _mixDigestWord(s, HASH_ABSENT); return; }
+    const n = arr.length;
+    _mixDigestWord(s, n);
+    for (let i = 0; i < n; i++) _hashStr(s, String(arr[i]));
+}
+
+function _finishDigest128(s) {
+    return `${(s[0] >>> 0).toString(36)}:${(s[1] >>> 0).toString(36)}:${(s[2] >>> 0).toString(36)}:${(s[3] >>> 0).toString(36)}`;
+}
+
+function _cloneIsolatedTyped(arr) {
+    if (!arr) return null;
+    if (arr.byteOffset === 0 && arr.buffer.byteLength === arr.byteLength) return arr;
+    return arr.slice();
+}
+
+function _typedFloatEqual(a, b) {
+    if (a === b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        const av = a[i];
+        const bv = b[i];
+        if (av === bv) continue;
+        if (Number.isNaN(av) && Number.isNaN(bv)) continue;
+        return false;
+    }
+    return true;
+}
+
+function _typedIntEqual(a, b) {
+    if (a === b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return false;
+    }
+    return true;
+}
+
+function _strArrEqual(a, b) {
+    if (a === b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return false;
+    }
+    return true;
+}
+
+function _numTupleEqual(a, b) {
+    if (a === b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) return false;
+    }
+    return true;
+}
+
+function _transformEqual(a, b) {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    return _numTupleEqual(a.t, b.t) && _numTupleEqual(a.u, b.u);
+}
+
+function _gaussianCacheInputsEqual(a, b) {
+    if (a === b) return true;
+    if (!a || !b || a.kind !== 'gaussian' || b.kind !== 'gaussian') return false;
+    const oa = a.options;
+    const ob = b.options;
+    if (oa.sigma !== ob.sigma || oa.iso !== ob.iso || oa.spacing !== ob.spacing
+        || oa.maxPoints !== ob.maxPoints || oa.adaptSmall !== ob.adaptSmall
+        || oa.softProbe !== ob.softProbe || oa.caOnly !== ob.caOnly) {
+        return false;
+    }
+    if (a.atomCount !== b.atomCount || a.nResidues !== b.nResidues || a.caOnly !== b.caOnly) return false;
+    if (!a.atomData || !b.atomData) {
+        return !a.atomData && !b.atomData && a.digest === b.digest;
+    }
+    return _strArrEqual(a.atomData.chainNames, b.atomData.chainNames)
+        && _typedFloatEqual(a.atomData.coords, b.atomData.coords)
+        && _typedIntEqual(a.atomData.owners, b.atomData.owners)
+        && _typedIntEqual(a.atomData.chains, b.atomData.chains);
+}
+
+function _isoCacheInputsEqual(a, b) {
+    if (a === b) return true;
+    if (!a || !b || a.kind !== 'isosurface' || b.kind !== 'isosurface') return false;
+    if (a.mode !== b.mode || a.iso !== b.iso || a.sign !== b.sign
+        || a.smoothPasses !== b.smoothPasses || a.splatRadius !== b.splatRadius
+        || a.posOwner !== b.posOwner || a.negOwner !== b.negOwner
+        || a.maxPoints !== b.maxPoints
+        || a.valuesLen !== b.valuesLen || a.pointsLen !== b.pointsLen) {
+        return false;
+    }
+    if (!_numTupleEqual(a.dims, b.dims)) return false;
+    if (!_numTupleEqual(a.origin, b.origin)) return false;
+    if (Array.isArray(a.spacing) || Array.isArray(b.spacing)) {
+        if (!_numTupleEqual(a.spacing, b.spacing)) return false;
+    } else if (a.spacing !== b.spacing) {
+        return false;
+    }
+    if (!_transformEqual(a.transform, b.transform)) return false;
+    if (!a.values || !b.values) {
+        return !a.values && !b.values && a.digest === b.digest;
+    }
+    if (!_typedFloatEqual(a.values, b.values)) return false;
+    if (a.points || b.points) {
+        if (!a.points || !b.points) return a.digest === b.digest;
+        if (!_typedFloatEqual(a.points, b.points)) return false;
+    }
+    return true;
+}
+
+function _cacheInputsEqual(a, b) {
+    if (!a || !b || a.kind !== b.kind) return false;
+    return a.kind === 'gaussian' ? _gaussianCacheInputsEqual(a, b) : _isoCacheInputsEqual(a, b);
+}
+
+function _computeGaussianIdentity(extracted) {
+    if (!extracted || !extracted.atomData) return null;
+    if (typeof window !== 'undefined') window.__surfaceStamps = (window.__surfaceStamps || 0) + 1;
+    const ad = extracted.atomData;
+    const bo = extracted.options;
+    const s = _newDigestState();
+    _hashStr(s, 'gaussian');
+    _hashFloat64(s, bo.sigma);
+    _hashFloat64(s, bo.iso);
+    _hashFloat64(s, bo.spacing);
+    _mixDigestWord(s, bo.maxPoints | 0);
+    _mixDigestWord(s, bo.adaptSmall ? 1 : 0);
+    _mixDigestWord(s, bo.softProbe ? 1 : 0);
+    _mixDigestWord(s, bo.caOnly ? 1 : 0);
+    _mixDigestWord(s, ad.caOnly ? 1 : 0);
+    _mixDigestWord(s, ad.nResidues | 0);
+    _hashFloat32Arr(s, ad.coords);
+    _hashIntArr(s, ad.owners);
+    _hashIntArr(s, ad.chains);
+    _hashStrArr(s, ad.chainNames);
+
+    const digest = _finishDigest128(s);
+    const atomCount = (ad.coords.length / 3) | 0;
+    const optSig = `${bo.sigma}|${bo.iso}|${bo.spacing}|${bo.softProbe ? 1 : 0}|${bo.adaptSmall ? 1 : 0}|${bo.caOnly ? 1 : 0}|${bo.maxPoints}`;
+    const key = `g|${optSig}|${atomCount}:${ad.nResidues}:${ad.caOnly ? 1 : 0}:${(ad.chainNames || []).length}|${digest}`;
+    const totalBytes = ad.coords.byteLength + ad.owners.byteLength + ad.chains.byteLength;
+    const keepExact = totalBytes <= MAX_EXACT_GAUSSIAN_SNAPSHOT_BYTES;
+    return {
+        key,
+        digest,
+        cacheInput: {
+            kind: 'gaussian',
+            digest,
+            options: bo,
+            atomCount,
+            nResidues: ad.nResidues | 0,
+            caOnly: !!ad.caOnly,
+            atomData: keepExact ? {
+                coords: _cloneIsolatedTyped(ad.coords),
+                owners: _cloneIsolatedTyped(ad.owners),
+                chains: _cloneIsolatedTyped(ad.chains),
+                chainNames: (ad.chainNames || []).slice(),
+                caOnly: !!ad.caOnly,
+                nResidues: ad.nResidues | 0,
+            } : null,
+        },
+        atomData: ad,
+        options: bo,
+    };
+}
+
+function _computeIsosurfaceIdentity(extracted) {
+    if (!extracted) return null;
+    if (typeof window !== 'undefined') window.__surfaceStamps = (window.__surfaceStamps || 0) + 1;
+    const s = _newDigestState();
+    _hashStr(s, 'isosurface');
+    _hashStr(s, extracted.mode);
+    _hashFloat64(s, extracted.iso);
+    _hashStr(s, extracted.sign || '');
+    _mixDigestWord(s, extracted.smoothPasses | 0);
+    _hashFloat64(s, extracted.splatRadius === null ? NaN : extracted.splatRadius);
+    _mixDigestWord(s, extracted.posOwner | 0);
+    _mixDigestWord(s, extracted.negOwner | 0);
+    _mixDigestWord(s, extracted.maxPoints | 0);
+    if (extracted.dims) _hashIntArr(s, extracted.dims);
+    else _mixDigestWord(s, HASH_ABSENT);
+    if (extracted.origin) {
+        for (let i = 0; i < 3; i++) _hashFloat64(s, extracted.origin[i]);
+    } else {
+        _mixDigestWord(s, HASH_ABSENT);
+    }
+    if (Array.isArray(extracted.spacing)) {
+        _mixDigestWord(s, 3);
+        for (let i = 0; i < 3; i++) _hashFloat64(s, extracted.spacing[i]);
+    } else if (extracted.spacing !== null && extracted.spacing !== undefined) {
+        _mixDigestWord(s, 1);
+        _hashFloat64(s, extracted.spacing);
+    } else {
+        _mixDigestWord(s, HASH_ABSENT);
+    }
+    if (extracted.transform) {
+        _mixDigestWord(s, 12);
+        for (let i = 0; i < 3; i++) _hashFloat64(s, extracted.transform.t[i]);
+        for (let i = 0; i < 9; i++) _hashFloat64(s, extracted.transform.u[i]);
+    } else {
+        _mixDigestWord(s, HASH_ABSENT);
+    }
+    _hashFloat32Arr(s, extracted.points);
+    _hashFloat32Arr(s, extracted.values);
+
+    const digest = _finishDigest128(s);
+    const valuesLen = extracted.values ? extracted.values.length : 0;
+    const pointsLen = extracted.points ? extracted.points.length : 0;
+    const key = `iso|${extracted.mode}|${extracted.iso}|${extracted.sign || ''}|${extracted.smoothPasses}|${extracted.posOwner}|${extracted.negOwner}|${extracted.maxPoints}|${valuesLen}:${pointsLen}|${digest}`;
+    const totalBytes = (extracted.values ? extracted.values.byteLength : 0) + (extracted.points ? extracted.points.byteLength : 0);
+    const keepExact = totalBytes <= MAX_EXACT_ISO_SNAPSHOT_BYTES;
+    return {
+        key,
+        digest,
+        cacheInput: {
+            kind: 'isosurface',
+            digest,
+            mode: extracted.mode,
+            dims: extracted.dims ? extracted.dims.slice() : null,
+            origin: extracted.origin ? extracted.origin.slice() : null,
+            spacing: Array.isArray(extracted.spacing) ? extracted.spacing.slice() : extracted.spacing,
+            transform: extracted.transform ? { t: extracted.transform.t.slice(), u: extracted.transform.u.slice() } : null,
+            iso: extracted.iso,
+            sign: extracted.sign,
+            smoothPasses: extracted.smoothPasses,
+            splatRadius: extracted.splatRadius,
+            posOwner: extracted.posOwner,
+            negOwner: extracted.negOwner,
+            maxPoints: extracted.maxPoints,
+            valuesLen,
+            pointsLen,
+            values: keepExact ? _cloneIsolatedTyped(extracted.values) : null,
+            points: (keepExact && extracted.points) ? _cloneIsolatedTyped(extracted.points) : null,
+        },
+        extracted,
+    };
+}
+
+// ============================================================================
+// UNIFIED SURFACE MESH CACHE (PENDING + FINISHED + LEASES + BYTE BUDGET)
+// ============================================================================
+function _measureMeshTypedBytes(mesh) {
+    if (!mesh || typeof mesh !== 'object') return 0;
+    let total = 0;
+    const seen = new Set();
+    const keys = Object.keys(mesh);
+    for (let i = 0; i < keys.length; i++) {
+        const val = mesh[keys[i]];
+        if (val && ArrayBuffer.isView(val) && !seen.has(val)) {
+            seen.add(val);
+            total += val.byteLength;
+        }
+    }
+    return total;
+}
+
+function _isLeaseLive(lease) {
+    if (!lease || !lease.viewer) return false;
+    const v = lease.viewer;
+    if (v._disposed) return false;
+    if (!v._surfaceLayers || !v._surfaceLayers.has(lease.slotId)) return false;
+    if (v._surfaceBuildGens && (v._surfaceBuildGens.get(lease.slotId) || 0) !== lease.gen) return false;
+    return true;
+}
+
+class SurfaceMeshCache {
+    constructor(opts) {
+        const o = opts || {};
+        this._maxBytes = (typeof o.maxBytes === 'number' && Number.isFinite(o.maxBytes) && o.maxBytes >= 0)
+            ? o.maxBytes : DEFAULT_SURFACE_CACHE_MAX_BYTES;
+        this._maxEntries = (typeof o.maxEntries === 'number' && Number.isFinite(o.maxEntries) && o.maxEntries >= 0)
+            ? Math.floor(o.maxEntries) : DEFAULT_SURFACE_CACHE_MAX_ENTRIES;
+        this._finished = new Map();     // key -> entry[]
+        this._lruOrder = new Set();     // oldest -> newest
+        this._pending = new Map();      // key -> pendingRec[]
+        this._viewerLeases = new WeakMap(); // viewer -> Map<slotId, lease>
+        this._disposeHooked = new WeakSet();
+        this._retainedBytes = 0;
+        this._hits = 0;
+        this._misses = 0;
+        this._evictions = 0;
+    }
+
+    _hookViewerDispose(viewer) {
+        if (!viewer || typeof viewer._onDispose !== 'function' || this._disposeHooked.has(viewer)) return;
+        this._disposeHooked.add(viewer);
+        viewer._onDispose(() => { this.releaseOwner(viewer); });
+    }
+
+    _getViewerLeaseMap(viewer, create) {
+        if (!viewer) return null;
+        let m = this._viewerLeases.get(viewer);
+        if (!m && create) {
+            m = new Map();
+            this._viewerLeases.set(viewer, m);
+        }
+        return m || null;
+    }
+
+    _clearLeaseFromRecord(lease) {
+        if (!lease || !lease.record) return;
+        const rec = lease.record;
+        if (rec.leases) rec.leases.delete(lease);
+        if (lease.kind === 'pending') {
+            if (rec.leases && rec.leases.size === 0 && !rec.settled) {
+                rec.cancelled = true;
+                this._removePendingRecord(rec.key, rec);
+            }
+        }
+    }
+
+    releaseLease(viewer, slotId) {
+        if (!viewer) return false;
+        const m = this._viewerLeases.get(viewer);
+        if (!m) return false;
+        const lease = m.get(slotId);
+        if (!lease) return false;
+        m.delete(slotId);
+        this._clearLeaseFromRecord(lease);
+        return true;
+    }
+
+    releaseOwner(viewer) {
+        if (!viewer) return 0;
+        const m = this._viewerLeases.get(viewer);
+        if (!m) return 0;
+        let n = 0;
+        for (const lease of m.values()) {
+            this._clearLeaseFromRecord(lease);
+            n++;
+        }
+        m.clear();
+        this._viewerLeases.delete(viewer);
+        return n;
+    }
+
+    _attachLease(kind, record, viewer, slotId, gen) {
+        if (!viewer) return null;
+        this._hookViewerDispose(viewer);
+        this.releaseLease(viewer, slotId);
+        const lease = { kind, record, key: record.key, viewer, slotId, gen };
+        record.leases.add(lease);
+        this._getViewerLeaseMap(viewer, true).set(slotId, lease);
+        return lease;
+    }
+
+    _detachViewerLeaseIfSame(lease) {
+        if (!lease || !lease.viewer) return;
+        const m = this._viewerLeases.get(lease.viewer);
+        if (m && m.get(lease.slotId) === lease) m.delete(lease.slotId);
+    }
+
+    _pruneEntryLeases(entry) {
+        if (!entry || !entry.leases || entry.leases.size === 0) return 0;
+        for (const lease of Array.from(entry.leases)) {
+            if (!_isLeaseLive(lease)) {
+                entry.leases.delete(lease);
+                this._detachViewerLeaseIfSame(lease);
+            }
+        }
+        return entry.leases.size;
+    }
+
+    _findFinished(key, input) {
+        const list = this._finished.get(key);
+        if (!list) return null;
+        for (let i = 0; i < list.length; i++) {
+            const entry = list[i];
+            if (_cacheInputsEqual(entry.input, input)) return entry;
+        }
+        return null;
+    }
+
+    _findPending(key, input) {
+        const list = this._pending.get(key);
+        if (!list) return null;
+        for (let i = 0; i < list.length; i++) {
+            const rec = list[i];
+            if (!rec.cancelled && !rec.settled && _cacheInputsEqual(rec.input, input)) return rec;
+        }
+        return null;
+    }
+
+    _addPendingRecord(key, rec) {
+        let list = this._pending.get(key);
+        if (!list) {
+            list = [];
+            this._pending.set(key, list);
+        }
+        list.push(rec);
+    }
+
+    _removePendingRecord(key, rec) {
+        const list = this._pending.get(key);
+        if (!list) return;
+        const idx = list.indexOf(rec);
+        if (idx >= 0) list.splice(idx, 1);
+        if (list.length === 0) this._pending.delete(key);
+    }
+
+    _deleteFinishedEntry(entry) {
+        if (!entry) return;
+        this._lruOrder.delete(entry);
+        const list = this._finished.get(entry.key);
+        if (list) {
+            const idx = list.indexOf(entry);
+            if (idx >= 0) list.splice(idx, 1);
+            if (list.length === 0) this._finished.delete(entry.key);
+        }
+        this._retainedBytes -= entry.bytes;
+        if (this._retainedBytes < 0) this._retainedBytes = 0;
+        for (const lease of entry.leases) this._detachViewerLeaseIfSame(lease);
+        entry.leases.clear();
+    }
+
+    _evict(protectedEntry) {
+        if (this._maxBytes <= 0 || this._maxEntries <= 0) {
+            for (const entry of Array.from(this._lruOrder)) {
+                if (entry === protectedEntry) continue;
+                this._deleteFinishedEntry(entry);
+                this._evictions++;
+            }
+            if (protectedEntry && (this._maxBytes <= 0 || this._maxEntries <= 0)) {
+                this._deleteFinishedEntry(protectedEntry);
+                this._evictions++;
+            }
+            return;
+        }
+        if (this._lruOrder.size <= this._maxEntries && this._retainedBytes <= this._maxBytes) return;
+        // Pass 1: evict oldest entries with zero active leases
+        for (const entry of Array.from(this._lruOrder)) {
+            if (this._lruOrder.size <= this._maxEntries && this._retainedBytes <= this._maxBytes) break;
+            if (entry === protectedEntry) continue;
+            if (this._pruneEntryLeases(entry) === 0) {
+                this._deleteFinishedEntry(entry);
+                this._evictions++;
+            }
+        }
+        // Pass 2: enforce budget strictly by LRU if leased entries still exceed cap
+        for (const entry of Array.from(this._lruOrder)) {
+            if (this._lruOrder.size <= this._maxEntries && this._retainedBytes <= this._maxBytes) break;
+            if (entry === protectedEntry) continue;
+            this._deleteFinishedEntry(entry);
+            this._evictions++;
+        }
+    }
+
+    _storeFinished(key, input, mesh) {
+        if (!key || !mesh) return null;
+        const bytes = _measureMeshTypedBytes(mesh);
+        const existing = this._findFinished(key, input);
+        if (existing) {
+            existing.mesh = mesh;
+            this._retainedBytes += bytes - existing.bytes;
+            existing.bytes = bytes;
+            this._lruOrder.delete(existing);
+            this._lruOrder.add(existing);
+            this._evict(existing);
+            return this._lruOrder.has(existing) ? existing : null;
+        }
+        if (this._maxBytes <= 0 || this._maxEntries <= 0 || bytes > this._maxBytes) {
+            this._evict(null);
+            return null;
+        }
+        const entry = { key, input, mesh, bytes, leases: new Set() };
+        let list = this._finished.get(key);
+        if (!list) {
+            list = [];
+            this._finished.set(key, list);
+        }
+        list.push(entry);
+        this._lruOrder.add(entry);
+        this._retainedBytes += bytes;
+        this._evict(entry);
+        return this._lruOrder.has(entry) ? entry : null;
+    }
+
+    acquire({ key, input, viewer, slotId, gen, noWorker, buildFn }) {
+        const hit = this._findFinished(key, input);
+        if (hit) {
+            this._hits++;
+            this._lruOrder.delete(hit);
+            this._lruOrder.add(hit);
+            this._attachLease('finished', hit, viewer, slotId, gen);
+            return { hit: true, sharedPending: false, mesh: hit.mesh, promise: null };
+        }
+
+        if (!noWorker) {
+            const pendingHit = this._findPending(key, input);
+            if (pendingHit) {
+                this._hits++;
+                this._attachLease('pending', pendingHit, viewer, slotId, gen);
+                return { hit: false, sharedPending: true, mesh: null, promise: pendingHit.promise };
+            }
+        }
+
+        this._misses++;
+        const rec = {
+            key,
+            input,
+            leases: new Set(),
+            promise: null,
+            cancelled: false,
+            settled: false,
+        };
+        this._attachLease('pending', rec, viewer, slotId, gen);
+        // Publish pending record BEFORE invoking worker or synchronous fallback
+        this._addPendingRecord(key, rec);
+
+        const settlePending = () => {
+            if (rec.settled) return;
+            rec.settled = true;
+            this._removePendingRecord(key, rec);
+        };
+
+        const finalizeBuilt = (built) => {
+            settlePending();
+            const liveWaiters = [];
+            for (const lease of rec.leases) {
+                this._detachViewerLeaseIfSame(lease);
+                if (!rec.cancelled && _isLeaseLive(lease)) {
+                    liveWaiters.push(lease);
+                }
+            }
+            rec.leases.clear();
+            if (built) {
+                if (!built._id) built._id = _nextMeshId++;
+                if (!rec.cancelled && liveWaiters.length > 0) {
+                    const entry = this._storeFinished(key, input, built);
+                    if (entry) {
+                        for (let i = 0; i < liveWaiters.length; i++) {
+                            const lw = liveWaiters[i];
+                            this._attachLease('finished', entry, lw.viewer, lw.slotId, lw.gen);
+                        }
+                    }
+                }
+            }
+            return built;
+        };
+
+        let rawOut;
+        try {
+            rawOut = buildFn();
+        } catch (syncErr) {
+            settlePending();
+            for (const lease of rec.leases) this._detachViewerLeaseIfSame(lease);
+            rec.leases.clear();
+            const rej = Promise.reject(syncErr);
+            rej.catch(() => {});
+            rec.promise = rej;
+            return { hit: false, sharedPending: false, mesh: null, promise: rej };
+        }
+
+        if (!rawOut || typeof rawOut.then !== 'function') {
+            const built = finalizeBuilt(rawOut || null);
+            const resP = Promise.resolve(built);
+            rec.promise = resP;
+            return { hit: false, sharedPending: false, mesh: built, promise: resP, synchronous: true };
+        }
+
+        const wrapped = rawOut.then(
+            (built) => finalizeBuilt(built || null),
+            (err) => {
+                settlePending();
+                for (const lease of rec.leases) this._detachViewerLeaseIfSame(lease);
+                rec.leases.clear();
+                throw err;
+            }
+        );
+        // Guard against unhandled rejection if all waiters dispose mid-build
+        wrapped.catch(() => {});
+        rec.promise = wrapped;
+        return { hit: false, sharedPending: false, mesh: null, promise: wrapped };
+    }
+
+    setConfig(opts) {
+        const parseCap = (v, floorInt) => {
+            if (v === Infinity) return Infinity;
+            if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return floorInt ? Math.floor(v) : v;
+            return undefined;
+        };
+        if (opts === null || opts === 'auto') {
+            this._maxBytes = DEFAULT_SURFACE_CACHE_MAX_BYTES;
+            this._maxEntries = DEFAULT_SURFACE_CACHE_MAX_ENTRIES;
+        } else if (typeof opts === 'number') {
+            const cap = parseCap(opts, false);
+            if (cap !== undefined) this._maxBytes = cap;
+        } else if (opts && typeof opts === 'object') {
+            if (opts.maxBytes === null || opts.maxBytes === 'auto') this._maxBytes = DEFAULT_SURFACE_CACHE_MAX_BYTES;
+            else {
+                const mb = parseCap(opts.maxBytes, false);
+                if (mb !== undefined) this._maxBytes = mb;
+            }
+            if (opts.maxEntries === null || opts.maxEntries === 'auto') this._maxEntries = DEFAULT_SURFACE_CACHE_MAX_ENTRIES;
+            else {
+                const me = parseCap(opts.maxEntries, true);
+                if (me !== undefined) this._maxEntries = me;
+            }
+        }
+        this._evict(null);
+        return this.meshCacheStats();
+    }
+
+    configure(opts) {
+        return this.setConfig(opts);
+    }
+
+    clear() {
+        for (const list of this._pending.values()) {
+            for (let i = 0; i < list.length; i++) {
+                const rec = list[i];
+                rec.cancelled = true;
+                rec.settled = true;
+                for (const lease of rec.leases) this._detachViewerLeaseIfSame(lease);
+                rec.leases.clear();
+            }
+        }
+        this._pending.clear();
+        for (const entry of Array.from(this._lruOrder)) {
+            this._deleteFinishedEntry(entry);
+        }
+        this._finished.clear();
+        this._lruOrder.clear();
+        this._retainedBytes = 0;
+    }
+
+    meshCacheStats() {
+        let pending = 0;
+        for (const list of this._pending.values()) pending += list.length;
+        let leases = 0;
+        for (const entry of this._lruOrder) leases += this._pruneEntryLeases(entry);
+        for (const list of this._pending.values()) {
+            for (let i = 0; i < list.length; i++) leases += list[i].leases.size;
+        }
+        return {
+            entries: this._lruOrder.size,
+            pending,
+            leases,
+            retainedBytes: this._retainedBytes,
+            cpuBytes: this._retainedBytes,
+            maxBytes: this._maxBytes,
+            maxEntries: this._maxEntries,
+            hits: this._hits,
+            misses: this._misses,
+            evictions: this._evictions,
+        };
+    }
+
+    stats() {
+        return this.meshCacheStats();
+    }
+}
+
+const SURFACE_MESH_CACHE = new SurfaceMeshCache();
+if (typeof window !== 'undefined') {
+    window.py2dmolSurfaceCache = SURFACE_MESH_CACHE;
+}
+
+// ============================================================================
+// STABLE FRAME / SOURCE MEMOIZATION & CANONICAL MESHER-INPUT RESOLUTION
+// ============================================================================
+const FRAME_INPUT_MEMO = new WeakMap();   // unaligned rawFrame.coords -> entry[]
+const ALIGNED_INPUT_MEMO = new WeakMap(); // aligned rawFrame.coords -> entry[]
+const MERGED_INPUT_MEMO = new WeakMap();  // WeakMap trie on [src0.coords, ...] -> { entries: [] }
+const EXPLICIT_INPUT_MEMO = new WeakMap(); // explicitAtoms obj -> entry[]
+const ISO_INPUT_MEMO = new WeakMap();     // isoSpec obj -> entry
+
+function _selectionSig(st) {
+    const ch = st.chains && st.chains.length ? st.chains.join(',') : '*';
+    const src = st.atomSource || 'auto';
+    return `${src}|${st.excludeLigands}|${st.includeShortPeptides ? 1 : 0}|${ch}`;
+}
+
+function _buildOptsSig(st) {
+    const m = _mesher();
+    if (m && typeof m.normalizeGaussianOptions === 'function') {
+        const bo = m.normalizeGaussianOptions(st, null);
+        return `${bo.valid ? 1 : 0}|${bo.sigma}|${bo.iso}|${bo.spacing}|${bo.softProbe ? 1 : 0}|${bo.adaptSmall ? 1 : 0}|${bo.caOnly ? 1 : 0}|${bo.maxPoints}`;
+    }
+    return `${st.sigma}|${st.iso}|${st.spacing}|${st.softProbe ? 1 : 0}|${st.adaptSmall ? 1 : 0}|${st.caOnly ? 1 : 0}|${st.maxPoints ?? 800000}`;
+}
+
+function _coordPtEqual(a, b) {
+    if (!a && !b) return true;
+    if (!a || !b) return false;
+    const ax = Array.isArray(a) ? a[0] : a.x;
+    const ay = Array.isArray(a) ? a[1] : a.y;
+    const az = Array.isArray(a) ? a[2] : a.z;
+    const bx = Array.isArray(b) ? b[0] : b.x;
+    const by = Array.isArray(b) ? b[1] : b.y;
+    const bz = Array.isArray(b) ? b[2] : b.z;
+    return ax === bx && ay === by && az === bz;
+}
+
+function _frameSnapshot(frame) {
+    const c = frame ? frame.coords : null;
+    const n = c ? c.length : 0;
+    const p0 = n > 0 ? c[0] : null;
+    const pLast = n > 0 ? c[n - 1] : null;
+    const h = frame ? frame.heavyAtoms : null;
+    const sc = frame ? frame.sidechains : null;
+    return {
+        coords: c,
+        len: n,
+        p0x: p0 ? (Array.isArray(p0) ? p0[0] : p0.x) : undefined,
+        p0y: p0 ? (Array.isArray(p0) ? p0[1] : p0.y) : undefined,
+        p0z: p0 ? (Array.isArray(p0) ? p0[2] : p0.z) : undefined,
+        pLx: pLast ? (Array.isArray(pLast) ? pLast[0] : pLast.x) : undefined,
+        pLy: pLast ? (Array.isArray(pLast) ? pLast[1] : pLast.y) : undefined,
+        pLz: pLast ? (Array.isArray(pLast) ? pLast[2] : pLast.z) : undefined,
+        heavy: h || null,
+        hCoords: h ? h.coords : null,
+        hLen: h && h.coords ? h.coords.length : 0,
+        hOwners: h ? h.owners : null,
+        hChains: h ? h.chains : null,
+        hChainNames: h ? h.chainNames : null,
+        hNRes: h ? h.nResidues : 0,
+        hCaOnly: h ? !!h.caOnly : false,
+        types: frame ? frame.position_types : null,
+        chains: frame ? frame.chains : null,
+        names: frame ? frame.position_names : null,
+        sc: sc || null,
+        scPos: sc ? sc.pos : null,
+        scFrameOf: sc ? sc.frameOf : null,
+        scOnBb: sc ? sc.onBackbone : null,
+        scNames: sc ? sc.names : null,
+        scCoef: sc ? sc.coef : null,
+    };
+}
+
+function _frameSnapshotMatches(snap, frame) {
+    const c = frame ? frame.coords : null;
+    const n = c ? c.length : 0;
+    if (snap.coords !== c || snap.len !== n) return false;
+    if (n > 0) {
+        const p0 = c[0];
+        const pLast = c[n - 1];
+        if (!p0 || (Array.isArray(p0) ? (p0[0] !== snap.p0x || p0[1] !== snap.p0y || p0[2] !== snap.p0z) : (p0.x !== snap.p0x || p0.y !== snap.p0y || p0.z !== snap.p0z))) return false;
+        if (!pLast || (Array.isArray(pLast) ? (pLast[0] !== snap.pLx || pLast[1] !== snap.pLy || pLast[2] !== snap.pLz) : (pLast.x !== snap.pLx || pLast.y !== snap.pLy || pLast.z !== snap.pLz))) return false;
+    }
+    const h = frame ? frame.heavyAtoms : null;
+    if ((h || null) !== snap.heavy) return false;
+    if (h) {
+        if (h.coords !== snap.hCoords || (h.coords ? h.coords.length : 0) !== snap.hLen
+            || h.owners !== snap.hOwners || h.chains !== snap.hChains
+            || h.chainNames !== snap.hChainNames || h.nResidues !== snap.hNRes
+            || !!h.caOnly !== snap.hCaOnly) {
+            return false;
+        }
+    }
+    if ((frame ? frame.position_types : null) !== snap.types) return false;
+    if ((frame ? frame.chains : null) !== snap.chains) return false;
+    if ((frame ? frame.position_names : null) !== snap.names) return false;
+    const sc = frame ? frame.sidechains : null;
+    if ((sc || null) !== snap.sc) return false;
+    if (sc) {
+        if (sc.pos !== snap.scPos || sc.frameOf !== snap.scFrameOf || sc.onBackbone !== snap.scOnBb
+            || sc.names !== snap.scNames || sc.coef !== snap.scCoef) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function _xfSnapshot(xf) {
+    if (!xf) return null;
+    const t = xf.t || [0, 0, 0];
+    const u = xf.u || [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    return [t[0], t[1], t[2], u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8]];
+}
+
+function _xfMatches(snap, xf) {
+    if (!snap && !xf) return true;
+    if (!snap || !xf) return false;
+    const t = xf.t || [0, 0, 0];
+    const u = xf.u || [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    return snap[0] === t[0] && snap[1] === t[1] && snap[2] === t[2]
+        && snap[3] === u[0] && snap[4] === u[1] && snap[5] === u[2]
+        && snap[6] === u[3] && snap[7] === u[4] && snap[8] === u[5]
+        && snap[9] === u[6] && snap[10] === u[7] && snap[11] === u[8];
+}
+
+function _extractAndDigestGaussian(frame, st) {
+    const m = _mesher();
+    if (!m || typeof m.extractGaussianInput !== 'function') return null;
+    const extracted = m.extractGaussianInput(frame, st);
+    if (!extracted) return null;
+    return _computeGaussianIdentity(extracted);
+}
+
+function _resolveGaussianFromFrame(frame, st) {
+    if (!frame || !frame.coords || !frame.coords.length) return null;
+    const optTag = _selectionSig(st) + '||' + _buildOptsSig(st);
+    const list = FRAME_INPUT_MEMO.get(frame.coords);
+    if (list) {
+        for (let i = 0; i < list.length; i++) {
+            const e = list[i];
+            if (e.optTag === optTag && _frameSnapshotMatches(e.snap, frame)) {
+                return {
+                    _isResolvedSurfaceInput: true,
+                    key: e.id.key,
+                    cacheInput: e.id.cacheInput,
+                    options: e.id.options,
+                    getAtomData: () => {
+                        if (e.id.cacheInput && e.id.cacheInput.atomData) return e.id.cacheInput.atomData;
+                        const ex = _mesher().extractGaussianInput(frame, st);
+                        return ex ? ex.atomData : null;
+                    },
+                };
+            }
+        }
+    }
+    const id = _extractAndDigestGaussian(frame, st);
+    if (!id) return null;
+    const snap = _frameSnapshot(frame);
+    const rec = { optTag, snap, id };
+    if (list) {
+        if (list.length >= 16) list.shift();
+        list.push(rec);
+    } else {
+        FRAME_INPUT_MEMO.set(frame.coords, [rec]);
+    }
+    return {
+        _isResolvedSurfaceInput: true,
+        key: id.key,
+        cacheInput: id.cacheInput,
+        options: id.options,
+        getAtomData: () => id.atomData,
+    };
+}
+
+function _resolveExplicitGaussianInput(st) {
+    const exp = st && st.explicitAtoms;
+    if (!exp || !exp.coords || !exp.coords.length) return null;
+    const optTag = _selectionSig(st) + '||' + _buildOptsSig(st);
+    const list = EXPLICIT_INPUT_MEMO.get(exp);
+    if (list) {
+        for (let i = 0; i < list.length; i++) {
+            const e = list[i];
+            if (e.optTag === optTag) {
+                return {
+                    _isResolvedSurfaceInput: true,
+                    key: e.id.key,
+                    cacheInput: e.id.cacheInput,
+                    options: e.id.options,
+                    getAtomData: () => e.id.atomData,
+                };
+            }
+        }
+    }
+    const id = _extractAndDigestGaussian(null, st);
+    if (!id) return null;
+    const rec = { optTag, id };
+    if (list) {
+        if (list.length >= 8) list.shift();
+        list.push(rec);
+    } else {
+        EXPLICIT_INPUT_MEMO.set(exp, [rec]);
+    }
+    return {
+        _isResolvedSurfaceInput: true,
+        key: id.key,
+        cacheInput: id.cacheInput,
+        options: id.options,
+        getAtomData: () => id.atomData,
+    };
+}
+
+function _resolveMergedSurfaceInput(renderer, st) {
+    const active = Array.from(renderer.shownObjects);
+    const sig = active.join('|') + '::' + _currentSurfaceAlignSig(renderer, active.join('|'));
+    const sources = [];
+    let canMemoTuple = true;
+    for (let i = 0; i < active.length; i++) {
+        const name = active[i];
+        const obj = renderer.objectsData && renderer.objectsData[name];
+        if (!obj || !obj.frames || !obj.frames.length) continue;
+        const fIdx = (typeof renderer._parkedFrameIndex === 'function')
+            ? renderer._parkedFrameIndex(name)
+            : (renderer.currentFrame >= 0 ? renderer.currentFrame : 0);
+        if (fIdx < 0 || fIdx >= obj.frames.length) { canMemoTuple = false; break; }
+        const rawFrame = obj.frames[fIdx];
+        if (!rawFrame || !rawFrame.coords || !rawFrame.coords.length) { canMemoTuple = false; break; }
+        sources.push({ name, rawFrame, xf: obj.alignTransform || null });
+    }
+    if (canMemoTuple && sources.length > 0) {
+        const optTag = _selectionSig(st) + '||' + _buildOptsSig(st);
+        let node = MERGED_INPUT_MEMO;
+        for (let i = 0; i < sources.length; i++) {
+            let next = node.get(sources[i].rawFrame.coords);
+            if (!next) {
+                next = new WeakMap();
+                node.set(sources[i].rawFrame.coords, next);
+            }
+            node = next;
+        }
+        const leafKey = sources[sources.length - 1].rawFrame.coords;
+        let bucket = node.get(leafKey);
+        if (bucket) {
+            for (let bi = 0; bi < bucket.length; bi++) {
+                const entry = bucket[bi];
+                if (entry.optTag !== optTag || entry.mergeFn !== renderer._mergeObjects
+                    || entry.resolveFn !== renderer._resolvedFrame || entry.sources.length !== sources.length) {
+                    continue;
+                }
+                let ok = true;
+                for (let si = 0; si < sources.length; si++) {
+                    const es = entry.sources[si];
+                    const cs = sources[si];
+                    if (es.name !== cs.name || !_frameSnapshotMatches(es.snap, cs.rawFrame) || !_xfMatches(es.xfSnap, cs.xf)) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) {
+                    return {
+                        _isResolvedSurfaceInput: true,
+                        key: entry.id.key,
+                        cacheInput: entry.id.cacheInput,
+                        options: entry.id.options,
+                        getAtomData: () => {
+                            if (entry.id.cacheInput && entry.id.cacheInput.atomData) return entry.id.cacheInput.atomData;
+                            if (!renderer._surfMergedFrame || renderer._surfMergedCoords !== renderer.coords || renderer._surfMergedSig !== sig) {
+                                renderer._surfMergedCoords = renderer.coords;
+                                renderer._surfMergedSig = sig;
+                                renderer._surfMergedFrame = renderer._mergeObjects(active) || null;
+                            }
+                            const ex = renderer._surfMergedFrame ? _mesher().extractGaussianInput(renderer._surfMergedFrame, st) : null;
+                            return ex ? ex.atomData : null;
+                        },
+                    };
+                }
+            }
+        }
         if (!renderer._surfMergedFrame || renderer._surfMergedCoords !== renderer.coords || renderer._surfMergedSig !== sig) {
             renderer._surfMergedCoords = renderer.coords;
             renderer._surfMergedSig = sig;
             renderer._surfMergedFrame = renderer._mergeObjects(active) || null;
         }
-        if (renderer._surfMergedFrame) return renderer._surfMergedFrame;
+        if (!renderer._surfMergedFrame) return null;
+        const id = _extractAndDigestGaussian(renderer._surfMergedFrame, st);
+        if (!id) return null;
+        if (!bucket) {
+            bucket = [];
+            node.set(leafKey, bucket);
+        }
+        if (bucket.length >= 8) bucket.shift();
+        bucket.push({
+            optTag,
+            mergeFn: renderer._mergeObjects,
+            resolveFn: renderer._resolvedFrame,
+            sources: sources.map((s) => ({ name: s.name, snap: _frameSnapshot(s.rawFrame), xfSnap: _xfSnapshot(s.xf) })),
+            id,
+        });
+        return {
+            _isResolvedSurfaceInput: true,
+            key: id.key,
+            cacheInput: id.cacheInput,
+            options: id.options,
+            getAtomData: () => id.atomData,
+        };
+    }
+
+    if (!renderer._surfMergedFrame || renderer._surfMergedCoords !== renderer.coords || renderer._surfMergedSig !== sig) {
+        renderer._surfMergedCoords = renderer.coords;
+        renderer._surfMergedSig = sig;
+        renderer._surfMergedFrame = renderer._mergeObjects(active) || null;
+    }
+    return renderer._surfMergedFrame ? _resolveGaussianFromFrame(renderer._surfMergedFrame, st) : null;
+}
+
+function _resolveGaussianSurfaceInput(renderer, st) {
+    if (!renderer) return null;
+    if (st.atomSource === 'explicit' && st.explicitAtoms) {
+        return _resolveExplicitGaussianInput(st);
+    }
+    if (renderer.shownObjects instanceof Set && renderer.shownObjects.size > 0 && typeof renderer._mergeObjects === 'function') {
+        return _resolveMergedSurfaceInput(renderer, st);
     }
     const obj = renderer.currentObjectName && renderer.objectsData ? renderer.objectsData[renderer.currentObjectName] : null;
     if (!obj || !obj.frames || !obj.frames.length) {
         if (renderer.coords && renderer.coords.length) {
-            return {
+            return _resolveGaussianFromFrame({
                 coords: renderer.coords,
                 chains: renderer.chains,
                 position_types: null,
                 position_names: null,
                 sidechains: renderer.sidechains || null,
                 heavyAtoms: null,
-            };
+            }, st);
         }
         return null;
     }
@@ -623,100 +1513,72 @@ function _getCanonicalSurfaceFrame(renderer) {
         ? renderer._parkedFrameIndex(renderer.currentObjectName)
         : (renderer.currentFrame >= 0 ? renderer.currentFrame : 0);
     if (idx < 0 || idx >= obj.frames.length) return null;
-    return (typeof renderer._resolvedFrame === 'function')
-        ? renderer._resolvedFrame(obj, idx)
-        : obj.frames[idx];
-}
 
-function _filterHeavyAtoms(heavy, frame, st) {
-    const chainFilter = st.chains && st.chains.length ? new Set(st.chains) : null;
-    const exLig = st.excludeLigands;
-    const types = frame ? frame.position_types : null;
-    const names = frame ? frame.position_names : null;
-    const defaultNRes = (heavy && heavy.nResidues > 0) ? heavy.nResidues : (frame && frame.coords ? frame.coords.length : 100);
-    if (!chainFilter) {
-        let dropAny = false;
-        if (exLig && types && types.length) {
-            for (let r = 0; r < types.length; r++) {
-                if (types[r] === 'L') {
-                    if (exLig === 'all') { dropAny = true; break; }
-                    if (exLig === true && !(st.includeShortPeptides && names && STD_PEP_SET.has(names[r]))) {
-                        dropAny = true;
-                        break;
-                    }
+    const rawFrame = obj.frames[idx];
+    const xf = obj.alignTransform || null;
+    if (!xf) {
+        const resolved = (typeof renderer._resolvedFrame === 'function')
+            ? renderer._resolvedFrame(obj, idx)
+            : rawFrame;
+        return _resolveGaussianFromFrame(resolved, st);
+    }
+
+    // Aligned single-object trajectory: memoize against the stored source frame + transform
+    // so Pass 2 avoids both coordinate rotation copies and re-stamping.
+    if (rawFrame && rawFrame.coords && rawFrame.coords.length) {
+        const optTag = _selectionSig(st) + '||' + _buildOptsSig(st);
+        const list = ALIGNED_INPUT_MEMO.get(rawFrame.coords);
+        if (list) {
+            for (let i = 0; i < list.length; i++) {
+                const e = list[i];
+                if (e.optTag === optTag && e.resolveFn === renderer._resolvedFrame
+                    && _frameSnapshotMatches(e.snap, rawFrame) && _xfMatches(e.xfSnap, xf)) {
+                    return {
+                        _isResolvedSurfaceInput: true,
+                        key: e.id.key,
+                        cacheInput: e.id.cacheInput,
+                        options: e.id.options,
+                        getAtomData: () => {
+                            if (e.id.cacheInput && e.id.cacheInput.atomData) return e.id.cacheInput.atomData;
+                            const resolved = (typeof renderer._resolvedFrame === 'function')
+                                ? renderer._resolvedFrame(obj, idx) : rawFrame;
+                            const ex = resolved ? _mesher().extractGaussianInput(resolved, st) : null;
+                            return ex ? ex.atomData : null;
+                        },
+                    };
                 }
             }
         }
-        if (!dropAny) {
-            return {
-                coords: heavy.coords,
-                owners: heavy.owners,
-                chains: heavy.chains,
-                chainNames: heavy.chainNames || [],
-                caOnly: !!heavy.caOnly,
-                nResidues: defaultNRes,
-            };
+        const resolved = (typeof renderer._resolvedFrame === 'function')
+            ? renderer._resolvedFrame(obj, idx) : rawFrame;
+        if (!resolved || !resolved.coords || !resolved.coords.length) return null;
+        const id = _extractAndDigestGaussian(resolved, st);
+        if (!id) return null;
+        const rec = {
+            optTag,
+            resolveFn: renderer._resolvedFrame,
+            snap: _frameSnapshot(rawFrame),
+            xfSnap: _xfSnapshot(xf),
+            id,
+        };
+        if (list) {
+            if (list.length >= 16) list.shift();
+            list.push(rec);
+        } else {
+            ALIGNED_INPUT_MEMO.set(rawFrame.coords, [rec]);
         }
+        return {
+            _isResolvedSurfaceInput: true,
+            key: id.key,
+            cacheInput: id.cacheInput,
+            options: id.options,
+            getAtomData: () => id.atomData,
+        };
     }
-    const m = heavy.owners.length;
-    const srcCoords = heavy.coords;
-    const srcOwners = heavy.owners;
-    const srcChains = heavy.chains;
-    const srcNames = heavy.chainNames || [];
-    const coords = new Float32Array(m * 3);
-    const owners = new Int32Array(m);
-    const ChainArr = srcNames.length > 65535 ? Uint32Array : Uint16Array;
-    const chains = new ChainArr(m);
-    const chDict = [];
-    const chMap = new Map();
-    const retainedOwners = new Set();
-    let outN = 0;
-    for (let k = 0; k < m; k++) {
-        const own = srcOwners[k];
-        const chName = srcNames[srcChains ? srcChains[k] : 0] || 'A';
-        if (chainFilter && !chainFilter.has(chName)) continue;
-        if (types && own >= 0 && own < types.length && types[own] === 'L') {
-            if (exLig === 'all') continue;
-            if (exLig === true && !(st.includeShortPeptides && names && STD_PEP_SET.has(names[own]))) continue;
-        }
-        let cid = chMap.get(chName);
-        if (cid === undefined) { cid = chDict.length; chDict.push(chName); chMap.set(chName, cid); }
-        const k3 = k * 3;
-        const o3 = outN * 3;
-        coords[o3] = srcCoords[k3];
-        coords[o3 + 1] = srcCoords[k3 + 1];
-        coords[o3 + 2] = srcCoords[k3 + 2];
-        owners[outN] = own;
-        chains[outN] = cid;
-        outN++;
-        if (own >= 0) retainedOwners.add(own);
-    }
-    if (!outN) return null;
-    return {
-        coords: outN === m ? coords : coords.subarray(0, outN * 3),
-        owners: outN === m ? owners : owners.subarray(0, outN),
-        chains: outN === m ? chains : chains.subarray(0, outN),
-        chainNames: chDict,
-        caOnly: !!heavy.caOnly,
-        nResidues: retainedOwners.size || defaultNRes,
-    };
-}
 
-function _resolveAtomData(frame, st) {
-    if (st.atomSource === 'explicit' && st.explicitAtoms) {
-        return _filterHeavyAtoms(st.explicitAtoms, frame, { chains: st.chains, excludeLigands: false, includeShortPeptides: true });
-    }
-    if (!frame || !frame.coords || !frame.coords.length) return null;
-    if ((st.atomSource === 'auto' || st.atomSource === 'heavyAtoms') && frame.heavyAtoms && frame.heavyAtoms.owners && frame.heavyAtoms.owners.length) {
-        return _filterHeavyAtoms(frame.heavyAtoms, frame, st);
-    }
-    const mesher = (typeof window !== 'undefined') ? window.py2dmolSurfaceMesher : null;
-    if (!mesher || typeof mesher.collectModeAAtoms !== 'function') return null;
-    return mesher.collectModeAAtoms(frame, {
-        excludeLigands: st.excludeLigands,
-        includeShortPeptides: st.includeShortPeptides,
-        chains: st.chains,
-    });
+    const resolved = (typeof renderer._resolvedFrame === 'function')
+        ? renderer._resolvedFrame(obj, idx) : rawFrame;
+    return _resolveGaussianFromFrame(resolved, st);
 }
 
 function _resolveIsoFieldSpec(renderer, st) {
@@ -727,6 +1589,7 @@ function _resolveIsoFieldSpec(renderer, st) {
             dims: isoSpec.dims,
             origin: isoSpec.origin,
             spacing: isoSpec.spacing,
+            transform: isoSpec.transform || null,
             values: isoSpec.values,
             iso: isoSpec.iso,
             sign: isoSpec.sign,
@@ -734,10 +1597,12 @@ function _resolveIsoFieldSpec(renderer, st) {
             maxPoints: isoSpec.maxPoints,
             posOwner: isoSpec.posOwner,
             negOwner: isoSpec.negOwner,
+            _cloudTag: null,
         };
     }
     let points = isoSpec.points;
     let values = isoSpec.values;
+    let cloudTag = null;
     if ((!points || !values) && isoSpec.cloudId && renderer && renderer._pointLayers) {
         const cloud = renderer._pointLayers.get(String(isoSpec.cloudId));
         if (cloud) {
@@ -745,6 +1610,7 @@ function _resolveIsoFieldSpec(renderer, st) {
             const chName = isoSpec.channel || cloud.activeChannel || Object.keys(cloud.channels)[0];
             const ch = chName ? cloud.channels[chName] : null;
             values = ch ? ch.values : null;
+            cloudTag = `${cloud.id}:${cloud.seq}:${cloud.geomVersion}:${chName || ''}`;
         }
     }
     if (!points || !values) return null;
@@ -752,6 +1618,7 @@ function _resolveIsoFieldSpec(renderer, st) {
         points,
         values,
         spacing: isoSpec.spacing,
+        transform: isoSpec.transform || null,
         iso: isoSpec.iso,
         sign: isoSpec.sign,
         smoothPasses: isoSpec.smoothPasses,
@@ -759,28 +1626,118 @@ function _resolveIsoFieldSpec(renderer, st) {
         maxPoints: isoSpec.maxPoints,
         posOwner: isoSpec.posOwner,
         negOwner: isoSpec.negOwner,
+        _cloudTag: cloudTag,
     };
 }
 
-function _buildKeyFor(frame, st, renderer) {
-    if (st.source === 'isosurface' && st.isoSpec) {
-        const is = st.isoSpec;
-        let cloudTag = `id:${is._isoId || 0}`;
-        if (is.cloudId && renderer && renderer._pointLayers) {
-            const c = renderer._pointLayers.get(String(is.cloudId));
-            if (c) {
-                const ch = is.channel || c.activeChannel || '';
-                cloudTag = `cl:${c.id}:${c.seq}:${c.geomVersion}:${ch}`;
-            }
-        }
-        return `iso|${cloudTag}|${is.iso}|${is.sign || ''}|${is.spacing || ''}|${is.smoothPasses ?? ''}|${is.splatRadius ?? ''}|${is.posOwner}|${is.negOwner}`;
+function _rawOptsTouchesIsoGeom(rawOpts) {
+    if (!rawOpts || typeof rawOpts !== 'object') return false;
+    const src = rawOpts.field || rawOpts.grid || rawOpts;
+    return src.points !== undefined || src.values !== undefined || src.dims !== undefined
+        || src.origin !== undefined || rawOpts.origin !== undefined
+        || src.spacing !== undefined || rawOpts.spacing !== undefined
+        || src.transform !== undefined || rawOpts.transform !== undefined
+        || src.gridTransform !== undefined || rawOpts.gridTransform !== undefined
+        || rawOpts.cloudId !== undefined || rawOpts.channel !== undefined
+        || rawOpts.iso !== undefined || src.iso !== undefined
+        || rawOpts.sign !== undefined || src.sign !== undefined
+        || rawOpts.smoothPasses !== undefined || src.smoothPasses !== undefined
+        || rawOpts.splatRadius !== undefined || src.splatRadius !== undefined
+        || rawOpts.posOwner !== undefined || src.posOwner !== undefined
+        || rawOpts.negOwner !== undefined || src.negOwner !== undefined
+        || rawOpts.maxPoints !== undefined || src.maxPoints !== undefined;
+}
+
+function _resolveIsosurfaceInput(renderer, st, rawOpts) {
+    const fieldSpec = _resolveIsoFieldSpec(renderer, st);
+    if (!fieldSpec) return null;
+    const m = _mesher();
+    if (!m || typeof m.extractIsosurfaceInput !== 'function') return null;
+
+    const memo = st.isoSpec ? ISO_INPUT_MEMO.get(st.isoSpec) : null;
+    if (memo && !_rawOptsTouchesIsoGeom(rawOpts)
+        && memo.cloudTag === fieldSpec._cloudTag
+        && memo.valuesRef === fieldSpec.values
+        && memo.pointsRef === fieldSpec.points) {
+        return {
+            _isResolvedSurfaceInput: true,
+            key: memo.id.key,
+            cacheInput: memo.id.cacheInput,
+            fieldSpec,
+            isoOpts: memo.isoOpts,
+        };
     }
-    const srcTag = (st.atomSource === 'auto' && frame && frame.heavyAtoms) ? 'B' : st.atomSource;
-    const chTag = st.chains ? st.chains.join(',') : '*';
-    const stamp = (st.atomSource === 'explicit' && st.explicitAtoms)
-        ? `exp:${st.explicitAtoms._expId || 0}`
-        : (frame ? _coordsStamp(frame.coords, frame.heavyAtoms, frame) : 'exp');
-    return `${st.sigma}|${st.iso}|${st.spacing}|${st.softProbe ? 1 : 0}|${st.adaptSmall ? 1 : 0}|${st.caOnly ? 1 : 0}|${st.excludeLigands}|${st.includeShortPeptides ? 1 : 0}|${srcTag}|${chTag}|${stamp}`;
+
+    const extracted = m.extractIsosurfaceInput(fieldSpec, st.isoSpec || {});
+    if (!extracted) return null;
+    const id = _computeIsosurfaceIdentity(extracted);
+    if (!id) return null;
+    const isoOpts = {
+        iso: extracted.iso,
+        sign: extracted.sign,
+        spacing: extracted.mode === 'points' ? extracted.spacing : (st.isoSpec ? st.isoSpec.spacing : null),
+        smoothPasses: extracted.smoothPasses,
+        splatRadius: extracted.splatRadius,
+        posOwner: extracted.posOwner,
+        negOwner: extracted.negOwner,
+        maxPoints: extracted.maxPoints,
+    };
+    if (st.isoSpec) {
+        ISO_INPUT_MEMO.set(st.isoSpec, {
+            cloudTag: fieldSpec._cloudTag,
+            valuesRef: fieldSpec.values,
+            pointsRef: fieldSpec.points,
+            isoOpts,
+            id,
+        });
+    }
+    return {
+        _isResolvedSurfaceInput: true,
+        key: id.key,
+        cacheInput: id.cacheInput,
+        fieldSpec,
+        isoOpts,
+    };
+}
+
+function _currentSurfaceAlignSig(renderer, shownSig) {
+    if (!renderer || !renderer.objectsData) return '';
+    if (!shownSig) {
+        const obj = renderer.currentObjectName ? renderer.objectsData[renderer.currentObjectName] : null;
+        const xf = obj && obj.alignTransform;
+        if (!xf) return '';
+        const t = xf.t;
+        const u = xf.u;
+        return (t ? `${t[0]},${t[1]},${t[2]}` : '') + ';' + (u ? `${u[0]},${u[1]},${u[2]},${u[3]},${u[4]},${u[5]},${u[6]},${u[7]},${u[8]}` : '');
+    }
+    let sig = '';
+    for (const name of renderer.shownObjects) {
+        const obj = renderer.objectsData[name];
+        if (!obj || !obj.frames || !obj.frames.length) continue;
+        const fIdx = (typeof renderer._parkedFrameIndex === 'function')
+            ? renderer._parkedFrameIndex(name)
+            : (renderer.currentFrame >= 0 ? renderer.currentFrame : 0);
+        const xf = obj.alignTransform;
+        const xfStr = xf
+            ? ((xf.t ? `${xf.t[0]},${xf.t[1]},${xf.t[2]}` : '') + ';' + (xf.u ? `${xf.u[0]},${xf.u[1]},${xf.u[2]},${xf.u[3]},${xf.u[4]},${xf.u[5]},${xf.u[6]},${xf.u[7]},${xf.u[8]}` : ''))
+            : '';
+        sig += `${name}#${fIdx}@${xfStr}|`;
+    }
+    return sig;
+}
+
+function _updateSyncTracking(renderer, st) {
+    if (!renderer || !st || st.atomSource === 'explicit' || st.source === 'isosurface') return;
+    const shownSig = (renderer.shownObjects instanceof Set && renderer.shownObjects.size > 0)
+        ? Array.from(renderer.shownObjects).join('|') : '';
+    const curFrameIdx = (typeof renderer._parkedFrameIndex === 'function' && renderer.currentObjectName)
+        ? renderer._parkedFrameIndex(renderer.currentObjectName)
+        : (renderer.currentFrame >= 0 ? renderer.currentFrame : 0);
+    st._syncObj = renderer.currentObjectName;
+    st._syncFrameIdx = curFrameIdx;
+    st._syncShownSig = shownSig;
+    st._syncCoordsRef = renderer.coords;
+    st._syncAlignSig = _currentSurfaceAlignSig(renderer, shownSig);
 }
 
 function _applyStylePreserveMesh(prev, st) {
@@ -804,48 +1761,6 @@ function _applyStylePreserveMesh(prev, st) {
     prev.wireframeAlpha = st.wireframeAlpha;
     prev.hideCartoon = st.hideCartoon;
     prev.version = (prev.version || 0) + 1;
-}
-
-function _getCachedMesh(renderer, frameKey, buildKey) {
-    if (!renderer._surfaceCache || !frameKey) return null;
-    const byKey = renderer._surfaceCache.get(frameKey);
-    const mesh = byKey ? byKey.get(buildKey) : null;
-    if (mesh && renderer._surfaceLru) {
-        const lru = renderer._surfaceLru;
-        for (let i = lru.length - 1; i >= 0; i--) {
-            if (lru[i].frame === frameKey && lru[i].key === buildKey) {
-                lru.splice(i, 1);
-                break;
-            }
-        }
-        lru.push({ frame: frameKey, key: buildKey });
-    }
-    return mesh || null;
-}
-
-function _putCachedMesh(renderer, frameKey, buildKey, mesh) {
-    if (!frameKey || !mesh) return;
-    if (!renderer._surfaceCache) renderer._surfaceCache = new WeakMap();
-    if (!renderer._surfaceLru) renderer._surfaceLru = [];
-    let byKey = renderer._surfaceCache.get(frameKey);
-    if (!byKey) {
-        byKey = new Map();
-        renderer._surfaceCache.set(frameKey, byKey);
-    }
-    byKey.set(buildKey, mesh);
-    const lru = renderer._surfaceLru;
-    for (let i = lru.length - 1; i >= 0; i--) {
-        if (lru[i].frame === frameKey && lru[i].key === buildKey) lru.splice(i, 1);
-    }
-    lru.push({ frame: frameKey, key: buildKey });
-    while (lru.length > MAX_SURFACE_LRU) {
-        const ev = lru.shift();
-        const m = renderer._surfaceCache.get(ev.frame);
-        if (m) {
-            m.delete(ev.key);
-            if (m.size === 0) renderer._surfaceCache.delete(ev.frame);
-        }
-    }
 }
 
 function _summarizeSurface(st, inFlightGen) {
@@ -915,7 +1830,8 @@ function _lookupSurfaceSlot(renderer, idOrArg, explicitId) {
 (window.py2dmolMolParts = window.py2dmolMolParts || []).push({
     name: 'surface',
     proto: {
-        async setSurface(idOrOpts = {}, maybeOpts, syncFrame) {
+        async setSurface(idOrOpts = {}, maybeOpts, syncInputOrFrame) {
+            if (this._disposed) return null;
             const { id, opts } = _resolveSlotArgs(idOrOpts, maybeOpts);
             const rawOpts = (opts === undefined && typeof idOrOpts !== 'string') ? {} : opts;
             if (rawOpts === false || (rawOpts && rawOpts.enabled === false)) {
@@ -934,193 +1850,142 @@ function _lookupSurfaceSlot(renderer, idOrArg, explicitId) {
             const st = _normSurfaceStyle(rawOpts || {}, prev, id);
             st.enabled = true;
 
-            // THE SURFACE SYNC HANDS OVER THE FRAME IT HAS JUST STAMPED (the third argument; every
-            // other caller passes two). Resolving it again would give an aligned object a new copy
-            // of every array (_transformedFrame), which the stamp memo cannot recognise, so the
-            // step was hashed twice. With the sync's own frame the key below is a memo hit.
-            const frame = st.source === 'isosurface' ? null
-                : (syncFrame !== undefined ? syncFrame : _getCanonicalSurfaceFrame(this));
-            const isoKeyObj = st.source === 'isosurface'
-                ? (this._isoCacheKey || (this._isoCacheKey = {}))
-                : null;
-            const frameKey = st.source === 'isosurface'
-                ? isoKeyObj
-                : ((st.atomSource === 'explicit' && st.explicitAtoms) ? st.explicitAtoms : frame);
-            const key = _buildKeyFor(frame, st, this);
+            let resolved;
+            if (st.source === 'isosurface') {
+                resolved = _resolveIsosurfaceInput(this, st, rawOpts);
+            } else if (syncInputOrFrame && syncInputOrFrame._isResolvedSurfaceInput) {
+                resolved = syncInputOrFrame;
+            } else if (syncInputOrFrame && syncInputOrFrame.coords) {
+                resolved = _resolveGaussianFromFrame(syncInputOrFrame, st);
+            } else {
+                resolved = _resolveGaussianSurfaceInput(this, st);
+            }
+
+            if (!resolved) {
+                SURFACE_MESH_CACHE.releaseLease(this, id);
+                st.mesh = null;
+                st.meshKey = '';
+                st.pendingMeshKey = '';
+                st.building = false;
+                slots.set(id, st);
+                _syncLegacySurfaceRef(this);
+                this.render('surface-empty');
+                return null;
+            }
+
+            const key = resolved.key;
             const curGen = this._surfaceBuildGens.get(id) || 0;
             const inFlight = this._surfaceInFlightGens.get(id) || 0;
+            const isInFlight = !!(inFlight && inFlight === curGen);
 
             // Preserve in-flight build or cached mesh when only style/colormap/opacity options change
-            if (prev && prev.enabled && prev.meshKey === key && (prev.mesh || (inFlight && inFlight === curGen))) {
-                _applyStylePreserveMesh(prev, st);
-                _syncLegacySurfaceRef(this);
-                if (prev.mesh) this.render('surface-style');
-                return prev.mesh;
-            }
-
-            slots.set(id, st);
-            _syncLegacySurfaceRef(this);
-
-            const canShare = (st.source !== 'isosurface' && st.atomSource !== 'explicit');
-            let cached = _getCachedMesh(this, frameKey, key);
-            if (!cached && canShare) {
-                cached = _getSharedMesh(key);
-                if (cached) _putCachedMesh(this, frameKey, key, cached);
-            }
-            if (cached) {
-                if (!cached._id) cached._id = _nextMeshId++;
-                st.mesh = cached;
-                st.meshKey = key;
-                st.building = false;
-                st.version = (st.version || 0) + 1;
-                if (st.projection) {
-                    st.projection = Object.assign({}, st.projection, { vals: null, valid: null });
-                    await this.projectPointCloudToSurface(
-                        st.projection.cloudId,
-                        st.projection.channel,
-                        Object.assign({}, st.projection.opts, { surfaceId: id, sync: rawOpts && rawOpts.sync })
-                    );
-                    if (this._disposed || slots.get(id) !== st || !st.enabled) return null;
+            if (prev && prev.enabled) {
+                if (isInFlight && prev.pendingMeshKey === key) {
+                    _applyStylePreserveMesh(prev, st);
+                    _syncLegacySurfaceRef(this);
+                    return prev.mesh;
                 }
-                this.render('surface-ready');
-                return cached;
+                if (!isInFlight && prev.mesh && prev.meshKey === key) {
+                    _applyStylePreserveMesh(prev, st);
+                    _syncLegacySurfaceRef(this);
+                    _updateSyncTracking(this, prev);
+                    this.render('surface-style');
+                    return prev.mesh;
+                }
             }
 
             const gen = curGen + 1;
             this._surfaceBuildGens.set(id, gen);
             this._surfaceInFlightGens.set(id, gen);
-            st.meshKey = key;
+            st.pendingMeshKey = key;
             st.building = true;
+            slots.set(id, st);
+            _syncLegacySurfaceRef(this);
 
             const workers = (typeof window !== 'undefined') ? window.py2dmolWorkers : null;
-            const mesher = (typeof window !== 'undefined') ? window.py2dmolSurfaceMesher : null;
-            const cancelKey = 'surf:' + (this.viewerId || 'default') + ':' + id;
+            const mesher = _mesher();
             const noWorker = !!(rawOpts && rawOpts.sync);
             let mesh = null;
 
             try {
-                if (st.source === 'isosurface') {
-                    const fieldSpec = _resolveIsoFieldSpec(this, st);
-                    if (!fieldSpec) {
-                        st.mesh = null;
-                        st.meshKey = '';
-                        st.building = false;
-                        this.render('surface-empty');
-                        return null;
-                    }
-                    const isoSpecNow = st.isoSpec || {};
-                    const isoOpts = {
-                        iso: isoSpecNow.iso,
-                        sign: isoSpecNow.sign,
-                        spacing: isoSpecNow.spacing,
-                        smoothPasses: isoSpecNow.smoothPasses,
-                        splatRadius: isoSpecNow.splatRadius,
-                        posOwner: isoSpecNow.posOwner,
-                        negOwner: isoSpecNow.negOwner,
-                        maxPoints: isoSpecNow.maxPoints,
-                        noWorker,
-                        cancelKey,
-                    };
-                    if (!noWorker && workers && typeof workers.buildIsosurfaceAsync === 'function' && workers.isSupported()) {
-                        mesh = await workers.buildIsosurfaceAsync(fieldSpec, isoOpts);
-                    } else if (mesher && typeof mesher.buildScalarFieldIsosurface === 'function') {
-                        mesh = mesher.buildScalarFieldIsosurface(fieldSpec, isoOpts);
-                    }
-                } else if (canShare && !noWorker) {
-                    let sharedP = SHARED_INFLIGHT.get(key);
-                    if (!sharedP) {
-                        const atomData = _resolveAtomData(frame, st);
-                        if (!atomData) {
-                            st.mesh = null;
-                            st.meshKey = '';
-                            st.building = false;
-                            this.render('surface-empty');
+                const acq = SURFACE_MESH_CACHE.acquire({
+                    key,
+                    input: resolved.cacheInput,
+                    viewer: this,
+                    slotId: id,
+                    gen,
+                    noWorker,
+                    buildFn: () => {
+                        if (st.source === 'isosurface') {
+                            const fieldSpec = resolved.fieldSpec;
+                            if (!fieldSpec) return null;
+                            const isoOpts = Object.assign({}, resolved.isoOpts, {
+                                noWorker,
+                                cancelKey: null,
+                            });
+                            if (!noWorker && workers && typeof workers.buildIsosurfaceAsync === 'function' && workers.isSupported()) {
+                                return workers.buildIsosurfaceAsync(fieldSpec, isoOpts);
+                            }
+                            if (mesher && typeof mesher.buildScalarFieldIsosurface === 'function') {
+                                return mesher.buildScalarFieldIsosurface(fieldSpec, isoOpts);
+                            }
                             return null;
                         }
+                        const atomData = resolved.getAtomData();
+                        if (!atomData) return null;
+                        const bo = resolved.options;
                         const buildOpts = {
-                            sigma: st.sigma,
-                            iso: st.iso,
-                            spacing: st.spacing,
-                            softProbe: st.softProbe,
-                            adaptSmall: st.adaptSmall,
-                            caOnly: st.caOnly,
-                            noWorker: false,
+                            sigma: bo.sigma,
+                            iso: bo.iso,
+                            spacing: bo.spacing,
+                            softProbe: bo.softProbe,
+                            adaptSmall: bo.adaptSmall,
+                            caOnly: bo.caOnly,
+                            maxPoints: bo.maxPoints,
+                            noWorker,
                             cancelKey: null,
                         };
-                        const pRef = (async () => {
-                            let built = null;
-                            if (workers && typeof workers.buildSurfaceAsync === 'function' && workers.isSupported()) {
-                                built = await workers.buildSurfaceAsync(atomData, buildOpts);
-                            } else if (mesher && typeof mesher.buildGaussianSurface === 'function') {
-                                built = mesher.buildGaussianSurface(atomData, buildOpts);
-                            }
-                            if (built) {
-                                if (!built._id) built._id = _nextMeshId++;
-                                _putSharedMesh(key, built);
-                            }
-                            return built;
-                        })();
-                        // THE PENDING ENTRY IS REMOVED WHEN THE BUILD SETTLES, BY A HANDLER ATTACHED AFTER IT
-                        // IS STORED. The build used to remove it in its own finally. With no worker to hand
-                        // the job to (Worker undefined, or a policy refusing blob: workers, which latches the
-                        // pool off after its first attempt) the build never awaits, so that finally ran
-                        // before the build returned: before pRef was assigned and before the entry was
-                        // stored. Nothing was removed, and each build left an entry holding its finished
-                        // mesh for the life of the page: 120 builds, 120 entries, 26 MB. The entry is still
-                        // stored as soon as the build is dispatched, so a second viewer asking for the same
-                        // key meanwhile awaits this build.
-                        sharedP = pRef;
-                        SHARED_INFLIGHT.set(key, pRef);
-                        const settled = () => { if (SHARED_INFLIGHT.get(key) === pRef) SHARED_INFLIGHT.delete(key); };
-                        pRef.then(settled, settled);
-                    }
-                    mesh = await sharedP;
-                } else {
-                    const atomData = _resolveAtomData(frame, st);
-                    if (!atomData) {
-                        st.mesh = null;
-                        st.meshKey = '';
-                        st.building = false;
-                        this.render('surface-empty');
+                        if (!noWorker && workers && typeof workers.buildSurfaceAsync === 'function' && workers.isSupported()) {
+                            return workers.buildSurfaceAsync(atomData, buildOpts);
+                        }
+                        if (mesher && typeof mesher.buildGaussianSurface === 'function') {
+                            return mesher.buildGaussianSurface(atomData, buildOpts);
+                        }
                         return null;
-                    }
-                    const buildOpts = {
-                        sigma: st.sigma,
-                        iso: st.iso,
-                        spacing: st.spacing,
-                        softProbe: st.softProbe,
-                        adaptSmall: st.adaptSmall,
-                        caOnly: st.caOnly,
-                        noWorker,
-                        cancelKey,
-                    };
-                    if (!noWorker && workers && typeof workers.buildSurfaceAsync === 'function' && workers.isSupported()) {
-                        mesh = await workers.buildSurfaceAsync(atomData, buildOpts);
-                    } else if (mesher && typeof mesher.buildGaussianSurface === 'function') {
-                        mesh = mesher.buildGaussianSurface(atomData, buildOpts);
-                    }
-                }
+                    },
+                });
+                mesh = acq.hit ? acq.mesh : (acq.synchronous ? acq.mesh : await acq.promise);
             } finally {
                 if (this._surfaceInFlightGens.get(id) === gen) {
                     this._surfaceInFlightGens.set(id, 0);
-                    if (slots.get(id) === st) st.building = false;
+                    if (slots.get(id) === st) {
+                        st.building = false;
+                        st.pendingMeshKey = '';
+                    }
                 }
             }
 
             if (this._disposed || gen !== this._surfaceBuildGens.get(id) || slots.get(id) !== st || !st.enabled) {
+                SURFACE_MESH_CACHE.releaseLease(this, id);
                 return null;
             }
-            if (mesh && !mesh._id) mesh._id = _nextMeshId++;
+            if (!mesh) {
+                SURFACE_MESH_CACHE.releaseLease(this, id);
+                st.mesh = null;
+                st.meshKey = '';
+                st.building = false;
+                st.version = (st.version || 0) + 1;
+                this.render('surface-empty');
+                return null;
+            }
+            if (!mesh._id) mesh._id = _nextMeshId++;
             st.mesh = mesh;
-            st.meshKey = mesh ? key : '';
+            st.meshKey = key;
             st.building = false;
             st.version = (st.version || 0) + 1;
-            if (mesh) {
-                _putCachedMesh(this, frameKey, key, mesh);
-                if (canShare) _putSharedMesh(key, mesh);
-            }
+            _updateSyncTracking(this, st);
 
-            if (mesh && st.projection) {
+            if (st.projection) {
                 st.projection = Object.assign({}, st.projection, { vals: null, valid: null });
                 await this.projectPointCloudToSurface(
                     st.projection.cloudId,
@@ -1128,6 +1993,7 @@ function _lookupSurfaceSlot(renderer, idOrArg, explicitId) {
                     Object.assign({}, st.projection.opts, { surfaceId: id, sync: noWorker })
                 );
                 if (this._disposed || gen !== this._surfaceBuildGens.get(id) || slots.get(id) !== st || !st.enabled) {
+                    SURFACE_MESH_CACHE.releaseLease(this, id);
                     return null;
                 }
             }
@@ -1155,6 +2021,7 @@ function _lookupSurfaceSlot(renderer, idOrArg, explicitId) {
         },
 
         updateSurfaceStyle(idOrPartial = {}, maybePartial) {
+            if (this._disposed) return false;
             const { id, opts } = _resolveSlotArgs(idOrPartial, maybePartial);
             const st = _lookupSurfaceSlot(this, id, typeof idOrPartial === 'string');
             if (!st) return false;
@@ -1212,6 +2079,7 @@ function _lookupSurfaceSlot(renderer, idOrArg, explicitId) {
         },
 
         setSurfaceCategoryState(idOrUpdates = {}, maybeUpdates) {
+            if (this._disposed) return false;
             const { id, opts } = _resolveSlotArgs(idOrUpdates, maybeUpdates);
             const st = _lookupSurfaceSlot(this, id, typeof idOrUpdates === 'string');
             if (!st) return false;
@@ -1250,6 +2118,7 @@ function _lookupSurfaceSlot(renderer, idOrArg, explicitId) {
 
         removeSurface(id = 'default') {
             const key = (typeof id === 'string' ? id.trim() : String(id || '')) || 'default';
+            SURFACE_MESH_CACHE.releaseLease(this, key);
             if (!this._surfaceLayers) return false;
             if (this._surfaceBuildGens) {
                 this._surfaceBuildGens.set(key, (this._surfaceBuildGens.get(key) || 0) + 1);
@@ -1268,6 +2137,7 @@ function _lookupSurfaceSlot(renderer, idOrArg, explicitId) {
             if (id !== undefined && id !== null) {
                 return this.removeSurface(String(id).trim() || 'default');
             }
+            SURFACE_MESH_CACHE.releaseOwner(this);
             if (this._surfaceLayers) {
                 const keys = Array.from(this._surfaceLayers.keys());
                 for (let i = 0; i < keys.length; i++) {
@@ -1316,30 +2186,52 @@ function _lookupSurfaceSlot(renderer, idOrArg, explicitId) {
             return out;
         },
 
+        surfaceMeshCacheStats() {
+            return SURFACE_MESH_CACHE.meshCacheStats();
+        },
+
+        configureSurfaceMeshCache(opts) {
+            return SURFACE_MESH_CACHE.setConfig(opts);
+        },
+
         _syncSurfaceForCurrentFrame() {
-            if (!this._surfaceLayers || this._surfaceLayers.size === 0) return;
-            const shownSig = (this.shownObjects instanceof Set) ? Array.from(this.shownObjects).join('|') : '';
+            if (this._disposed || !this._surfaceLayers || this._surfaceLayers.size === 0) return;
+            const shownSig = (this.shownObjects instanceof Set && this.shownObjects.size > 0)
+                ? Array.from(this.shownObjects).join('|') : '';
             const curFrameIdx = (typeof this._parkedFrameIndex === 'function' && this.currentObjectName)
                 ? this._parkedFrameIndex(this.currentObjectName)
                 : (this.currentFrame >= 0 ? this.currentFrame : 0);
-            const frame = _getCanonicalSurfaceFrame(this);
-            if (!frame) return;
+            const alignSig = _currentSurfaceAlignSig(this, shownSig);
+            const pendingSlots = [];
             for (const [slotId, st] of this._surfaceLayers) {
                 if (!st || !st.enabled || st.atomSource === 'explicit' || st.source === 'isosurface') continue;
                 const cur = this._surfaceBuildGens ? (this._surfaceBuildGens.get(slotId) || 0) : 0;
                 const fl = this._surfaceInFlightGens ? (this._surfaceInFlightGens.get(slotId) || 0) : 0;
                 if (fl && fl === cur) continue;
-                if (st._syncObj === this.currentObjectName && st._syncFrameIdx === curFrameIdx
-                    && st._syncShownSig === shownSig && st._syncCoordsRef === this.coords && st.mesh) {
+                if (st._syncObj === this.currentObjectName
+                    && st._syncFrameIdx === curFrameIdx
+                    && st._syncShownSig === shownSig
+                    && st._syncCoordsRef === this.coords
+                    && st._syncAlignSig === alignSig
+                    && st.mesh) {
                     continue;
                 }
+                pendingSlots.push([slotId, st]);
+            }
+            // Early return BEFORE building/copying any resolved, aligned, or merged frame
+            if (pendingSlots.length === 0) return;
+
+            for (let i = 0; i < pendingSlots.length; i++) {
+                const [slotId, st] = pendingSlots[i];
                 st._syncObj = this.currentObjectName;
                 st._syncFrameIdx = curFrameIdx;
                 st._syncShownSig = shownSig;
                 st._syncCoordsRef = this.coords;
-                const key = _buildKeyFor(frame, st, this);
-                if (st.meshKey === key) continue;
-                void this.setSurface(slotId, st, frame).catch(() => {});
+                st._syncAlignSig = alignSig;
+                const resolved = _resolveGaussianSurfaceInput(this, st);
+                if (!resolved) continue;
+                if (st.meshKey === resolved.key && st.mesh) continue;
+                void this.setSurface(slotId, st, resolved).catch(() => {});
             }
         },
     },

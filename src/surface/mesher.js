@@ -294,6 +294,313 @@ function _py2dmolInitSurfaceMesher() {
         };
     }
 
+    function filterHeavyAtoms(heavy, frame, opts) {
+        if (!heavy || !heavy.owners || !heavy.owners.length || !heavy.coords) return null;
+        const st = opts || {};
+        const chainFilter = st.chains && st.chains.length ? new Set(st.chains.map(String)) : null;
+        const exLig = st.excludeLigands === undefined ? true : st.excludeLigands;
+        const types = frame ? frame.position_types : null;
+        const names = frame ? frame.position_names : null;
+        const defaultNRes = (heavy.nResidues > 0) ? heavy.nResidues : (frame && frame.coords ? frame.coords.length : 100);
+        if (!chainFilter) {
+            let dropAny = false;
+            if (exLig && types && types.length) {
+                for (let r = 0; r < types.length; r++) {
+                    if (types[r] === 'L') {
+                        if (exLig === 'all') { dropAny = true; break; }
+                        if (exLig === true && !(st.includeShortPeptides && names && STD_PEPTIDE_LIG.has(names[r]))) {
+                            dropAny = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!dropAny) {
+                return {
+                    coords: heavy.coords,
+                    owners: heavy.owners,
+                    chains: heavy.chains,
+                    chainNames: heavy.chainNames || [],
+                    caOnly: !!heavy.caOnly,
+                    nResidues: defaultNRes,
+                };
+            }
+        }
+        const m = heavy.owners.length;
+        const srcCoords = heavy.coords;
+        const srcOwners = heavy.owners;
+        const srcChains = heavy.chains;
+        const srcNames = heavy.chainNames || [];
+        const coords = new Float32Array(m * 3);
+        const owners = new Int32Array(m);
+        const ChainArr = srcNames.length > 65535 ? Uint32Array : Uint16Array;
+        const chains = new ChainArr(m);
+        const chDict = [];
+        const chMap = new Map();
+        const retainedOwners = new Set();
+        let outN = 0;
+        for (let k = 0; k < m; k++) {
+            const own = srcOwners[k];
+            const chName = srcNames[srcChains ? srcChains[k] : 0] || 'A';
+            if (chainFilter && !chainFilter.has(chName)) continue;
+            if (types && own >= 0 && own < types.length && types[own] === 'L') {
+                if (exLig === 'all') continue;
+                if (exLig === true && !(st.includeShortPeptides && names && STD_PEPTIDE_LIG.has(names[own]))) continue;
+            }
+            let cid = chMap.get(chName);
+            if (cid === undefined) { cid = chDict.length; chDict.push(chName); chMap.set(chName, cid); }
+            const k3 = k * 3;
+            const o3 = outN * 3;
+            coords[o3] = srcCoords[k3];
+            coords[o3 + 1] = srcCoords[k3 + 1];
+            coords[o3 + 2] = srcCoords[k3 + 2];
+            owners[outN] = own;
+            chains[outN] = cid;
+            outN++;
+            if (own >= 0) retainedOwners.add(own);
+        }
+        if (!outN) return null;
+        return {
+            coords: outN === m ? coords : coords.subarray(0, outN * 3),
+            owners: outN === m ? owners : owners.subarray(0, outN),
+            chains: outN === m ? chains : chains.subarray(0, outN),
+            chainNames: chDict,
+            caOnly: !!heavy.caOnly,
+            nResidues: retainedOwners.size || defaultNRes,
+        };
+    }
+
+    function normalizeGaussianOptions(options, atomData) {
+        const raw = options || {};
+        if (raw.maxPoints !== undefined && !(Number(raw.maxPoints) > 0)) {
+            return { valid: false, sigma: 1.9, iso: 1.0, spacing: 1.1, maxPoints: 0, adaptSmall: true, softProbe: false, caOnly: false };
+        }
+        const sigma = Math.max(0.4, (raw.sigma !== undefined && Number.isFinite(Number(raw.sigma))) ? Number(raw.sigma) : 1.9);
+        const iso = Math.max(0.05, (raw.iso !== undefined && Number.isFinite(Number(raw.iso))) ? Number(raw.iso) : 1.0);
+        const spacing = Math.max(0.25, (raw.spacing !== undefined && Number.isFinite(Number(raw.spacing))) ? Number(raw.spacing) : 1.1);
+        const mpNum = raw.maxPoints !== undefined ? Number(raw.maxPoints) : 800000;
+        const maxPoints = Number.isFinite(mpNum) ? Math.min(20000000, Math.max(4096, Math.floor(mpNum))) : 800000;
+        const adaptSmall = raw.adaptSmall !== undefined ? !!raw.adaptSmall : true;
+        const softProbe = !!raw.softProbe;
+        const caOnly = !!(raw.caOnly || (atomData && atomData.caOnly));
+        return { valid: true, sigma, iso, spacing, maxPoints, adaptSmall, softProbe, caOnly };
+    }
+
+    function extractGaussianInput(frame, opts) {
+        const o = opts || {};
+        const atomSource = typeof o.atomSource === 'string' ? o.atomSource : 'auto';
+        let atomData = null;
+        if (atomSource === 'explicit' && o.explicitAtoms) {
+            atomData = filterHeavyAtoms(o.explicitAtoms, frame, {
+                chains: o.chains || null,
+                excludeLigands: false,
+                includeShortPeptides: true,
+            });
+        } else if (frame && frame.coords && frame.coords.length) {
+            if ((atomSource === 'auto' || atomSource === 'heavyAtoms')
+                && frame.heavyAtoms && frame.heavyAtoms.owners && frame.heavyAtoms.owners.length) {
+                atomData = filterHeavyAtoms(frame.heavyAtoms, frame, {
+                    chains: o.chains || null,
+                    excludeLigands: o.excludeLigands === undefined ? true : o.excludeLigands,
+                    includeShortPeptides: !!o.includeShortPeptides,
+                });
+            } else {
+                atomData = collectModeAAtoms(frame, {
+                    excludeLigands: o.excludeLigands === undefined ? true : o.excludeLigands,
+                    includeShortPeptides: !!o.includeShortPeptides,
+                    chains: o.chains || null,
+                });
+            }
+        }
+        if (!atomData || !atomData.coords || !atomData.coords.length) return null;
+        const buildOpts = normalizeGaussianOptions(o, atomData);
+        if (!buildOpts.valid) return null;
+        return { kind: 'gaussian', atomData, options: buildOpts };
+    }
+
+    function normalizeTransform(raw) {
+        if (!raw) return null;
+        const t = [0, 0, 0];
+        const u = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+        const isList = (v) => Array.isArray(v) || ArrayBuffer.isView(v);
+        if (typeof raw === 'object' && !isList(raw)) {
+            if (isList(raw.t) && raw.t.length >= 3) {
+                for (let i = 0; i < 3; i++) {
+                    const n = Number(raw.t[i]);
+                    t[i] = Number.isFinite(n) ? n : 0;
+                }
+            }
+            if (isList(raw.u) && raw.u.length >= 9) {
+                for (let i = 0; i < 9; i++) {
+                    const n = Number(raw.u[i]);
+                    u[i] = Number.isFinite(n) ? n : u[i];
+                }
+            } else if (Array.isArray(raw.R) && raw.R.length >= 3 && isList(raw.R[0])) {
+                for (let r = 0; r < 3; r++) {
+                    for (let c = 0; c < 3; c++) {
+                        const n = Number(raw.R[r][c]);
+                        u[r * 3 + c] = Number.isFinite(n) ? n : u[r * 3 + c];
+                    }
+                }
+            }
+        } else if (Array.isArray(raw) && raw.length >= 3 && isList(raw[0])) {
+            for (let r = 0; r < 3; r++) {
+                for (let c = 0; c < 3; c++) {
+                    const n = Number(raw[r][c]);
+                    u[r * 3 + c] = Number.isFinite(n) ? n : u[r * 3 + c];
+                }
+                if (raw[r].length >= 4) {
+                    const tn = Number(raw[r][3]);
+                    t[r] = Number.isFinite(tn) ? tn : 0;
+                }
+            }
+        } else if (isList(raw)) {
+            if (raw.length >= 16) {
+                const idx = [0, 1, 2, 4, 5, 6, 8, 9, 10];
+                for (let i = 0; i < 9; i++) {
+                    const n = Number(raw[idx[i]]);
+                    u[i] = Number.isFinite(n) ? n : u[i];
+                }
+                const tIdx = [3, 7, 11];
+                for (let i = 0; i < 3; i++) {
+                    const n = Number(raw[tIdx[i]]);
+                    t[i] = Number.isFinite(n) ? n : 0;
+                }
+            } else if (raw.length >= 9) {
+                for (let i = 0; i < 9; i++) {
+                    const n = Number(raw[i]);
+                    u[i] = Number.isFinite(n) ? n : u[i];
+                }
+            } else {
+                return null;
+            }
+        } else {
+            return null;
+        }
+        const isIdentity = t[0] === 0 && t[1] === 0 && t[2] === 0
+            && u[0] === 1 && u[1] === 0 && u[2] === 0
+            && u[3] === 0 && u[4] === 1 && u[5] === 0
+            && u[6] === 0 && u[7] === 0 && u[8] === 1;
+        return isIdentity ? null : { t, u };
+    }
+
+    function _normPointsF32(rawPts) {
+        if (!rawPts) return null;
+        if (rawPts instanceof Float32Array) return rawPts;
+        if (ArrayBuffer.isView(rawPts)) return Float32Array.from(rawPts);
+        if (Array.isArray(rawPts) && rawPts.length && typeof rawPts[0] === 'number') return Float32Array.from(rawPts);
+        if (Array.isArray(rawPts)) {
+            const pts = new Float32Array(rawPts.length * 3);
+            for (let i = 0; i < rawPts.length; i++) {
+                const p = rawPts[i];
+                if (!p) {
+                    pts[i * 3] = NaN; pts[i * 3 + 1] = NaN; pts[i * 3 + 2] = NaN;
+                    continue;
+                }
+                pts[i * 3] = Array.isArray(p) ? Number(p[0]) : Number(p.x);
+                pts[i * 3 + 1] = Array.isArray(p) ? Number(p[1]) : Number(p.y);
+                pts[i * 3 + 2] = Array.isArray(p) ? Number(p[2]) : Number(p.z);
+            }
+            return pts;
+        }
+        return null;
+    }
+
+    function extractIsosurfaceInput(fieldSpec, options) {
+        if (!fieldSpec || !fieldSpec.values) return null;
+        const o = options || {};
+        const isoRaw = Number(fieldSpec.iso !== undefined ? fieldSpec.iso : (o.iso !== undefined ? o.iso : 0.25));
+        if (!Number.isFinite(isoRaw)) return null;
+        const mpRaw = Number(fieldSpec.maxPoints !== undefined ? fieldSpec.maxPoints : (o.maxPoints !== undefined ? o.maxPoints : 1400000));
+        if (Number.isFinite(mpRaw) && mpRaw <= 0) return null;
+        const maxPoints = Number.isFinite(mpRaw) ? Math.min(20000000, Math.max(4096, Math.floor(mpRaw))) : 1400000;
+        const signMode = String(fieldSpec.sign || o.sign || (isoRaw < 0 ? 'negative' : 'positive')).toLowerCase();
+        const posOwner = (typeof (fieldSpec.posOwner ?? o.posOwner) === 'number') ? ((fieldSpec.posOwner ?? o.posOwner) | 0) : 1;
+        const negOwner = (typeof (fieldSpec.negOwner ?? o.negOwner) === 'number') ? ((fieldSpec.negOwner ?? o.negOwner) | 0) : 2;
+        const transform = normalizeTransform(fieldSpec.transform || o.transform);
+        const rawVals = fieldSpec.values;
+        const values = rawVals instanceof Float32Array ? rawVals : Float32Array.from(rawVals, (v) => Number(v));
+        const isArrOrView = (x) => Array.isArray(x) || ArrayBuffer.isView(x);
+        const finitePos = (v, fb) => {
+            const n = Number(v);
+            return (Number.isFinite(n) && n > 0) ? Math.max(0.1, n) : fb;
+        };
+
+        if (fieldSpec.dims && isArrOrView(fieldSpec.dims) && fieldSpec.dims.length >= 3) {
+            const gnx = Math.floor(Number(fieldSpec.dims[0]));
+            const gny = Math.floor(Number(fieldSpec.dims[1]));
+            const gnz = Math.floor(Number(fieldSpec.dims[2]));
+            if (!Number.isFinite(gnx) || !Number.isFinite(gny) || !Number.isFinite(gnz)
+                || gnx < 2 || gny < 2 || gnz < 2 || values.length < gnx * gny * gnz) {
+                return null;
+            }
+            const sp = fieldSpec.spacing ?? o.spacing ?? 1.0;
+            let hx, hy, hz;
+            if (isArrOrView(sp)) {
+                hx = finitePos(sp[0], 1.0);
+                hy = finitePos(sp[1], hx);
+                hz = finitePos(sp[2], hx);
+            } else {
+                hx = hy = hz = finitePos(sp, 1.0);
+            }
+            const gOrg = (isArrOrView(fieldSpec.origin) && fieldSpec.origin.length >= 3) ? fieldSpec.origin : [0, 0, 0];
+            const ox = Number.isFinite(Number(gOrg[0])) ? Number(gOrg[0]) : 0;
+            const oy = Number.isFinite(Number(gOrg[1])) ? Number(gOrg[1]) : 0;
+            const oz = Number.isFinite(Number(gOrg[2])) ? Number(gOrg[2]) : 0;
+            const smoothPasses = fieldSpec.smoothPasses !== undefined
+                ? (fieldSpec.smoothPasses | 0)
+                : ((o.smoothPasses !== null && o.smoothPasses !== undefined) ? (o.smoothPasses | 0) : 0);
+            return {
+                kind: 'isosurface',
+                mode: 'grid',
+                dims: [gnx, gny, gnz],
+                origin: [ox, oy, oz],
+                spacing: [hx, hy, hz],
+                transform,
+                points: null,
+                values,
+                iso: isoRaw,
+                sign: signMode,
+                smoothPasses: Math.max(0, Math.min(4, smoothPasses)),
+                splatRadius: null,
+                posOwner,
+                negOwner,
+                maxPoints,
+            };
+        }
+        if (fieldSpec.points) {
+            const points = _normPointsF32(fieldSpec.points);
+            if (!points || !points.length) return null;
+            const spRaw = fieldSpec.spacing ?? o.spacing;
+            const spacing = (typeof spRaw === 'number' && Number.isFinite(spRaw) && spRaw > 0.1)
+                ? Math.max(0.3, Math.min(4.0, spRaw))
+                : null;
+            const srRaw = fieldSpec.splatRadius ?? o.splatRadius;
+            const splatRadius = (typeof srRaw === 'number' && Number.isFinite(srRaw) && srRaw > 0.1) ? srRaw : null;
+            const smoothPasses = fieldSpec.smoothPasses !== undefined
+                ? (fieldSpec.smoothPasses | 0)
+                : ((o.smoothPasses !== null && o.smoothPasses !== undefined) ? (o.smoothPasses | 0) : 1);
+            return {
+                kind: 'isosurface',
+                mode: 'points',
+                dims: null,
+                origin: null,
+                spacing,
+                transform,
+                points,
+                values,
+                iso: isoRaw,
+                sign: signMode,
+                smoothPasses: Math.max(0, Math.min(4, smoothPasses)),
+                splatRadius,
+                posOwner,
+                negOwner,
+                maxPoints,
+            };
+        }
+        return null;
+    }
+
     const _snCorner = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1]];
     const _snEdges = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
     const _snVal = new Float64Array(8);
@@ -980,6 +1287,49 @@ function _py2dmolInitSurfaceMesher() {
      * Supports `sign: 'positive' | 'negative' | 'both'`, encoding positive (1) / negative (2)
      * lobe ids into vertex `resIds` for multi-lobe coloring and interactive toggling.
      */
+    function _applyTransformToOutBuffers(ob, xf) {
+        if (!xf || !ob || !ob.vCount) return;
+        const t = xf.t;
+        const u = xf.u;
+        const pBuf = ob.pBuf;
+        const nBuf = ob.nBuf;
+        const vCount = ob.vCount;
+        const m0 = u[4] * u[8] - u[5] * u[7];
+        const m1 = u[5] * u[6] - u[3] * u[8];
+        const m2 = u[3] * u[7] - u[4] * u[6];
+        const m3 = u[2] * u[7] - u[1] * u[8];
+        const m4 = u[0] * u[8] - u[2] * u[6];
+        const m5 = u[1] * u[6] - u[0] * u[7];
+        const m6 = u[1] * u[5] - u[2] * u[4];
+        const m7 = u[2] * u[3] - u[0] * u[5];
+        const m8 = u[0] * u[4] - u[1] * u[3];
+        const det = u[0] * m0 + u[1] * m1 + u[2] * m2;
+        const nSign = det < 0 ? -1 : 1;
+        for (let i = 0; i < vCount; i++) {
+            const o3 = i * 3;
+            const x = pBuf[o3], y = pBuf[o3 + 1], z = pBuf[o3 + 2];
+            pBuf[o3] = t[0] + u[0] * x + u[1] * y + u[2] * z;
+            pBuf[o3 + 1] = t[1] + u[3] * x + u[4] * y + u[5] * z;
+            pBuf[o3 + 2] = t[2] + u[6] * x + u[7] * y + u[8] * z;
+            const nx = nBuf[o3], ny = nBuf[o3 + 1], nz = nBuf[o3 + 2];
+            const rx = (m0 * nx + m1 * ny + m2 * nz) * nSign;
+            const ry = (m3 * nx + m4 * ny + m5 * nz) * nSign;
+            const rz = (m6 * nx + m7 * ny + m8 * nz) * nSign;
+            const rl = Math.hypot(rx, ry, rz) || 1;
+            nBuf[o3] = rx / rl;
+            nBuf[o3 + 1] = ry / rl;
+            nBuf[o3 + 2] = rz / rl;
+        }
+        if (det < 0) {
+            const idxBuf = ob.idxBuf;
+            for (let t0 = 0; t0 + 2 < ob.iCount; t0 += 3) {
+                const tmp = idxBuf[t0 + 1];
+                idxBuf[t0 + 1] = idxBuf[t0 + 2];
+                idxBuf[t0 + 2] = tmp;
+            }
+        }
+    }
+
     function buildScalarFieldIsosurface(fieldSpec, options) {
         if (!fieldSpec) return null;
         const o = Object.assign({
@@ -1046,26 +1396,8 @@ function _py2dmolInitSurfaceMesher() {
                 : (o.smoothPasses !== null ? (o.smoothPasses | 0) : 0);
             if (sm > 0) V = _smoothField3D(V, nx, ny, nz, Math.min(4, sm));
         } else if (fieldSpec.points && fieldSpec.values) {
-            const rawPts = fieldSpec.points;
-            let pts;
-            if (rawPts instanceof Float32Array) pts = rawPts;
-            else if (ArrayBuffer.isView(rawPts)) pts = Float32Array.from(rawPts);
-            else if (Array.isArray(rawPts) && rawPts.length && typeof rawPts[0] === 'number') pts = Float32Array.from(rawPts);
-            else if (Array.isArray(rawPts)) {
-                pts = new Float32Array(rawPts.length * 3);
-                for (let i = 0; i < rawPts.length; i++) {
-                    const p = rawPts[i];
-                    if (!p) {
-                        pts[i * 3] = NaN; pts[i * 3 + 1] = NaN; pts[i * 3 + 2] = NaN;
-                        continue;
-                    }
-                    pts[i * 3] = Array.isArray(p) ? Number(p[0]) : Number(p.x);
-                    pts[i * 3 + 1] = Array.isArray(p) ? Number(p[1]) : Number(p.y);
-                    pts[i * 3 + 2] = Array.isArray(p) ? Number(p[2]) : Number(p.z);
-                }
-            } else {
-                return null;
-            }
+            const pts = _normPointsF32(fieldSpec.points);
+            if (!pts) return null;
             const rawVals = fieldSpec.values;
             const nPts = Math.min((pts.length / 3) | 0, rawVals.length | 0);
             if (!nPts) return null;
@@ -1150,6 +1482,8 @@ function _py2dmolInitSurfaceMesher() {
             const posIso = isoRaw > 0 ? isoRaw : absIso;
             _extractSurfaceNetsPass(V, nx, ny, nz, orgX, orgY, orgZ, hx, hy, hz, posIso, 1, { fixedOwner: o.posOwner }, ob);
         }
+        const xf = normalizeTransform(fieldSpec.transform || o.transform);
+        if (xf) _applyTransformToOutBuffers(ob, xf);
         return _finalizeSurfaceNetsMesh(ob, false, {
             isIsosurface: true,
             closed: !!(fieldSpec.points || fieldSpec.dims),
@@ -1518,7 +1852,18 @@ function _py2dmolInitSurfaceMesher() {
         };
     }
 
-    return { collectModeAAtoms, buildGaussianSurface, buildScalarFieldIsosurface, buildSpatialHash, projectPointsToSurface };
+    return {
+        collectModeAAtoms,
+        filterHeavyAtoms,
+        normalizeGaussianOptions,
+        extractGaussianInput,
+        normalizeTransform,
+        extractIsosurfaceInput,
+        buildGaussianSurface,
+        buildScalarFieldIsosurface,
+        buildSpatialHash,
+        projectPointsToSurface,
+    };
 }
 
 if (typeof window !== 'undefined') {
