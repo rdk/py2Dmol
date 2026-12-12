@@ -1377,7 +1377,8 @@ class view:
 
         # Track sent frames and metadata to enable true incremental updates
         self._sent_frame_count = {}       # {"obj_name": num_frames_sent}
-        self._frame_colors_cache = {}     # id(obj) -> (frames, n scanned, {frame: colour})
+        self._frame_colors_cache = {}     # kept empty for legacy callers/tests; cleared in clear()/load_state()
+        self._dirty_frame_colors = {}     # {"obj_name": set[int]} modified frame indices
         self._sent_metadata = {}          # {"obj_name": {metadata_dict}}
         self._live_seq = 0                # Monotonic sequence for deduplication
         self._mailbox_handle = None       # DisplayHandle for mailbox (persistence=False)
@@ -1476,7 +1477,7 @@ class view:
 
 
     def _emit_to_output(self, html_content: str, payload_json: Optional[str] = None, update_last_add: bool = False,
-                        carries_frames: bool = True) -> None:
+                        carries_frames: bool = True, seq: Optional[int] = None) -> None:
         """
         Emit HTML to output based on persistence mode.
 
@@ -1520,12 +1521,13 @@ class view:
                 self._live_seq += 1  # Increment for next unique display_id
         else:
             # Mailbox mode: Use handle.update() for all operations
+            seq_attr = f' data-seq="{seq}"' if seq is not None else ""
             if not self._mailbox_handle:
                 # First time: create mailbox with display_id and store handle
                 display_id = f"py2dmol_mailbox_{viewer_id}"
                 if payload_json:
                     mailbox_html = (
-                        f'<script id="py2dmol_live_{viewer_id}" type="application/json" style="display:none">{payload_json}</script>'
+                        f'<script id="py2dmol_live_{viewer_id}" type="application/json"{seq_attr} style="display:none">{payload_json}</script>'
                         f'{html_content}'
                     )
                 else:
@@ -1535,7 +1537,7 @@ class view:
                 # Update existing mailbox
                 if payload_json:
                     mailbox_html = (
-                        f'<script id="py2dmol_live_{viewer_id}" type="application/json" style="display:none">{payload_json}</script>'
+                        f'<script id="py2dmol_live_{viewer_id}" type="application/json"{seq_attr} style="display:none">{payload_json}</script>'
                         f'{html_content}'
                     )
                 else:
@@ -1826,35 +1828,10 @@ class view:
             current_metadata["opacity"] = {
                 str(k): v for k, v in obj["opacity"].items()
             }
-        # ...and each FRAME's own colour, which set_color(frame=N) writes.
-        # A frame is delivered once and once only - _sent_frame_count sees
-        # to that - so a colour set on a frame the viewer already has could
-        # not travel by any route, and the call was silently lost on a live
-        # viewer while working perfectly through show(). Compared as a whole
-        # map by the change detection below, like every other field here.
-        #
-        # 🔴 SCANNED ONCE PER FRAME, NOT ONCE PER add(). This runs on every
-        # live add(), and walking every frame made add() n cost n: 0.10 ms
-        # an add() at 2,000 frames and 0.38 at 10,000 here, and seconds per
-        # thousand adds on Colab by 18,000 (the ProteinEBM notebook). The scan
-        # is kept per object and resumed from the last frame it counted - which
-        # it re-reads, because replace() swaps that one - and starts over for
-        # a different frames list, a shorter one, or after set_color(frame=),
-        # the one thing that changes a frame already counted.
-        cache = self._frame_colors_cache.get(id(obj))
-        if cache is None or cache[0] is not frames or cache[1] > len(frames):
-            start, frame_colors = 0, {}
-        else:
-            start, frame_colors = max(0, cache[1] - 1), cache[2]
-            frame_colors.pop(str(start), None)
-        for i in range(start, len(frames)):
-            f = frames[i]
-            if isinstance(f, dict) and f.get("color") is not None:
-                frame_colors[str(i)] = f["color"]
-        self._frame_colors_cache[id(obj)] = (frames, len(frames), frame_colors)
-        frame_colors = dict(frame_colors)
-        if frame_colors:
-            current_metadata["frame_colors"] = frame_colors
+        # Frame-level colour updates on already-sent frames travel as a sparse
+        # patch (`frame_colors_patch`) built from `_dirty_frame_colors` in
+        # `_send_incremental_update()`, rather than scanning and deep-copying
+        # every coloured frame on every append.
         # ...and what this object does when the timeline runs past its
         # last frame (set_frame_policy). It decides which FRAME of this
         # object a timeline position resolves to, so it has to travel with
@@ -2000,9 +1977,23 @@ class view:
                     changed_metadata_fields[field_name] = None
 
             if changed_metadata_fields:
-                changed_metadata_by_object[obj_name] = changed_metadata_fields
                 # Update tracking: mark this metadata as sent (deep copy to avoid aliasing)
                 self._sent_metadata[obj_name] = copy.deepcopy(current_metadata)
+
+            dirty_indices = self._dirty_frame_colors.pop(obj_name, None)
+            if dirty_indices:
+                # New frames (>= frames_already_sent) carry their own color in
+                # new_frames; only already-delivered frames need a patch.
+                patch = {
+                    str(i): frames[i].get("color", None)
+                    for i in sorted(dirty_indices)
+                    if 0 <= i < frames_already_sent
+                }
+                if patch:
+                    changed_metadata_fields["frame_colors_patch"] = patch
+
+            if changed_metadata_fields:
+                changed_metadata_by_object[obj_name] = changed_metadata_fields
 
         # ...AND WHAT BELONGS TO THE VIEWER RATHER THAN TO AN OBJECT. The slab
         # is the camera's: it survives switching objects, so it cannot travel in
@@ -2080,7 +2071,7 @@ class view:
         # Emit to output using helper
         html_script = f'<script style="display:none">{update_js}</script>'
         self._emit_to_output(html_script, payload_json=payload_json, update_last_add=False,
-                             carries_frames=bool(new_frames_by_object))
+                             carries_frames=bool(new_frames_by_object), seq=payload["seq"])
 
     def _send_replace_update(self, object_name: str, frame_data: Dict[str, Any], meta: Dict[str, Any]) -> None:
         """
@@ -2150,7 +2141,8 @@ class view:
 
         # Emit to output using helper
         html_script = f'<script style="display:none">{update_js}</script>'
-        self._emit_to_output(html_script, payload_json=payload_json, update_last_add=True)
+        self._emit_to_output(html_script, payload_json=payload_json, update_last_add=True,
+                             seq=payload["seq"])
 
 
     def _any_frame_has_map(self):
@@ -2618,9 +2610,10 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         # Clear python data
         self.objects = []
         self._current_object_data = None
-        # ...and the frame-colour scan of each one, which holds its frames
-        # list: left here, every frame of a cleared viewer stayed reachable.
+        # ...and the frame-colour scan/dirty tracking, which left frames
+        # reachable or stale across clears.
         self._frame_colors_cache.clear()
+        self._dirty_frame_colors.clear()
 
         # Reset python state
         # Note: We don't send a message to the viewer because:
@@ -2649,6 +2642,7 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         # Reset incremental update tracking
         self._sent_frame_count = {}
         self._sent_metadata = {}
+        self._dirty_frame_colors.clear()
 
     def _parse_contact_color(self, color_str):
         """
@@ -3418,6 +3412,9 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         frames = target_obj["frames"]
         if frames:
             frames[-1] = frame_data
+            dirty = self._dirty_frame_colors.get(name)
+            if dirty:
+                dirty.discard(len(frames) - 1)
         else:
             frames.append(frame_data)
         self._sent_frame_count[name] = len(frames)
@@ -4187,14 +4184,16 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
             # If frame is specified, apply to that frame only
             if frame is not None:
                 frames = target_obj.get("frames", [])
-                if isinstance(frame, int) and frame < len(frames):
+                idx = frame if isinstance(frame, int) and frame >= 0 else (len(frames) + frame if isinstance(frame, int) else -1)
+                if isinstance(frame, int) and 0 <= idx < len(frames):
                     if color is None:
-                        _strip_advanced_color(frames[frame], advanced_color)
+                        _strip_advanced_color(frames[idx], advanced_color)
+                        self._dirty_frame_colors.setdefault(name, set()).add(idx)
                         if self._is_live:
                             self._send_incremental_update()
                         return
                     # Get or create frame color dict
-                    frame_color = frames[frame].get("color", {})
+                    frame_color = frames[idx].get("color", {})
                     if isinstance(frame_color, dict) and frame_color.get("type") == "advanced":
                         # Merge with existing advanced color
                         existing = frame_color.get("value", {})
@@ -4204,7 +4203,8 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                     # Normalize and store
                     normalized_color = _normalize_color(advanced_color)
                     if normalized_color:
-                        frames[frame]["color"] = normalized_color
+                        frames[idx]["color"] = normalized_color
+                        self._dirty_frame_colors.setdefault(name, set()).add(idx)
                 else:
                     print(f"Error: Frame {frame} does not exist (object has {len(frames)} frames)")
                     return
@@ -4252,8 +4252,10 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
             if color is None:
                 if frame is not None:
                     frames = target_obj.get("frames", [])
-                    if isinstance(frame, int) and frame < len(frames):
-                        frames[frame].pop("color", None)
+                    idx = frame if isinstance(frame, int) and frame >= 0 else (len(frames) + frame if isinstance(frame, int) else -1)
+                    if isinstance(frame, int) and 0 <= idx < len(frames):
+                        frames[idx].pop("color", None)
+                        self._dirty_frame_colors.setdefault(name, set()).add(idx)
                     else:
                         print(f"Error: Frame {frame} does not exist"
                               f" (object has {len(frames)} frames)")
@@ -4275,17 +4277,22 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
 
                 # Apply frame-level colors to each frame
                 for frame_idx, frame_color_spec in frames_spec.items():
-                    if isinstance(frame_idx, int) and frame_idx < len(frames):
-                        # Normalize the frame color
-                        frame_color = _normalize_color(frame_color_spec)
-                        if frame_color:
-                            frames[frame_idx]["color"] = frame_color
+                    if isinstance(frame_idx, int):
+                        idx = frame_idx if frame_idx >= 0 else len(frames) + frame_idx
+                        if 0 <= idx < len(frames):
+                            # Normalize the frame color
+                            frame_color = _normalize_color(frame_color_spec)
+                            if frame_color:
+                                frames[idx]["color"] = frame_color
+                                self._dirty_frame_colors.setdefault(name, set()).add(idx)
 
             # Handle specific frame parameter
             if frame is not None:
                 frames = target_obj.get("frames", [])
-                if isinstance(frame, int) and frame < len(frames):
-                    frames[frame]["color"] = normalized_color
+                idx = frame if isinstance(frame, int) and frame >= 0 else (len(frames) + frame if isinstance(frame, int) else -1)
+                if isinstance(frame, int) and 0 <= idx < len(frames):
+                    frames[idx]["color"] = normalized_color
+                    self._dirty_frame_colors.setdefault(name, set()).add(idx)
                 else:
                     print(f"Error: Frame {frame} does not exist (object has {len(frames)} frames)")
                     return
@@ -5120,6 +5127,7 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         # updates (e.g., add_contacts) don't resend full frames.
         self._sent_frame_count = {}
         self._sent_metadata = {}
+        self._dirty_frame_colors.clear()
         for obj in self.objects:
             obj_name = obj.get("name", "")
             if not obj_name:
@@ -5739,6 +5747,7 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         # never take the old ones' ids, and an entry left here would keep the
         # whole old scene in memory.
         self._frame_colors_cache.clear()
+        self._dirty_frame_colors.clear()
         if scene["config"] is not None:
             self.config = scene["config"]
         if scene["viewer_fields"] is not None:

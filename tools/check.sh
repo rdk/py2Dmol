@@ -96,12 +96,13 @@ node tests/bcif.js
 if [ "$FAST" -eq 1 ]; then node tests/loaders.js --fast; else node tests/loaders.js; fi
 
 if [ "$FAST" -eq 0 ]; then
-  echo "[7/7] Headless WebGL2 browser checks"
+  echo "[7/7] Headless WebGL2 browser & Python live stream checks"
   python3 tests/layers_browser.py
   python3 tests/showcase_sync_browser.py
   python3 tests/lifetime_browser.py
+  python3 tests/live_python.py
 else
-  echo "[7/7] Headless WebGL2 browser checks (skipped via --fast)"
+  echo "[7/7] Headless WebGL2 browser & Python live stream checks (skipped via --fast)"
 fi
 
 if [ "$BENCH" -eq 1 ]; then

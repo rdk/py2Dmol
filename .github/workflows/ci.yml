@@ -40,6 +40,9 @@ jobs:
         if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') || github.base_ref == 'main'
         run: python3 tools/bundle.py verify
 
+      - name: Install Python test dependencies
+        run: pip install numpy
+
       - name: Run unit, packaging, and headless browser checks on bundles built from the sources
         run: ./tools/check.sh
 

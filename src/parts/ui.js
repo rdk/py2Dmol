@@ -1764,6 +1764,18 @@ const applyMetadataToObject = (obj, meta) => {
             if (f.color !== col) { f.color = col; needsRerender = true; }
         });
     }
+    if ('frame_colors_patch' in meta && meta.frame_colors_patch) {
+        const frames = obj.frames || [];
+        for (const [key, val] of Object.entries(meta.frame_colors_patch)) {
+            const idx = Number(key);
+            if (!Number.isInteger(idx) || idx < 0 || idx >= frames.length) continue;
+            const col = val || null;
+            if ((frames[idx].color || null) !== col) {
+                frames[idx].color = col;
+                needsRerender = true;
+            }
+        }
+    }
 
     // ...and the frame policy, which decides which FRAME of this object the
     // timeline position resolves to - so changing it changes the coordinate
@@ -2060,6 +2072,12 @@ let mailboxSeq = -1;
 const processMailbox = () => {
     const node = document.getElementById(mailboxId);
     if (!node) return;
+
+    const seqAttr = node.getAttribute('data-seq');
+    if (seqAttr !== null && seqAttr !== '') {
+        const attrSeq = Number(seqAttr);
+        if (Number.isFinite(attrSeq) && attrSeq <= mailboxSeq) return;
+    }
 
     const raw = node.textContent || '';
     if (!raw.trim()) return;
