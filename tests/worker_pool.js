@@ -333,15 +333,14 @@ function bcifStrCol(name, strs, IntDataType, literalQuestionMark) {
         assert.strictEqual(wf.residue_numbers[i], mRes.residue_numbers[i], 'resNum mismatch at ' + i);
         assert.strictEqual(wf.position_elements[i], mRes.position_elements[i], 'atom element mismatch at ' + i);
     }
-    const mLig = envOk.extractLigandBondsFromAtoms(mArr[0], mRes);
     const expectedPairs = new Set();
-    for (const [a, b] of (mRes.bonds || []).concat(mLig || [])) {
+    for (const [a, b] of (mRes.bonds || [])) {
         expectedPairs.add(Math.min(a, b) + '-' + Math.max(a, b));
     }
-    expectedPairs.add('8-10'); // Inter-residue B:1 ALA C <-> B:2 GLY N peptide bond
     const gotPairs = new Set((wf.bonds || []).map(([a, b]) => Math.min(a, b) + '-' + Math.max(a, b)));
     assert.strictEqual(gotPairs.size, expectedPairs.size, 'bonds count mismatch');
     for (const key of expectedPairs) assert(gotPairs.has(key), 'missing bond ' + key);
+    assert.deepStrictEqual(wf.covalentLinks || [], mRes.covalentLinks || [], 'covalentLinks mismatch');
     assert.strictEqual(!!wf.sidechains, !!mRes.sidechains, 'sidechains presence mismatch');
     if (wf.sidechains && mRes.sidechains) {
         assert.strictEqual(wf.sidechains.pos.length, mRes.sidechains.pos.length, 'sidechains pos count mismatch');
@@ -356,7 +355,7 @@ function bcifStrCol(name, strs, IntDataType, literalQuestionMark) {
     assert(statsAfterParse.completed >= 1 && statsAfterParse.fallbackCount === 0, 'Expected completed worker task with zero fallbacks');
     assert(statsAfterParse.transferredBytes > 0, 'Expected positive transferredBytes');
 
-    // 2. BinaryCIF live worker parseAndConvertBCIF parity check
+    // 2. BinaryCIF live worker parseAndConvertBCIF parity check (including 1FBL assembly + disulfides)
     {
         const bcifRaw = new envOk.Uint8Array(readBcifFixture('1cbs_full.bcif'));
         const beforeFallbacks = envOk.py2dmolWorkers.getStats().fallbackCount;
@@ -368,6 +367,25 @@ function bcifStrCol(name, strs, IntDataType, literalQuestionMark) {
         assert.strictEqual(wBcif[0].coords.length, mainBcif.length ? mainBcif[0].coords.length : 0);
         assert.deepStrictEqual(Array.from(wBcif[0].residue_numbers), Array.from(mainBcif[0].residue_numbers));
         assert.strictEqual(bcifRaw.byteLength > 0, true, 'Caller BCIF buffer must not be detached');
+
+        // A1/PF11/L6: multi-op BinaryCIF assembly (1fbl.bcif.gz) runs on direct path + worker with disulfide parity
+        const fblGz = path.join(__dirname, 'fixtures', 'loaders', '1fbl.bcif.gz');
+        const fblRaw = new envOk.Uint8Array(zlib.gunzipSync(fs.readFileSync(fblGz)));
+        const mainFbl = envOk.parseBcifFramesDirect(fblRaw, true);
+        assert(Array.isArray(mainFbl) && mainFbl.length === 1, 'PF11: parseBcifFramesDirect handles 1FBL assembly directly without returning null');
+        const beforeFblFb = envOk.py2dmolWorkers.getStats().fallbackCount;
+        const wFbl = await envOk.py2dmolWorkers.parseTextAsync(fblRaw, { biounit: true, verifyTransfer: true });
+        assert.strictEqual(envOk.py2dmolWorkers.getStats().fallbackCount, beforeFblFb, 'Worker parseAndConvertBCIF 1FBL must not fall back');
+        assert.strictEqual(wFbl.length, 1);
+        assert.strictEqual(mainFbl[0].coords.length, 800, '1FBL main BCIF positions');
+        assert.strictEqual(wFbl[0].coordsFlat.length, 2400, '1FBL worker packed coordsFlat');
+        assert(wFbl[0].coordsFlat instanceof envOk.Float64Array, 'Worker packed coordsFlat preserves Float64Array');
+        assert.deepStrictEqual(Array.from(wFbl[0].chains), Array.from(mainFbl[0].chains), '1FBL chain copy names match');
+        const normPairs = (xs) => Array.from(xs || [], (p) => [p[0], p[1]]);
+        assert.deepStrictEqual(normPairs(wFbl[0].disulfideResidues), normPairs(mainFbl[0].disulfideResidues), 'L6/U5: 1FBL disulfideResidues match across copies');
+        assert.deepStrictEqual(normPairs(wFbl[0].disulfideResidues), [[178, 366], [578, 766]], 'L6/U5: 1FBL declares both assembly copy disulfides');
+        assert.strictEqual(envOk.py2dmolWorkers.getStats().lastZeroCopyVerified, true, 'Worker parseAndConvertBCIF Transferable handoff verified');
+
         console.log('PASS worker parseAndConvertBCIF matches main thread');
         passed++;
     }

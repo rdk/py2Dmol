@@ -6,6 +6,7 @@
 //   parseCIF / parseCIFFramesDirect structures with zero text expansion.
 // ============================================================================
 
+function _py2dmolInitBcifReader(bcifApi, stagesApi, biounitApi) {
 const BCIF_CATS_NO_BIO = [
     'atom_site',
     'struct_conn',
@@ -127,16 +128,18 @@ function _bcifCategoryToLoop(cat, prefix) {
     const names = cat.columnNames;
     const cols = new Array(names.length);
     const readers = new Array(names.length);
+    const colObjs = new Array(names.length);
     for (let c = 0; c < names.length; c++) {
         cols[c] = prefix + names[c];
         const col = cat.getColumn(names[c]);
+        colObjs[c] = col;
         readers[c] = _bcifColReader(col);
     }
     const rows = new Array(cat.rowCount);
     for (let r = 0; r < cat.rowCount; r++) {
         const row = new Array(names.length);
         for (let c = 0; c < names.length; c++) {
-            const col = cat.getColumn(names[c]);
+            const col = colObjs[c];
             if (col && col.valueKind(r) !== 0) {
                 row[c] = '';
             } else {
@@ -434,17 +437,23 @@ function _bcifReadSeq(a, row) {
     return 0;
 }
 
+function _getBcifDecoder() {
+    if (bcifApi && typeof bcifApi.parseBcif === 'function') return bcifApi;
+    if (typeof globalThis !== 'undefined' && globalThis.bcifLite && typeof globalThis.bcifLite.parseBcif === 'function') {
+        return globalThis.bcifLite;
+    }
+    throw new Error('py2Dmol: bcif-lite decoder is not loaded');
+}
+
 /**
  * Parse a BinaryCIF buffer into `{ models, loops, modresMap, chemCompMap, conectMap, structConn, chemCompBondMap }`,
  * matching `parseCIF()` output for general / multi-op biounit callers.
  */
 function parseBcif(input, wantBio = true, opts = null) {
-    if (typeof bcifLite === 'undefined' || !bcifLite || typeof bcifLite.parseBcif !== 'function') {
-        throw new Error('py2Dmol: bcif-lite decoder is not loaded');
-    }
+    const bcif = _getBcifDecoder();
     const wantHeavy = !!(opts && (opts.keepHeavyAtoms || opts.keepBackbone));
     const bytes = _toBcifUint8(input);
-    const file = bcifLite.parseBcif(bytes, {
+    const file = bcif.parseBcif(bytes, {
         categories: wantBio ? BCIF_CATS_BIO : BCIF_CATS_NO_BIO,
     });
     const block = _selectBcifBlock(file);
@@ -519,41 +528,33 @@ function parseBcif(input, wantBio = true, opts = null) {
 }
 
 /**
- * Fused BinaryCIF parse + residue grouping -> FrameData[] without intermediate full-model expansion.
- * Returns null only when non-trivial biounit transformations require `parseBcif` + `applyBiounitOperationsToAtoms`.
+ * Fused BinaryCIF parse + residue grouping + shared converter -> FrameData[] (or packed worker frames).
  */
 function parseBcifFramesDirect(input, wantBio = true, opts = null) {
-    if (typeof bcifLite === 'undefined' || !bcifLite || typeof bcifLite.parseBcif !== 'function') {
-        throw new Error('py2Dmol: bcif-lite decoder is not loaded');
-    }
+    const bcif = _getBcifDecoder();
     const wantHeavy = !!(opts && (opts.keepHeavyAtoms || opts.keepBackbone));
     const bytes = _toBcifUint8(input);
-    const file = bcifLite.parseBcif(bytes, {
+    const file = bcif.parseBcif(bytes, {
         categories: wantBio ? BCIF_CATS_BIO : BCIF_CATS_NO_BIO,
     });
     const block = _selectBcifBlock(file);
     if (!block) return [];
 
     const meta = _extractBcifMeta(block, wantBio);
+    let ops = null;
     let allowedChains = null;
-    if (wantBio && meta.bioLoops && meta.bioLoops.length > 0 && typeof extractCIFBiounitOperations === 'function') {
-        const ops = extractCIFBiounitOperations('', meta.bioLoops);
-        if (ops && ops.length > 0) {
-            if (ops.length === 1) {
-                const op0 = ops[0], R0 = op0.R, t0v = op0.t;
-                if (op0.id === '1'
-                    && R0[0] === 1 && R0[1] === 0 && R0[2] === 0
-                    && R0[3] === 0 && R0[4] === 1 && R0[5] === 0
-                    && R0[6] === 0 && R0[7] === 0 && R0[8] === 1
-                    && t0v[0] === 0 && t0v[1] === 0 && t0v[2] === 0) {
-                    if (op0.chains && op0.chains.length > 0) {
-                        allowedChains = new Set(op0.chains);
-                    }
-                } else {
-                    return null;
+    if (wantBio && meta.bioLoops && meta.bioLoops.length > 0 && biounitApi && typeof biounitApi.extractCIFBiounitOperations === 'function') {
+        ops = biounitApi.extractCIFBiounitOperations('', meta.bioLoops);
+        if (ops && ops.length === 1) {
+            const op0 = ops[0], R0 = op0.R, t0v = op0.t;
+            if (op0.id === '1'
+                && R0[0] === 1 && R0[1] === 0 && R0[2] === 0
+                && R0[3] === 0 && R0[4] === 1 && R0[5] === 0
+                && R0[6] === 0 && R0[7] === 0 && R0[8] === 1
+                && t0v[0] === 0 && t0v[1] === 0 && t0v[2] === 0) {
+                if (op0.chains && op0.chains.length > 0) {
+                    allowedChains = new Set(op0.chains);
                 }
-            } else {
-                return null;
             }
         }
     }
@@ -571,8 +572,16 @@ function parseBcifFramesDirect(input, wantBio = true, opts = null) {
     if (allowedChains && rChain && rChain.dict) {
         const vals = rChain.vals;
         chainAllowedTags = new Uint8Array(vals.length);
+        let anyAllowed = false;
         for (let i = 0; i < vals.length; i++) {
-            if (allowedChains.has(vals[i])) chainAllowedTags[i] = 1;
+            if (allowedChains.has(vals[i])) {
+                chainAllowedTags[i] = 1;
+                anyAllowed = true;
+            }
+        }
+        if (!anyAllowed) {
+            allowedChains = null;
+            chainAllowedTags = null;
         }
     }
 
@@ -700,15 +709,55 @@ function parseBcifFramesDirect(input, wantBio = true, opts = null) {
     if (atomCount === 0 || modelResMap.size === 0) return [];
 
     const { chemCompMap, structConn, chemCompBondMap } = meta;
+    const packed = !!(opts && opts.packed);
     const modelIds = Array.from(modelResMap.keys()).sort((p, q) => p - q);
     const frames = new Array(modelIds.length);
     for (let mi = 0; mi < modelIds.length; mi++) {
         const allResidues = modelResMap.get(modelIds[mi]).residues;
-        inFileChainOrder(allResidues);
-        const cvSt = _cvStep2Init(allResidues, null, chemCompMap, false, structConn, opts);
-        _cvStep3EmitRange(cvSt, 0, allResidues.length, null, chemCompMap, false);
-        _cvStep4ResolveBonds(cvSt, null, structConn, chemCompBondMap);
-        frames[mi] = _cvStep5AttachSidechains(cvSt);
+        frames[mi] = stagesApi.convertModelResiduesToFrame(allResidues, {
+            chemCompMap,
+            structConn,
+            chemCompBondMap,
+            ops: wantBio ? ops : null,
+            opts,
+            packed,
+        });
     }
     return frames;
 }
+
+return {
+    BCIF_CATS_NO_BIO,
+    BCIF_CATS_BIO,
+    _toBcifUint8,
+    isBinaryCifInput,
+    isGzipBinaryInput,
+    decompressGzipBinaryAsync,
+    parseBcif,
+    parseBcifFramesDirect,
+};
+}
+
+const _py2dmolBcifReaderApi = _py2dmolInitBcifReader(
+    typeof bcifLite !== 'undefined' ? bcifLite : null,
+    typeof _py2dmolStructureStagesApi !== 'undefined'
+        ? _py2dmolStructureStagesApi
+        : {
+            convertModelResiduesToFrame: typeof convertModelResiduesToFrame === 'function' ? convertModelResiduesToFrame : null,
+        },
+    typeof _py2dmolBiounitApi !== 'undefined'
+        ? _py2dmolBiounitApi
+        : {
+            extractCIFBiounitOperations: typeof extractCIFBiounitOperations === 'function' ? extractCIFBiounitOperations : null,
+        }
+);
+const {
+    BCIF_CATS_NO_BIO,
+    BCIF_CATS_BIO,
+} = _py2dmolBcifReaderApi;
+function _toBcifUint8(input) { return _py2dmolBcifReaderApi._toBcifUint8(input); }
+function isBinaryCifInput(input) { return _py2dmolBcifReaderApi.isBinaryCifInput(input); }
+function isGzipBinaryInput(input) { return _py2dmolBcifReaderApi.isGzipBinaryInput(input); }
+function decompressGzipBinaryAsync(input, opts) { return _py2dmolBcifReaderApi.decompressGzipBinaryAsync(input, opts); }
+function parseBcif(input, wantBio = true, opts = null) { return _py2dmolBcifReaderApi.parseBcif(input, wantBio, opts); }
+function parseBcifFramesDirect(input, wantBio = true, opts = null) { return _py2dmolBcifReaderApi.parseBcifFramesDirect(input, wantBio, opts); }

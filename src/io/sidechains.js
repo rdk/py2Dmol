@@ -17,7 +17,8 @@
 //   so it has no load-order requirement of its own beyond preceding parse.js.
 // ============================================================================
 // Backbone. Everything else heavy is side chain - "CB and up". OXT is the
-// terminal carboxylate oxygen, backbone by any reading.
+// Terminal carboxylate oxygen, backbone by any reading.
+function _py2dmolInitSidechains() {
 const PROTEIN_BACKBONE_ATOMS = new Set(['N', 'CA', 'C', 'O', 'OXT']);
 // The backbone atoms of a STANDARD residue that no consumer reads - the same
 // set without CA. See the filter in parseCIF for why the qualifier matters.
@@ -254,29 +255,51 @@ function _scLocalFrame(coords, n, i, out, stepMin, stepMax) {
     return true;
 }
 
+function _scLocalFrameFlat(coords, n, i, out, stepMin, stepMax) {
+    if (i < 1 || i > n - 3) return false;
+    const i0 = (i - 1) * 3, i1 = i * 3, i2 = (i + 1) * 3;
+    const x1 = coords[i1], y1 = coords[i1 + 1], z1 = coords[i1 + 2];
+    let ux = coords[i2] - x1, uy = coords[i2 + 1] - y1, uz = coords[i2 + 2] - z1;
+    const ul = Math.sqrt(ux * ux + uy * uy + uz * uz);
+    if (ul < stepMin || ul > stepMax) return false;
+    ux /= ul; uy /= ul; uz /= ul;
+    const bx = coords[i0] - x1, by = coords[i0 + 1] - y1, bz = coords[i0 + 2] - z1;
+    let wx = uy * bz - uz * by;
+    let wy = uz * bx - ux * bz;
+    let wz = ux * by - uy * bx;
+    const wl = Math.sqrt(wx * wx + wy * wy + wz * wz);
+    if (wl < 1e-6) return false;
+    wx /= wl; wy /= wl; wz /= wl;
+    out[0] = ux; out[1] = uy; out[2] = uz;
+    out[3] = wy * uz - wz * uy; out[4] = wz * ux - wx * uz; out[5] = wx * uy - wy * ux;
+    out[6] = wx; out[7] = wy; out[8] = wz;
+    return true;
+}
+
 function _scIsHydrogen(a) {
     return a.element
         ? (a.element === 'H' || a.element === 'D')
         : /^[0-9]?[HD]/.test(a.atomName || '');
 }
 
-function _scFramedNear(coords, kindAt, n, p, fr, protMin, protMax, stepMin, stepMax) {
+function _scFramedNear(coords, kindAt, n, p, fr, protMin, protMax, stepMin, stepMax, isFlat) {
+    const lf = isFlat ? _scLocalFrameFlat : _scLocalFrame;
     let k = kindAt[p];
-    if (k && _scLocalFrame(coords, n, p, fr, k === 2 ? stepMin : protMin, k === 2 ? stepMax : protMax)) {
+    if (k && lf(coords, n, p, fr, k === 2 ? stepMin : protMin, k === 2 ? stepMax : protMax)) {
         return p;
     }
     for (let d = 1; d <= 3; d++) {
         const pm = p - d;
         if (pm >= 0) {
             k = kindAt[pm];
-            if (k && _scLocalFrame(coords, n, pm, fr, k === 2 ? stepMin : protMin, k === 2 ? stepMax : protMax)) {
+            if (k && lf(coords, n, pm, fr, k === 2 ? stepMin : protMin, k === 2 ? stepMax : protMax)) {
                 return pm;
             }
         }
         const pp = p + d;
         if (pp < n) {
             k = kindAt[pp];
-            if (k && _scLocalFrame(coords, n, pp, fr, k === 2 ? stepMin : protMin, k === 2 ? stepMax : protMax)) {
+            if (k && lf(coords, n, pp, fr, k === 2 ? stepMin : protMin, k === 2 ? stepMax : protMax)) {
                 return pp;
             }
         }
@@ -467,15 +490,19 @@ function _scConnectAndReach(gn, rn, isNucleic, pool) {
     return linkN;
 }
 
-function buildSidechainTable(coords, entries) {
-    const C = (typeof window !== 'undefined') ? window.py2dmolCartoon : null;
-    if (!C || !C.localFrame || !entries.length) return null;
-    const stepMin = C.NUCLEIC_STEP_MIN;
-    const stepMax = C.NUCLEIC_STEP_MAX;
-    const protMin = C.CO_BOND_MIN !== undefined ? C.CO_BOND_MIN : 2.9;
-    const protMax = C.CO_BOND_MAX !== undefined ? C.CO_BOND_MAX : 4.5;
+const _SC_EMPTY_TPL = { emitN: 0 };
 
-    const n = coords.length;
+function buildSidechainTable(coords, entries, useTemplateCache) {
+    if (!entries || !entries.length) return null;
+    const C = (typeof window !== 'undefined') ? window.py2dmolCartoon : null;
+    const stepMin = (C && C.NUCLEIC_STEP_MIN !== undefined) ? C.NUCLEIC_STEP_MIN : 4.5;
+    const stepMax = (C && C.NUCLEIC_STEP_MAX !== undefined) ? C.NUCLEIC_STEP_MAX : 7.5;
+    const protMin = (C && C.CO_BOND_MIN !== undefined) ? C.CO_BOND_MIN : 3.0;
+    const protMax = (C && C.CO_BOND_MAX !== undefined) ? C.CO_BOND_MAX : 4.2;
+
+    const isFlat = ArrayBuffer.isView(coords);
+    const n = isFlat ? ((coords.length / 3) | 0) : coords.length;
+    const lf = isFlat ? _scLocalFrameFlat : _scLocalFrame;
     let kindAt = _scPool.kindAt;
     if (kindAt.length < n) {
         kindAt = new Uint8Array(n);
@@ -522,29 +549,161 @@ function buildSidechainTable(coords, entries) {
     }
     let rowN = 0; let bondN = 0; let backN = 0;
     const names = []; const elements = [];
+    const protTpl = useTemplateCache ? new Map() : null;
+    const nucTpl = useTemplateCache ? new Map() : null;
 
     for (let ei = 0; ei < eLen; ei++) {
         const e = entries[ei];
+        const res = e.residue;
         const isNuc = !!e.nucleic;
-        const anchorName = isNuc ? "C4'" : 'CA';
-        const backboneOf = isNuc ? NUCLEIC_BACKBONE_ATOMS : PROTEIN_BACKBONE_ATOMS;
         const ca = isNuc
-            ? (e.residue.c4Atom
-                || e.residue.atoms.find((a) => primed(a.atomName) === "C4'"))
-            : e.residue.caAtom;
+            ? (res.c4Atom || res.atoms.find((a) => primed(a.atomName) === "C4'"))
+            : res.caAtom;
         if (!ca) continue;
+        const tplMap = useTemplateCache ? (isNuc ? nucTpl : protTpl) : null;
+        let tpl = tplMap ? tplMap.get(res) : undefined;
+        if (tpl === _SC_EMPTY_TPL) continue;
+
         const ePos = e.pos;
         const ek = kindAt[ePos];
-        const anchor = (ek && _scLocalFrame(coords, n, ePos, fr, ek === 2 ? stepMin : protMin, ek === 2 ? stepMax : protMax))
+        const anchor = (ek && lf(coords, n, ePos, fr, ek === 2 ? stepMin : protMin, ek === 2 ? stepMax : protMax))
             ? ePos
-            : _scFramedNear(coords, kindAt, n, ePos, fr, protMin, protMax, stepMin, stepMax);
+            : _scFramedNear(coords, kindAt, n, ePos, fr, protMin, protMax, stepMin, stepMax, isFlat);
         if (anchor < 0) continue;
-        const oArr = coords[anchor];
-        const ox = oArr[0], oy = oArr[1], oz = oArr[2];
 
-        const rn = e.residue.resName;
+        let ox, oy, oz;
+        if (isFlat) {
+            const a3 = anchor * 3;
+            ox = coords[a3]; oy = coords[a3 + 1]; oz = coords[a3 + 2];
+        } else {
+            const oArr = coords[anchor];
+            ox = oArr[0]; oy = oArr[1]; oz = oArr[2];
+        }
+        const fr0 = fr[0], fr1 = fr[1], fr2 = fr[2];
+        const fr3 = fr[3], fr4 = fr[4], fr5 = fr[5];
+        const fr6 = fr[6], fr7 = fr[7], fr8 = fr[8];
+        const opR = e.opR || null;
+        const opT = e.opT || null;
+
+        if (tplMap) {
+            if (tpl === undefined) {
+                const anchorName = isNuc ? "C4'" : 'CA';
+                const backboneOf = isNuc ? NUCLEIC_BACKBONE_ATOMS : PROTEIN_BACKBONE_ATOMS;
+                const rn = res.resName;
+                const keepBB = SIDECHAIN_KEEP_BACKBONE[rn];
+                const gn = _scFilterAndSortGroup(res.atoms, anchorName, keepBB, backboneOf, _scPool);
+                if (gn < 2) { tplMap.set(res, _SC_EMPTY_TPL); continue; }
+                const linkN = _scConnectAndReach(gn, rn, isNuc, _scPool);
+                if (_scPool.lastReachN < 2) { tplMap.set(res, _SC_EMPTY_TPL); continue; }
+                const reach = _scPool.reach, rowOf = _scPool.rowOf;
+                const group = _scPool.group, gname = _scPool.gname, link = _scPool.link;
+                let emitN = 0;
+                for (let i = 1; i < gn; i++) if (reach[i]) rowOf[i] = emitN++;
+                const tAtoms = new Array(emitN);
+                const tNames = new Array(emitN);
+                const tElems = new Array(emitN);
+                const tOnBB = new Uint8Array(emitN);
+                for (let i = 1; i < gn; i++) {
+                    if (!reach[i]) continue;
+                    const idx = rowOf[i];
+                    const a = group[i];
+                    tAtoms[idx] = a;
+                    tNames[idx] = a.atomName;
+                    tElems[idx] = a.element || '';
+                    tOnBB[idx] = (keepBB !== undefined && gname[i] === keepBB) ? 1 : 0;
+                }
+                const tBack = [];
+                const tBonds = [];
+                for (let k = 0; k + 1 < linkN; k += 2) {
+                    const p1 = link[k]; const p2 = link[k + 1];
+                    if (p1 === 0 || p2 === 0) {
+                        const o = p1 === 0 ? p2 : p1;
+                        if (o !== 0 && reach[o]) tBack.push(rowOf[o]);
+                        continue;
+                    }
+                    if (reach[p1] && reach[p2]) {
+                        tBonds.push(rowOf[p1], rowOf[p2]);
+                    }
+                }
+                tpl = {
+                    emitN,
+                    atoms: tAtoms,
+                    names: tNames,
+                    elems: tElems,
+                    onBB: tOnBB,
+                    back: new Int32Array(tBack),
+                    bonds: new Int32Array(tBonds),
+                };
+                tplMap.set(res, tpl);
+            }
+            const emitN = tpl.emitN;
+            const base = rowN;
+            while (rowN + emitN > rowCap) {
+                rowCap *= 2;
+                const p2 = new Int32Array(rowCap); p2.set(pos); pos = p2;
+                const f2 = new Int32Array(rowCap); f2.set(frameOf); frameOf = f2;
+                const c2 = new Float32Array(rowCap * 3); c2.set(coef); coef = c2;
+                const b2 = new Uint8Array(rowCap); b2.set(onBackbone); onBackbone = b2;
+            }
+            const tAtoms = tpl.atoms, tNames = tpl.names, tElems = tpl.elems, tOnBB = tpl.onBB;
+            if (opR) {
+                const r0 = opR[0], r1 = opR[1], r2 = opR[2];
+                const r3 = opR[3], r4 = opR[4], r5 = opR[5];
+                const r6 = opR[6], r7 = opR[7], r8 = opR[8];
+                const t0 = opT[0], t1 = opT[1], t2 = opT[2];
+                for (let i = 0; i < emitN; i++) {
+                    const a = tAtoms[i];
+                    const x = a.x, y = a.y, z = a.z;
+                    const dx = (r0 * x + r1 * y + r2 * z + t0) - ox;
+                    const dy = (r3 * x + r4 * y + r5 * z + t1) - oy;
+                    const dz = (r6 * x + r7 * y + r8 * z + t2) - oz;
+                    const c0 = rowN * 3;
+                    pos[rowN] = ePos;
+                    frameOf[rowN] = anchor;
+                    coef[c0] = dx * fr0 + dy * fr1 + dz * fr2;
+                    coef[c0 + 1] = dx * fr3 + dy * fr4 + dz * fr5;
+                    coef[c0 + 2] = dx * fr6 + dy * fr7 + dz * fr8;
+                    onBackbone[rowN] = tOnBB[i];
+                    rowN += 1;
+                    names.push(tNames[i]);
+                    elements.push(tElems[i]);
+                }
+            } else {
+                for (let i = 0; i < emitN; i++) {
+                    const a = tAtoms[i];
+                    const dx = a.x - ox, dy = a.y - oy, dz = a.z - oz;
+                    const c0 = rowN * 3;
+                    pos[rowN] = ePos;
+                    frameOf[rowN] = anchor;
+                    coef[c0] = dx * fr0 + dy * fr1 + dz * fr2;
+                    coef[c0 + 1] = dx * fr3 + dy * fr4 + dz * fr5;
+                    coef[c0 + 2] = dx * fr6 + dy * fr7 + dz * fr8;
+                    onBackbone[rowN] = tOnBB[i];
+                    rowN += 1;
+                    names.push(tNames[i]);
+                    elements.push(tElems[i]);
+                }
+            }
+            const tBack = tpl.back;
+            while (backN + tBack.length > backCap) {
+                backCap *= 2;
+                const bk2 = new Int32Array(backCap); bk2.set(toBackbone); toBackbone = bk2;
+            }
+            for (let k = 0; k < tBack.length; k++) toBackbone[backN++] = base + tBack[k];
+            const tBonds = tpl.bonds;
+            while (bondN + tBonds.length > bondCap) {
+                bondCap *= 2;
+                const bd2 = new Int32Array(bondCap); bd2.set(bonds); bonds = bd2;
+            }
+            for (let k = 0; k < tBonds.length; k++) bonds[bondN++] = base + tBonds[k];
+            continue;
+        }
+
+        const anchorName = isNuc ? "C4'" : 'CA';
+        const backboneOf = isNuc ? NUCLEIC_BACKBONE_ATOMS : PROTEIN_BACKBONE_ATOMS;
+        const rn = res.resName;
         const keepBB = SIDECHAIN_KEEP_BACKBONE[rn];
-        const gn = _scFilterAndSortGroup(e.residue.atoms, anchorName, keepBB, backboneOf, _scPool);
+        const gn = _scFilterAndSortGroup(res.atoms, anchorName, keepBB, backboneOf, _scPool);
         if (gn < 2) continue;
 
         const base = rowN;
@@ -555,30 +714,59 @@ function buildSidechainTable(coords, entries) {
         const group = _scPool.group, gname = _scPool.gname, link = _scPool.link;
         let emitN = 0;
         for (let i = 1; i < gn; i++) if (reach[i]) rowOf[i] = base + emitN++;
-        const fr0 = fr[0], fr1 = fr[1], fr2 = fr[2];
-        const fr3 = fr[3], fr4 = fr[4], fr5 = fr[5];
-        const fr6 = fr[6], fr7 = fr[7], fr8 = fr[8];
-        for (let i = 1; i < gn; i++) {
-            if (!reach[i]) continue;
-            const a = group[i];
-            const dx = a.x - ox, dy = a.y - oy, dz = a.z - oz;
-            if (rowN >= rowCap) {
-                rowCap *= 2;
-                const p2 = new Int32Array(rowCap); p2.set(pos); pos = p2;
-                const f2 = new Int32Array(rowCap); f2.set(frameOf); frameOf = f2;
-                const c2 = new Float32Array(rowCap * 3); c2.set(coef); coef = c2;
-                const b2 = new Uint8Array(rowCap); b2.set(onBackbone); onBackbone = b2;
+        if (opR) {
+            const r0 = opR[0], r1 = opR[1], r2 = opR[2];
+            const r3 = opR[3], r4 = opR[4], r5 = opR[5];
+            const r6 = opR[6], r7 = opR[7], r8 = opR[8];
+            const t0 = opT[0], t1 = opT[1], t2 = opT[2];
+            for (let i = 1; i < gn; i++) {
+                if (!reach[i]) continue;
+                const a = group[i];
+                const x = a.x, y = a.y, z = a.z;
+                const dx = (r0 * x + r1 * y + r2 * z + t0) - ox;
+                const dy = (r3 * x + r4 * y + r5 * z + t1) - oy;
+                const dz = (r6 * x + r7 * y + r8 * z + t2) - oz;
+                if (rowN >= rowCap) {
+                    rowCap *= 2;
+                    const p2 = new Int32Array(rowCap); p2.set(pos); pos = p2;
+                    const f2 = new Int32Array(rowCap); f2.set(frameOf); frameOf = f2;
+                    const c2 = new Float32Array(rowCap * 3); c2.set(coef); coef = c2;
+                    const b2 = new Uint8Array(rowCap); b2.set(onBackbone); onBackbone = b2;
+                }
+                const c0 = rowN * 3;
+                pos[rowN] = ePos;
+                frameOf[rowN] = anchor;
+                coef[c0] = dx * fr0 + dy * fr1 + dz * fr2;
+                coef[c0 + 1] = dx * fr3 + dy * fr4 + dz * fr5;
+                coef[c0 + 2] = dx * fr6 + dy * fr7 + dz * fr8;
+                onBackbone[rowN] = (keepBB !== undefined && gname[i] === keepBB) ? 1 : 0;
+                rowN += 1;
+                names.push(a.atomName);
+                elements.push(a.element || '');
             }
-            const c0 = rowN * 3;
-            pos[rowN] = ePos;
-            frameOf[rowN] = anchor;
-            coef[c0] = dx * fr0 + dy * fr1 + dz * fr2;
-            coef[c0 + 1] = dx * fr3 + dy * fr4 + dz * fr5;
-            coef[c0 + 2] = dx * fr6 + dy * fr7 + dz * fr8;
-            onBackbone[rowN] = (keepBB !== undefined && gname[i] === keepBB) ? 1 : 0;
-            rowN += 1;
-            names.push(a.atomName);
-            elements.push(a.element || '');
+        } else {
+            for (let i = 1; i < gn; i++) {
+                if (!reach[i]) continue;
+                const a = group[i];
+                const dx = a.x - ox, dy = a.y - oy, dz = a.z - oz;
+                if (rowN >= rowCap) {
+                    rowCap *= 2;
+                    const p2 = new Int32Array(rowCap); p2.set(pos); pos = p2;
+                    const f2 = new Int32Array(rowCap); f2.set(frameOf); frameOf = f2;
+                    const c2 = new Float32Array(rowCap * 3); c2.set(coef); coef = c2;
+                    const b2 = new Uint8Array(rowCap); b2.set(onBackbone); onBackbone = b2;
+                }
+                const c0 = rowN * 3;
+                pos[rowN] = ePos;
+                frameOf[rowN] = anchor;
+                coef[c0] = dx * fr0 + dy * fr1 + dz * fr2;
+                coef[c0 + 1] = dx * fr3 + dy * fr4 + dz * fr5;
+                coef[c0 + 2] = dx * fr6 + dy * fr7 + dz * fr8;
+                onBackbone[rowN] = (keepBB !== undefined && gname[i] === keepBB) ? 1 : 0;
+                rowN += 1;
+                names.push(a.atomName);
+                elements.push(a.element || '');
+            }
         }
         for (let k = 0; k + 1 < linkN; k += 2) {
             const p1 = link[k]; const p2 = link[k + 1];
@@ -614,3 +802,37 @@ function buildSidechainTable(coords, entries) {
         onBackbone: onBackbone.slice(0, rowN),
     };
 }
+
+return {
+    PROTEIN_BACKBONE_ATOMS,
+    DROPPABLE_BACKBONE,
+    PROTEIN_SIDECHAIN_BONDS,
+    NUCLEIC_SIDECHAIN_BONDS,
+    NUCLEIC_ATOM_ALIASES,
+    SIDECHAIN_KEEP_BACKBONE,
+    SIDECHAIN_ATOM_ALIASES,
+    NUCLEIC_BACKBONE_ATOMS,
+    primed,
+    SIDECHAIN_BOND_MAX,
+    SIDECHAIN_BOND_MAX_SQ,
+    SIDECHAIN_LINK_MAX_SQ,
+    buildSidechainTable,
+};
+}
+
+const _py2dmolSidechainsApi = _py2dmolInitSidechains();
+const {
+    PROTEIN_BACKBONE_ATOMS,
+    DROPPABLE_BACKBONE,
+    PROTEIN_SIDECHAIN_BONDS,
+    NUCLEIC_SIDECHAIN_BONDS,
+    NUCLEIC_ATOM_ALIASES,
+    SIDECHAIN_KEEP_BACKBONE,
+    SIDECHAIN_ATOM_ALIASES,
+    NUCLEIC_BACKBONE_ATOMS,
+    primed,
+    SIDECHAIN_BOND_MAX,
+    SIDECHAIN_BOND_MAX_SQ,
+    SIDECHAIN_LINK_MAX_SQ,
+    buildSidechainTable,
+} = _py2dmolSidechainsApi;

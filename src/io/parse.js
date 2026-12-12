@@ -1081,6 +1081,7 @@ function _setupCIFAtomState(text, wantRawLoops, wantBio, opts = null) {
     let allowedChains = null;
     let bioLoops = null;
     let sawBioTag = false;
+    let biounitOps = null;
 
     if (wantRawLoops) {
         loops = partialLoopScan
@@ -1111,23 +1112,23 @@ function _setupCIFAtomState(text, wantRawLoops, wantBio, opts = null) {
         }
         sawBioTag = metaOut.sawBioTag;
         if (wantBio && (bioLoops.length > 0 || sawBioTag)) {
-            const ops = extractCIFBiounitOperations(text, bioLoops);
-            if (ops && ops.length > 0) {
-                if (ops.length === 1) {
-                    const op0 = ops[0], R0 = op0.R, t0v = op0.t;
-                    if (op0.id === '1'
-                        && R0[0] === 1 && R0[1] === 0 && R0[2] === 0
-                        && R0[3] === 0 && R0[4] === 1 && R0[5] === 0
-                        && R0[6] === 0 && R0[7] === 0 && R0[8] === 1
-                        && t0v[0] === 0 && t0v[1] === 0 && t0v[2] === 0) {
-                        if (op0.chains && op0.chains.length > 0) {
-                            allowedChains = new Set(op0.chains);
+            const hasOperPre = !partialLoopScan || bioLoops.some(([cols]) => cols.includes('_pdbx_struct_oper_list.id'));
+            if (hasOperPre) {
+                const ops = extractCIFBiounitOperations(text, bioLoops);
+                if (ops && ops.length > 0) {
+                    biounitOps = ops;
+                    if (ops.length === 1) {
+                        const op0 = ops[0], R0 = op0.R, t0v = op0.t;
+                        if (op0.id === '1'
+                            && R0[0] === 1 && R0[1] === 0 && R0[2] === 0
+                            && R0[3] === 0 && R0[4] === 1 && R0[5] === 0
+                            && R0[6] === 0 && R0[7] === 0 && R0[8] === 1
+                            && t0v[0] === 0 && t0v[1] === 0 && t0v[2] === 0) {
+                            if (op0.chains && op0.chains.length > 0) {
+                                allowedChains = new Set(op0.chains);
+                            }
                         }
-                    } else {
-                        return { hasBiounit: true };
                     }
-                } else {
-                    return { hasBiounit: true };
                 }
             }
         }
@@ -1173,7 +1174,7 @@ function _setupCIFAtomState(text, wantRawLoops, wantBio, opts = null) {
 
     return {
         text, textLen, loops, chemCompMap, structConn, chemCompBondMap, smallEntities,
-        hasBiounit, allowedChains, bioLoops,
+        hasBiounit, allowedChains, bioLoops, biounitOps,
         modelMap: new Map(), atomSiteLoop: false, modelID: 1, atomCount: 0,
         idxRecord: idxRecord >= 0 ? idxRecord : -1,
         idxAtomName: idxAtomName >= 0 ? idxAtomName : -1,
@@ -1410,9 +1411,17 @@ function _stepCIFParserDirect(st, wantBio, modelResMap) {
                 const tailBioLoops = wantBio ? [] : null;
                 const metaOut = { structConn, chemCompBondMap, chemCompMap, smallEntities, checkBio: wantBio, bioLoops: tailBioLoops, sawBioTag: false, hasEntityPolySeq: true };
                 _scanCifMetaRange(text, pos, textLen, prefixes, metaOut);
-                if (wantBio && (tailBioLoops.length > 0 || metaOut.sawBioTag)) {
-                    const ops = extractCIFBiounitOperations(text, tailBioLoops);
-                    if (ops && ops.length > 0) return -1;
+                if (wantBio && (tailBioLoops.length > 0 || metaOut.sawBioTag || (st.bioLoops && st.bioLoops.length > 0))) {
+                    const allBio = st.bioLoops ? st.bioLoops.concat(tailBioLoops) : tailBioLoops;
+                    const ops = extractCIFBiounitOperations(text, allBio);
+                    if (ops && ops.length > 0) {
+                        if (allowedChains !== null && preFilterAtoms > atomCount) {
+                            if (ops.length > 1 || ops[0].id !== '1') return -1;
+                            const oc = ops[0].chains;
+                            if (!oc || oc.length === 0 || oc.some((c) => !allowedChains.has(c))) return -1;
+                        }
+                        st.biounitOps = ops;
+                    }
                 }
                 break;
             }
@@ -1531,8 +1540,7 @@ function _stepCIFParserDirect(st, wantBio, modelResMap) {
     return atomCount;
 }
 
-// Fused CIF parse + residue grouping -> FrameData[] without allocating 180k intermediate 12-field atom objects
-// or running _cvStep1Group. Returns null only when biounit loops require full atom expansion.
+// Fused CIF parse + residue grouping -> FrameData[] without allocating intermediate 12-field atom objects.
 function parseCIFFramesDirect(text, wantBio = true, opts = null) {
     const st = _setupCIFAtomState(text, false, wantBio, opts);
     if (st.hasBiounit) return null;
@@ -1542,15 +1550,15 @@ function parseCIFFramesDirect(text, wantBio = true, opts = null) {
     if (atomCount < 0) return null;
     if (atomCount === 0 || modelResMap.size === 0) return [];
     const { chemCompMap, structConn, chemCompBondMap } = st;
+    const ops = wantBio ? (st.biounitOps || null) : null;
+    const packed = !!(opts && opts.packed);
     const modelIds = Array.from(modelResMap.keys()).sort((a, b) => a - b);
     const frames = new Array(modelIds.length);
     for (let mi = 0; mi < modelIds.length; mi++) {
         const allResidues = modelResMap.get(modelIds[mi]).residues;
-        inFileChainOrder(allResidues);
-        const cvSt = _cvStep2Init(allResidues, null, chemCompMap, false, structConn, opts);
-        _cvStep3EmitRange(cvSt, 0, allResidues.length, null, chemCompMap, false);
-        _cvStep4ResolveBonds(cvSt, null, structConn, chemCompBondMap);
-        frames[mi] = _cvStep5AttachSidechains(cvSt);
+        frames[mi] = convertModelResiduesToFrame(allResidues, {
+            chemCompMap, structConn, chemCompBondMap, ops, opts, packed
+        });
     }
     return frames;
 }
@@ -1621,8 +1629,10 @@ async function parseCIFAsync(text) {
 }
 
 /**
- * Standard amino acid codes (20 standard)
+ * Shared post-tokeniser structure stages: residue classification,
+ * frame construction, connectivity, disulfide/covalent links, sidechains.
  */
+function _py2dmolInitStructureStages(sidechainsApi, biounitApi) {
 const STANDARD_AMINO_ACIDS = new Set([
     "ALA", "ARG", "ASN", "ASP", "CYS", "GLU", "GLN", "GLY", "HIS", "ILE",
     "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL"
@@ -1935,100 +1945,6 @@ function resolveChainNucleicTypes(allResidues) {
     return out;
 }
 
-
-/**
- * A side-chain table trimmed for SAVING - every residue kept, nothing that the
- * drawing does not need.
- *
- * The whole table goes in, not just the residues that were showing. Storing
- * only those made a smaller file and a session you could not change your mind
- * in: reload it and the side chains you had are there, but no others can ever
- * be turned on, because their atoms were never written down and the file they
- * came from is long gone. Being able to enable a residue later is most of the
- * point of the control.
- *
- * What is dropped is `names`. Nothing reads them to draw - they exist so the
- * connectivity table can be applied at capture, which has already happened by
- * now. Coefficients round to 0.01 A, which is far finer than a side chain
- * drawn a few pixels wide.
- *
- * 🔴 `elements` WAS DROPPED WITH THEM AND IT HAS TWO READERS, so a reloaded
- * session drew every side chain in one flat colour. `_materialiseSidechains`
- * fills BOTH the positions' element column and `sidechainMap.el` from this
- * array - the first is what colours an atom, the second what colours the far
- * half of a mixed bond - so an empty one is oxygen without its red and
- * nitrogen without its blue, on every side chain at once. Reported exactly
- * that way. Measured on 3PTB: 744 side-chain atoms carry an element (566 C,
- * 100 O, 64 N, 14 S) and a reload had 0.
- *
- * The comment this replaces said "nothing reads them to draw", and
- * `core/mol.js` carried the matching claim that the colour comes from
- * `sidechainMap.el` "which is where it always came from" - true, and that
- * field is filled from THIS array, so dropping it emptied both. A saved table
- * carries what the drawing reads; that is the whole rule, and it is the same
- * one the frame builders in this project keep breaking one field at a time.
- *
- * It travels as ONE STRING, comma-joined. An element is one or two characters
- * and a JSON array spends four bytes a slot on quotes and commas: measured on
- * 3PTB's 744 atoms, 3.0 KB as an array against 1.5 KB joined, beside 15 KB of
- * coefficients for the same atoms. A reader splits it back; an array is still
- * accepted, because a session written by any other version may carry one.
- *
- * Cost on 1TIM: 56 KB against 11 KB of coordinates, per frame. That ratio is
- * the price of the feature; it was 145 KB before this trimming.
- *
- * @param {object} sc - the full table
- * @returns {object|null}
- */
-function trimSidechainTable(sc) {
-    if (!sc || !sc.pos || !sc.pos.length) return null;
-    const coef = new Array(sc.coef.length);
-    for (let i = 0; i < sc.coef.length; i++) {
-        coef[i] = Math.round(sc.coef[i] * 100) / 100;
-    }
-    return {
-        pos: Array.from(sc.pos),
-        frameOf: Array.from(sc.frameOf),
-        coef,
-        bonds: Array.from(sc.bonds),
-        toBackbone: Array.from(sc.toBackbone || []),
-        // what an atom IS, which is what colours it - see the note above
-        elements: Array.from(sc.elements || []).join(','),
-        // dropped here once and proline's ring went back to diving into the
-        // ribbon: this IS the table the renderer reads
-        onBackbone: Array.from(sc.onBackbone || []),
-    };
-}
-
-/**
- * Rebuild a table read back from a saved session. JSON has no typed arrays, so
- * the numeric columns come back as plain ones and are put back into the shapes
- * the renderer indexes.
- */
-function reviveSidechainTable(raw) {
-    if (!raw || !raw.pos || !raw.pos.length) return null;
-    return {
-        pos: new Int32Array(raw.pos),
-        frameOf: new Int32Array(raw.frameOf),
-        coef: new Float32Array(raw.coef),
-        bonds: new Int32Array(raw.bonds || []),
-        toBackbone: new Int32Array(raw.toBackbone || []),
-        // absent in a saved table: nothing reads them to draw, and they were
-        // dropped to save the bytes - see trimSidechainTable
-        names: raw.names || [],
-        // ...and the elements are NOT among those, whatever a session written
-        // before this says. A string is the form trimSidechainTable writes; an
-        // array is accepted because another version may have written one, and
-        // an OLD session has neither - it reloads exactly as it did, with no
-        // element colours on its side chains, because the bytes are not there
-        // to give back.
-        elements: typeof raw.elements === 'string'
-            ? (raw.elements.length ? raw.elements.split(',') : [])
-            : (raw.elements || []),
-        onBackbone: new Uint8Array(raw.onBackbone || []),
-    };
-}
-
 /**
  * Check if a residue is a real nucleic acid (standard or modified)
  * Simplified: only canonical DNA/RNA + common modifications + MODRES/CIF-defined if connected
@@ -2217,176 +2133,6 @@ function getStandardResidueName(resName) {
     return resName;
 }
 
-// ============================================================================
-// LIGAND GROUPING UTILITIES
-// ============================================================================
-
-/**
- * Create a unique key for a ligand group
- * @param {string} chain - Chain ID
- * @param {number} resSeq - Position index (residue sequence number)
- * @param {string} resName - Position name (residue name, optional)
- * @param {number} atomIndex - Position index (fallback)
- * @returns {string} - Ligand group key
- */
-function createLigandGroupKey(chain, resSeq, resName, atomIndex) {
-    if (resName) {
-        // Primary: chain + resSeq + resName (most specific)
-        return `${chain}:${resSeq}:${resName}`;
-    } else if (resSeq !== undefined && resSeq !== null) {
-        // Secondary: chain + resSeq
-        return `${chain}:${resSeq}`;
-    } else {
-        // Fallback: chain + atomIndex (for consecutive atoms)
-        return `${chain}:${atomIndex}`;
-    }
-}
-
-/**
- * Group ligand atoms into ligand groups based on chain, residue_numbers, and position_names
- * @param {Array<string>} chains - Array of chain IDs for each position
- * @param {Array<string>} positionTypes - Array of position types ('P', 'D', 'R', 'L')
- * @param {Array<number>} residueNumbers - Array of PDB residue sequence numbers (optional)
- * @param {Array<string>} positionNames - Array of position names (optional)
- * @returns {Map<string, Array<number>>} - Map of ligand group keys to arrays of position indices
- * 
- * Grouping priority:
- * 1. If position_name available: "chain:resSeq:resName"
- * 2. If only residue_numbers available: "chain:resSeq"
- * 3. If neither available: "chain:firstPositionIdx" (groups consecutive atoms)
- */
-function groupLigandAtoms(chains, positionTypes, residueNumbers, positionNames) {
-    const ligandGroups = new Map();
-
-    if (!chains || !positionTypes || chains.length !== positionTypes.length) {
-        return ligandGroups; // Return empty map if invalid data
-    }
-
-    const hasResidueNumbers = residueNumbers && residueNumbers.length === chains.length;
-    const hasPositionNames = positionNames && positionNames.length === chains.length;
-
-    // Detect if residue_numbers appears to be default sequential values (1, 2, 3, ...)
-    // This happens when residue_numbers was missing and defaults were created
-    let isDefaultSequential = false;
-    if (hasResidueNumbers) {
-        // Check if all values are strictly sequential starting from 1
-        isDefaultSequential = residueNumbers.every((val, idx) => val === idx + 1);
-    }
-
-    // For ligands, if residue_numbers is default sequential AND positionNames are missing or all 'UNK',
-    // treat it as if residue_numbers is missing (use fallback grouping)
-    const useFallbackGrouping = !hasResidueNumbers ||
-        (isDefaultSequential && (!hasPositionNames || positionNames.every(r => !r || r === 'UNK')));
-
-    // If using fallback grouping, group ALL ligand atoms in each chain as one ligand
-    if (useFallbackGrouping) {
-        // Group by chain: all ligand atoms in same chain = one ligand group
-        const chainLigandGroups = new Map(); // chain -> array of position indices
-
-        for (let i = 0; i < positionTypes.length; i++) {
-            if (positionTypes[i] === 'L') {
-                const chain = chains[i];
-                if (!chainLigandGroups.has(chain)) {
-                    chainLigandGroups.set(chain, []);
-                }
-                chainLigandGroups.get(chain).push(i);
-            }
-        }
-
-        // Create group keys for each chain's ligand atoms
-        for (const [chain, positionIndices] of chainLigandGroups) {
-            if (positionIndices.length > 0) {
-                // Use first position index as the group key identifier
-                const groupKey = createLigandGroupKey(chain, null, null, positionIndices[0]);
-                ligandGroups.set(groupKey, positionIndices);
-            }
-        }
-    } else {
-        // Normal grouping: use residue_numbers and position names when available
-        for (let i = 0; i < positionTypes.length; i++) {
-            if (positionTypes[i] === 'L') {
-                const chain = chains[i];
-                const residueNum = hasResidueNumbers ? residueNumbers[i] : null;
-                const positionName = hasPositionNames ? positionNames[i] : null;
-
-                // Create group key based on available data
-                let groupKey;
-                if (positionName && positionName !== 'UNK') {
-                    // Primary: use chain + residueNum + positionName
-                    groupKey = createLigandGroupKey(chain, residueNum, positionName, i);
-                } else if (residueNum !== undefined && residueNum !== null) {
-                    // Secondary: use chain + residueNum
-                    groupKey = createLigandGroupKey(chain, residueNum, null, i);
-                } else {
-                    // Should not happen if useFallbackGrouping is false, but handle gracefully
-                    groupKey = createLigandGroupKey(chain, null, null, i);
-                }
-
-                // Add position to ligand group
-                if (!ligandGroups.has(groupKey)) {
-                    ligandGroups.set(groupKey, []);
-                }
-                ligandGroups.get(groupKey).push(i);
-            }
-        }
-    }
-
-    return ligandGroups;
-}
-
-/**
- * Expand position selection to include all positions in any ligand groups that contain selected positions
- * @param {Set<number>|Array<number>} positionIndices - Selected position indices
- * @param {Map<string, Array<number>>} ligandGroups - Ligand groups from groupLigandAtoms()
- * @returns {Set<number>} - Expanded set of position indices
- */
-function expandLigandSelection(positionIndices, ligandGroups) {
-    const expandedPositions = new Set(positionIndices);
-
-    if (!ligandGroups || ligandGroups.size === 0) {
-        return expandedPositions; // No ligand groups, return original selection
-    }
-
-    // Create reverse map: position index -> ligand group key
-    const positionToGroup = new Map();
-    for (const [groupKey, positionIndicesInGroup] of ligandGroups) {
-        for (const positionIdx of positionIndicesInGroup) {
-            positionToGroup.set(positionIdx, groupKey);
-        }
-    }
-
-    // Find all ligand groups that contain selected positions
-    const selectedGroups = new Set();
-    for (const positionIdx of positionIndices) {
-        if (positionToGroup.has(positionIdx)) {
-            selectedGroups.add(positionToGroup.get(positionIdx));
-        }
-    }
-
-    // Add all positions from selected ligand groups
-    for (const groupKey of selectedGroups) {
-        const positionsInGroup = ligandGroups.get(groupKey);
-        if (positionsInGroup) {
-            for (const positionIdx of positionsInGroup) {
-                expandedPositions.add(positionIdx);
-            }
-        }
-    }
-
-    return expandedPositions;
-}
-
-/**
- * Convert parsed atoms to frame data format, omitting keys for data that is not present.
- * @param {Array<object>} atoms - Parsed atoms
- * @param {Map} modresMap - Optional MODRES mapping from PDB (resName -> stdResName)
- * @param {Map} chemCompMap - Optional chemical component map from CIF
- * @param {boolean} includeAllResidues - If true, include all residues (even unconnected) for PAE mapping. If false, filter based on connectivity.
- * @param {Map} conectMap - Optional CONECT mapping from PDB (atom serial -> [bonded atom serials])
- * @param {Array} structConn - Optional _struct_conn array from CIF
- * @param {Map} chemCompBondMap - Optional chemical component bond map (resName -> {atom1, atom2, order}[])
- * @returns {object} - Frame data with coords, and optional plddts, chains, position_types, bonds
- */
 function normalizePlddt(value) {
     // If plddt is in 0-1 range, multiply by 100 to get 0-100 range
     if (typeof value === 'number' && !isNaN(value) && value >= 0 && value <= 1) {
@@ -2516,13 +2262,21 @@ function _residuePrimaryAlt(rAtoms) {
     return best;
 }
 
-function _appendSingleHeavyAtom(atom, ownerPos, fallbackChain, heavyOut, primaryAlt) {
+function _appendSingleHeavyAtom(atom, ownerPos, fallbackChain, heavyOut, primaryAlt, opR = null, opT = null, useFallbackChain = false) {
     if (!_isHeavySurfaceAtom(atom)) return;
     const alt = atom.altLoc;
     if (alt && alt !== '.' && alt !== '?' && alt !== ' ' && primaryAlt && alt !== primaryAlt) return;
-    const x = atom.x, y = atom.y, z = atom.z;
+    let x = atom.x, y = atom.y, z = atom.z;
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
-    const ch = (atom.chain !== undefined && atom.chain !== '') ? String(atom.chain) : String(fallbackChain || 'A');
+    if (opR && opT) {
+        const nx = opR[0] * x + opR[1] * y + opR[2] * z + opT[0];
+        const ny = opR[3] * x + opR[4] * y + opR[5] * z + opT[1];
+        const nz = opR[6] * x + opR[7] * y + opR[8] * z + opT[2];
+        x = nx; y = ny; z = nz;
+    }
+    const ch = (!useFallbackChain && atom.chain !== undefined && atom.chain !== '')
+        ? String(atom.chain)
+        : String(fallbackChain || 'A');
     let cid = heavyOut.chainMap.get(ch);
     if (cid === undefined) {
         cid = heavyOut.chainNames.length;
@@ -2534,15 +2288,15 @@ function _appendSingleHeavyAtom(atom, ownerPos, fallbackChain, heavyOut, primary
     heavyOut.chains.push(cid);
 }
 
-function _appendResidueHeavyAtoms(rAtoms, ownerPos, fallbackChain, heavyOut) {
+function _appendResidueHeavyAtoms(rAtoms, ownerPos, fallbackChain, heavyOut, opR = null, opT = null, useFallbackChain = false) {
     if (!heavyOut || !rAtoms || !rAtoms.length) return;
     const primaryAlt = _residuePrimaryAlt(rAtoms);
     for (let ai = 0; ai < rAtoms.length; ai++) {
-        _appendSingleHeavyAtom(rAtoms[ai], ownerPos, fallbackChain, heavyOut, primaryAlt);
+        _appendSingleHeavyAtom(rAtoms[ai], ownerPos, fallbackChain, heavyOut, primaryAlt, opR, opT, useFallbackChain);
     }
 }
 
-function _cvStep2Init(allResidues, modresMap, chemCompMap, includeAllResidues, structConn, opts = null) {
+function _cvStep2Init(allResidues, modresMap, chemCompMap, includeAllResidues, structConn, opts = null, packed = false) {
     const wantPolymerIds = !!(structConn && structConn.length > 0);
     const wantHeavy = !!(opts && (opts.keepHeavyAtoms || opts.keepBackbone));
     const chainNucleic = resolveChainNucleicTypes(allResidues);
@@ -2563,9 +2317,15 @@ function _cvStep2Init(allResidues, modresMap, chemCompMap, includeAllResidues, s
             if (n <= SHORT_PEPTIDE_MAX) shortPeptideChains.add(chain);
         }
     }
+    const coordsCap = packed ? Math.max(256, allResidues.length + 64) : 0;
     return {
         allResidues, chainNucleic, isProt, shortPeptideChains, wantPolymerIds,
-        coords: [], plddts: [], position_chains: [], position_types: [],
+        packed: !!packed,
+        posCount: 0,
+        coordsCap,
+        coordsFlat: packed ? new Float64Array(coordsCap * 3) : null,
+        coords: packed ? null : [],
+        plddts: [], position_chains: [], position_types: [],
         residues: [], residue_numbers: [], position_elements: [],
         atomSerialToIndex: new Map(), atomIdToIndex: new Map(),
         multiAtomResidues: [], sidechainEntries: [],
@@ -2574,9 +2334,29 @@ function _cvStep2Init(allResidues, modresMap, chemCompMap, includeAllResidues, s
     };
 }
 
+function _cvPushCoord(st, x, y, z) {
+    if (st.packed) {
+        const idx = st.posCount++;
+        if (idx >= st.coordsCap) {
+            st.coordsCap *= 2;
+            const next = new Float64Array(st.coordsCap * 3);
+            next.set(st.coordsFlat);
+            st.coordsFlat = next;
+        }
+        const o = idx * 3;
+        st.coordsFlat[o] = x;
+        st.coordsFlat[o + 1] = y;
+        st.coordsFlat[o + 2] = z;
+        return idx;
+    }
+    const idx = st.coords.length;
+    st.coords.push([x, y, z]);
+    return idx;
+}
+
 function _cvStep3EmitRange(st, startIdx, endIdx, modresMap, chemCompMap, includeAllResidues) {
     const { allResidues, chainNucleic, isProt, shortPeptideChains, wantPolymerIds,
-        coords, plddts, position_chains, position_types, residues, residue_numbers,
+        plddts, position_chains, position_types, residues, residue_numbers,
         position_elements, atomSerialToIndex, atomIdToIndex, multiAtomResidues, sidechainEntries, heavyOut } = st;
     for (let idx = startIdx; idx < endIdx; idx++) {
         const residue = allResidues[idx];
@@ -2597,10 +2377,9 @@ function _cvStep3EmitRange(st, startIdx, endIdx, modresMap, chemCompMap, include
         if (is_protein && !shortPeptide) {
             const ca = residue.caAtom || residue.atoms.find(a => a.atomName === 'CA');
             if (ca) {
-                const newIndex = coords.length;
+                const newIndex = _cvPushCoord(st, ca.x, ca.y, ca.z);
                 const ch = ca.chain !== undefined ? ca.chain : residue.chain;
                 const rseq = ca.resSeq !== undefined ? ca.resSeq : residue.resSeq;
-                coords.push([ca.x, ca.y, ca.z]);
                 plddts.push(normalizePlddt(ca.b));
                 position_chains.push(ch);
                 position_types.push('P');
@@ -2617,10 +2396,9 @@ function _cvStep3EmitRange(st, startIdx, endIdx, modresMap, chemCompMap, include
         } else if (nucleicType) {
             const c4_atom = residue.c4Atom || residue.atoms.find(a => a.atomName === "C4'" || a.atomName === "C4*");
             if (c4_atom) {
-                const newIndex = coords.length;
+                const newIndex = _cvPushCoord(st, c4_atom.x, c4_atom.y, c4_atom.z);
                 const ch = c4_atom.chain !== undefined ? c4_atom.chain : residue.chain;
                 const rseq = c4_atom.resSeq !== undefined ? c4_atom.resSeq : residue.resSeq;
-                coords.push([c4_atom.x, c4_atom.y, c4_atom.z]);
                 plddts.push(normalizePlddt(c4_atom.b));
                 position_chains.push(ch);
                 position_types.push(nucleicType);
@@ -2642,10 +2420,9 @@ function _cvStep3EmitRange(st, startIdx, endIdx, modresMap, chemCompMap, include
             for (let ai = 0; ai < rAtoms.length; ai++) {
                 const atom = rAtoms[ai];
                 if (atom.element !== 'H' && atom.element !== 'D') {
-                    const newIndex = coords.length;
+                    const newIndex = _cvPushCoord(st, atom.x, atom.y, atom.z);
                     const ch = atom.chain !== undefined ? atom.chain : residue.chain;
                     const rseq = atom.resSeq !== undefined ? atom.resSeq : residue.resSeq;
-                    coords.push([atom.x, atom.y, atom.z]);
                     plddts.push(normalizePlddt(atom.b));
                     position_chains.push(ch);
                     position_types.push('L');
@@ -2663,15 +2440,19 @@ function _cvStep3EmitRange(st, startIdx, endIdx, modresMap, chemCompMap, include
 }
 
 function _cvStep4ResolveBonds(st, conectMap, structConn, chemCompBondMap) {
-    const { coords, plddts, position_chains, position_types, residues, residue_numbers,
+    const { plddts, position_chains, position_types, residues, residue_numbers,
         position_elements, atomSerialToIndex, atomIdToIndex, multiAtomResidues } = st;
+    const posLen = st.packed ? st.posCount : st.coords.length;
+    if (st.packed && st.coordsFlat.length !== posLen * 3) {
+        st.coordsFlat = st.coordsFlat.slice(0, posLen * 3);
+    }
+    const coords = st.packed ? st.coordsFlat : st.coords;
 
-    // Resolve explicit bonds
     const bonds = [];
 
     // 1. Process PDB CONECT records
     if (conectMap && conectMap.size > 0) {
-        const processedBonds = new Set(); // Track processed pairs to avoid duplicates
+        const processedBonds = new Set();
 
         for (const [serial1, bondedSerials] of conectMap.entries()) {
             const idx1 = atomSerialToIndex.get(serial1);
@@ -2681,7 +2462,6 @@ function _cvStep4ResolveBonds(st, conectMap, structConn, chemCompBondMap) {
                 const idx2 = atomSerialToIndex.get(serial2);
                 if (idx2 === undefined) continue;
 
-                // Sort indices to ensure unique key for undirected bond
                 const minIdx = Math.min(idx1, idx2);
                 const maxIdx = Math.max(idx1, idx2);
                 const bondKey = `${minIdx}-${maxIdx}`;
@@ -2697,15 +2477,7 @@ function _cvStep4ResolveBonds(st, conectMap, structConn, chemCompBondMap) {
     // 2. Process CIF _struct_conn records
     const disulfideResidues = [];
     let disulfUnresolved = 0;
-    // the records behind disulfideResidues, by chain and number, so each pair
-    // can be looked up again under every assembly copy's chain names
     const disulfRecords = [];
-    // [resA, resB, atomA, atomB] - a declared covalent bond that could not be
-    // resolved as a pair of POSITIONS, kept by residue and atom name so
-    // _materialiseSidechains can bond it once the atoms exist. An empty atom
-    // name means the position itself is the atom, which is what a ligand's is.
-    // Indices first, so remapIndexPairs renumbers it across a copy for free -
-    // the same shape `contacts` has.
     const covalentLinks = [];
     if (structConn && structConn.length > 0) {
         const processedBonds = new Set();
@@ -2714,41 +2486,9 @@ function _cvStep4ResolveBonds(st, conectMap, structConn, chemCompBondMap) {
             const key1 = `${conn.chain1}:${conn.seq1}:${conn.atom1}`;
             const key2 = `${conn.chain2}:${conn.seq2}:${conn.atom2}`;
 
-            // 🔴 A DISULFIDE IS KEPT AS A PAIR OF RESIDUES, because as a pair of
-            // ATOMS it is always dropped. The record names chain:seq:SG and a
-            // protein residue contributes exactly one position - its CA - so
-            // the lookup below finds nothing and the bond disappears in
-            // silence: measured on 3PTB, six disulf records in and zero bonds
-            // out. The renderer then re-derives them from a 2.5 A distance
-            // over every SG pair, every time side chains are materialised,
-            // which on a MOVING structure is not stable - on a 0.45 A
-            // breathing trajectory of 3PTB the count took four distinct values
-            // in six frames, and the segment list moved with it.
-            //
-            // The residue pair is the durable form: it is what the file
-            // actually asserts, it does not depend on which atoms happen to be
-            // materialised this frame, and it cannot move when the geometry
-            // does. Resolved through CA, which is the position a protein
-            // residue always has.
             if (conn.type === 'disulf') {
-                // THE SAME IDS THE ATOM LOOKUP BELOW USES, which are the ones
-                // getCol returns - label where the file has them. atomIdToIndex
-                // is keyed the same way (measured on 3PTB: its CA keys run
-                // A:1:CA to A:223:CA, the label numbering, while auth runs
-                // 22 to 245), so resolving these against auth ids silently
-                // finds the WRONG residue rather than none - A:22:CA exists,
-                // it is simply a different residue.
-                //
-                // Only the ATOM NAME changes: the record names SG and a protein
-                // residue's one position is its CA. That is the whole of why
-                // six disulf records resolved to nothing.
                 const r1 = atomIdToIndex.get(`${conn.chain1}:${conn.seq1}:CA`);
                 const r2 = atomIdToIndex.get(`${conn.chain2}:${conn.seq2}:CA`);
-                // 🔴 AND BOTH ENDS MUST BE A CYSTEINE. A disulfide that lands
-                // on anything else is a resolution that went wrong, not a bond
-                // - which is exactly what an auth/label mix-up produces, and
-                // this check is what caught it. Cheap, and it fails loudly
-                // instead of drawing a bond between two arbitrary residues.
                 const cys = (i) => residues[i] === 'CYS';
                 if (r1 !== undefined && r2 !== undefined && r1 !== r2
                     && cys(r1) && cys(r2)) {
@@ -2773,31 +2513,7 @@ function _cvStep4ResolveBonds(st, conectMap, structConn, chemCompBondMap) {
                 continue;
             }
 
-            // 🔴 AND A `covale` WHOSE PROTEIN END IS A SIDE-CHAIN ATOM IS THE
-            // SAME FAULT THE DISULFIDE BRANCH ABOVE EXISTS FOR, one step wider.
-            // The record names chain:seq:SG and a protein residue contributes
-            // exactly one position - its CA - so the lookup above finds nothing
-            // and a real covalent bond to a ligand disappears in silence.
-            // Reported on 1A09, where CYS 188's SG is bonded to the inhibitor
-            // peptide's CF at 1.803 A and no stick was drawn; the same records
-            // are how a c-type cytochrome's haem is attached (1BBH: four
-            // thioether bonds to two cysteines per chain, all four dropped) and
-            // how a phycobilin is attached to its apoprotein (1BJP, four more).
-            //
-            // A side-chain atom is not a position until its side chain is
-            // MATERIALISED, so the durable form is the one the disulfides
-            // already use: the residue, plus the name of the atom within it.
-            // _materialiseSidechains resolves the pair against the atoms that
-            // exist this frame, which is also what makes "only if both ends are
-            // shown" fall out for free.
-            //
-            // THROUGH CA, AND SO PROTEIN ONLY. A nucleotide's one position is
-            // its C4', and every `covale` row a nucleic file writes is the
-            // O3'-P phosphodiester backbone the trace already draws - 25 rows
-            // each on 1EHZ and 4TNA. Resolving those through C4' would stitch a
-            // second, wrong backbone over the real one, so they are left alone.
             const endOf = (chain, seq, atom, idx) => {
-                // an end that IS a position - a ligand atom - needs no name
                 if (idx !== undefined) return [idx, ''];
                 const ca = atomIdToIndex.get(`${chain}:${seq}:CA`);
                 return ca === undefined ? null : [ca, atom];
@@ -2805,8 +2521,6 @@ function _cvStep4ResolveBonds(st, conectMap, structConn, chemCompBondMap) {
             if (conn.type !== 'covale') continue;
             const e1 = endOf(conn.chain1, conn.seq1, conn.atom1, idx1);
             const e2 = endOf(conn.chain2, conn.seq2, conn.atom2, idx2);
-            // ...and never a residue to itself: an intra-residue covale is the
-            // component's own connectivity, which _chem_comp_bond carries.
             if (e1 && e2 && e1[0] !== e2[0]) {
                 covalentLinks.push([e1[0], e2[0], e1[1], e2[1]]);
             }
@@ -2815,27 +2529,8 @@ function _cvStep4ResolveBonds(st, conectMap, structConn, chemCompBondMap) {
 
     // 3. Process explicit bonds from _chem_comp_bond (CIF component bonds)
     if (chemCompBondMap && chemCompBondMap.size > 0) {
-        // Group atoms by residue unique ID (chain:resSeq:resName)
-        // WHICH POSITION EACH NAMED ATOM BECAME. The component table names its
-        // bonds by ATOM NAME within a residue, and coords is indexed by
-        // position - so the lookup goes through atomIdToIndex, which is keyed
-        // chain:resSeq:atomName and holds only the atoms that made it in.
+        const processedBonds = new Set();
 
-        const processedBonds = new Set(); // To avoid duplicate bonds from this source
-
-        // ONLY THE RESIDUES THAT CAN HAVE ONE.
-        //
-        // This walked every residue in the structure and, for each bond its
-        // component defines, built three template literals to look two atoms up
-        // by name. A protein residue contributes exactly ONE position - its CA -
-        // so both ends of an intra-residue bond can never be found and the work
-        // is spent proving that. On 3J3Q it was 313,236 residues x ~15 bonds =
-        // 4.7 million lookups and 14 million strings, 2.06 s of a 3.3 s
-        // conversion, to produce nothing at all.
-        //
-        // Only a ligand puts more than one atom in coords, so only a ligand can
-        // carry one of these bonds. Same bonds out, over the handful of
-        // residues that can actually have them.
         for (const residue of multiAtomResidues) {
             const resName = residue.resName;
             if (chemCompBondMap.has(resName)) {
@@ -2844,7 +2539,6 @@ function _cvStep4ResolveBonds(st, conectMap, structConn, chemCompBondMap) {
                     const atomName1 = bondDef.atom1;
                     const atomName2 = bondDef.atom2;
 
-                    // Find the indices in `coords` for these two atoms within this residue
                     const idKey1 = `${residue.chain}:${residue.resSeq}:${atomName1}`;
                     const idKey2 = `${residue.chain}:${residue.resSeq}:${atomName2}`;
 
@@ -2865,17 +2559,8 @@ function _cvStep4ResolveBonds(st, conectMap, structConn, chemCompBondMap) {
             }
         }
     }
-    // The holes left by the by-index writes above become blanks, so the arrays
-    // are as long as the coordinates and every consumer can index them
-    // directly. Attached only when something actually filled one: a structure
-    // with no ligand would otherwise carry two arrays of nothing per frame.
-    // 🔴 GATED ON THE ELEMENTS, which is what the array IS now. It used to be
-    // gated on the atom NAMES - a second array, carried beside this one all
-    // the way to the renderer and never read by it - and dropping those took
-    // the elements' own gate with them. A file naming no atoms but declaring
-    // elements would have lost both.
     let anyElements = false;
-    for (let i = 0; i < coords.length; i++) {
+    for (let i = 0; i < posLen; i++) {
         if (position_elements[i]) anyElements = true; else position_elements[i] = '';
     }
 
@@ -2887,25 +2572,8 @@ function _cvStep4ResolveBonds(st, conectMap, structConn, chemCompBondMap) {
     if (bonds.length > 0) {
         result.bonds = bonds;
     }
-    // ...and what the FILE says is disulfide-bonded, by residue. Empty for a
-    // file that says nothing, which is what sends the renderer to its distance
-    // rule - see _materialiseSidechains.
-    // 🔴 ALL OF THEM OR NONE. _materialiseSidechains uses a declared set WHOLE
-    // - supplementing it from the geometry would put back the flicker it
-    // exists to remove - so a set that is missing one is worse than no set at
-    // all: it would silently stop drawing a real disulfide. If any row did not
-    // resolve, say nothing and let the distance rule do its job.
-    // 🔴 AND ON EVERY COPY OF THE ASSEMBLY, NOT THE FIRST. The records name
-    // the deposited chains, so they resolve only on the copy that keeps those
-    // names - operator 1's - and the renderer draws a declaration INSTEAD of
-    // its distance rule: 1FBL's assembly holds two copies of the chain and was
-    // drawn with one disulfide. Each resolved pair is looked up again under
-    // every other copy's names (`A|2`, applyBiounitOperationsToAtoms), and a
-    // pair missing from any copy - an assembly built from different chains
-    // per operator - counts as unresolved, so the rule above falls back to
-    // the distance rule rather than declaring part of the set.
     if (disulfRecords.length > 0 && disulfUnresolved === 0) {
-        for (const sfx of assemblyCopySuffixes(position_chains)) {
+        for (const sfx of biounitApi.assemblyCopySuffixes(position_chains)) {
             for (const conn of disulfRecords) {
                 const r1 = atomIdToIndex.get(`${conn.chain1}${sfx}:${conn.seq1}:CA`);
                 const r2 = atomIdToIndex.get(`${conn.chain2}${sfx}:${conn.seq2}:CA`);
@@ -2925,16 +2593,13 @@ function _cvStep4ResolveBonds(st, conectMap, structConn, chemCompBondMap) {
     if (position_types.length > 0) {
         result.position_types = position_types;
     }
-    // Include plddts if at least one value is not NaN
-    // Note: 0 is a valid pLDDT value, so we only exclude if all are NaN
-    // Assume pLDDT values are always in 0-100 range
     let anyPlddt = false;
     for (let i = 0; i < plddts.length; i++) {
         if (!Number.isNaN(plddts[i])) { anyPlddt = true; break; }
     }
     if (anyPlddt) {
         result.plddts = plddts;
-    } else if (plddts.length > 0) {
+    } else if (!st.packed && plddts.length > 0) {
         console.warn('All pLDDT values are NaN - B-factor column may be empty in PDB file');
     }
 
@@ -2960,10 +2625,95 @@ function _cvStep4ResolveBonds(st, conectMap, structConn, chemCompBondMap) {
     st.result = result;
 }
 
-function _cvStep5AttachSidechains(st) {
-    const { coords, sidechainEntries, covalentLinks, result, heavyOut } = st;
+function _packWorkerResult(result, st) {
+    const n = st.posCount;
+    const typeCodes = new Uint8Array(n);
+    const pt = result.position_types || st.position_types;
+    for (let i = 0; i < n; i++) {
+        const c = pt[i];
+        typeCodes[i] = c === 'P' ? 0 : (c === 'D' ? 1 : (c === 'R' ? 2 : 3));
+    }
+    const rnSrc = result.residue_numbers || st.residue_numbers;
+    const resNums = new Int32Array(n);
+    for (let i = 0; i < n; i++) resNums[i] = rnSrc[i];
+
+    const packDict = (arr) => {
+        const map = new Map();
+        const dict = [];
+        let idx = new Uint16Array(n);
+        let wide = false;
+        for (let i = 0; i < n; i++) {
+            const s = arr[i] || '';
+            let id = map.get(s);
+            if (id === undefined) {
+                id = dict.length;
+                if (id === 65536 && !wide) {
+                    const next = new Uint32Array(n);
+                    next.set(idx);
+                    idx = next;
+                    wide = true;
+                }
+                dict.push(s);
+                map.set(s, id);
+            }
+            idx[i] = id;
+        }
+        return { idx, dict };
+    };
+
+    const chP = packDict(result.chains || st.position_chains);
+    const nmP = packDict(result.position_names || st.residues);
+    const elArr = result.position_elements;
+    const elP = elArr ? packDict(elArr) : { idx: null, dict: null };
+    const plddts = result.plddts ? new Float32Array(result.plddts) : null;
+
+    let bondsFlat = null;
+    if (result.bonds && result.bonds.length > 0) {
+        const b = result.bonds;
+        bondsFlat = new Int32Array(b.length * 2);
+        for (let i = 0; i < b.length; i++) {
+            bondsFlat[i * 2] = b[i][0];
+            bondsFlat[i * 2 + 1] = b[i][1];
+        }
+    }
+    let disulfideFlat = null;
+    if (result.disulfideResidues && result.disulfideResidues.length > 0) {
+        const dr = result.disulfideResidues;
+        disulfideFlat = new Int32Array(dr.length * 2);
+        for (let i = 0; i < dr.length; i++) {
+            disulfideFlat[i * 2] = dr[i][0];
+            disulfideFlat[i * 2 + 1] = dr[i][1];
+        }
+    }
+
+    const out = {
+        n,
+        coordsFlat: st.coordsFlat,
+        resNums,
+        typeCodes,
+        plddts,
+        chainIdx: chP.idx,
+        chainDict: chP.dict,
+        nameIdx: nmP.idx,
+        nameDict: nmP.dict,
+        elemIdx: elP.idx,
+        elemDict: elP.dict,
+        bondsFlat,
+        sidechains: result.sidechains || null,
+        heavyAtoms: result.heavyAtoms || null,
+        covalentLinks: (result.covalentLinks && result.covalentLinks.length) ? result.covalentLinks : null,
+    };
+    if (disulfideFlat) out.disulfideFlat = disulfideFlat;
+    return out;
+}
+
+function _cvStep5AttachSidechains(st, useTemplateCache = false) {
+    const { sidechainEntries, covalentLinks, result, heavyOut } = st;
+    const coordSrc = st.packed ? st.coordsFlat : st.coords;
     const __scT0 = (typeof performance !== 'undefined') ? performance.now() : 0;
-    const sidechains = buildSidechainTable(coords, sidechainEntries);
+    const sidechains = sidechainsApi && sidechainsApi.buildSidechainTable
+        ? sidechainsApi.buildSidechainTable(coordSrc, sidechainEntries, useTemplateCache)
+        : null;
     if (typeof window !== 'undefined' && typeof performance !== 'undefined') {
         window.__sidechainMs = (window.__sidechainMs || 0) + (performance.now() - __scT0);
     }
@@ -2999,30 +2749,329 @@ function _cvStep5AttachSidechains(st) {
             (!na || known.has(a + ':' + na)) && (!nb || known.has(b + ':' + nb)));
         if (kept.length) result.covalentLinks = kept;
     }
-    return result;
+    return st.packed ? _packWorkerResult(result, st) : result;
+}
+
+function _opIsIdentity(op) {
+    const R = op.R, t = op.t;
+    return R[0] === 1 && R[1] === 0 && R[2] === 0
+        && R[3] === 0 && R[4] === 1 && R[5] === 0
+        && R[6] === 0 && R[7] === 0 && R[8] === 1
+        && t[0] === 0 && t[1] === 0 && t[2] === 0;
+}
+
+function _classifyDepositedModel(allResidues, depInit, modresMap, chemCompMap, includeAllResidues, wantHeavy) {
+    const { chainNucleic, isProt, shortPeptideChains } = depInit;
+    const chainRuns = [];
+    let curChain = null;
+    let curRun = null;
+    let depPosTotal = 0;
+    for (let idx = 0; idx < allResidues.length; idx++) {
+        const residue = allResidues[idx];
+        if (residue.chain !== curChain || !curRun) {
+            curChain = residue.chain;
+            curRun = { chain: curChain, items: [], posCount: 0 };
+            chainRuns.push(curRun);
+        }
+        const is_protein = !!isProt[idx];
+        const shortPeptide = is_protein && shortPeptideChains.has(residue.chain)
+            && _residueHasBackbone(residue);
+        let nucleicType = null;
+        if (!is_protein) {
+            nucleicType = includeAllResidues
+                ? isRealNucleicAcid(residue, modresMap, chemCompMap, null, -1)
+                : isRealNucleicAcid(residue, modresMap, chemCompMap, allResidues, idx);
+        }
+        if (nucleicType && !nucleicSugarVote(residue.resName, residue)
+            && chainNucleic.has(residue.chain)) {
+            nucleicType = chainNucleic.get(residue.chain);
+        }
+        if (is_protein && !shortPeptide) {
+            const ca = residue.caAtom || residue.atoms.find(a => a.atomName === 'CA');
+            if (ca) {
+                curRun.items.push({ kind: 1, residue, atom: ca });
+                curRun.posCount++;
+                depPosTotal++;
+            }
+        } else if (nucleicType) {
+            const c4 = residue.c4Atom || residue.atoms.find(a => a.atomName === "C4'" || a.atomName === "C4*");
+            if (c4) {
+                curRun.items.push({ kind: 2, residue, atom: c4, nucType: nucleicType });
+                curRun.posCount++;
+                depPosTotal++;
+            }
+        } else if (shortPeptide || includeAllResidues || residue.record === 'HETATM') {
+            const rAtoms = residue.atoms;
+            const ligAtoms = [];
+            for (let ai = 0; ai < rAtoms.length; ai++) {
+                const atom = rAtoms[ai];
+                if (atom.element !== 'H' && atom.element !== 'D') ligAtoms.push(atom);
+            }
+            if (ligAtoms.length > 0) {
+                curRun.items.push({
+                    kind: 3,
+                    residue,
+                    atoms: ligAtoms,
+                    ligAlt: wantHeavy ? _residuePrimaryAlt(rAtoms) : null,
+                });
+                curRun.posCount += ligAtoms.length;
+                depPosTotal += ligAtoms.length;
+            }
+        }
+    }
+    return { chainRuns, depPosTotal };
+}
+
+function convertModelResiduesToFrame(allResidues, cfg = null) {
+    const modresMap = (cfg && cfg.modresMap) || null;
+    const chemCompMap = (cfg && cfg.chemCompMap) || null;
+    const includeAllResidues = !!(cfg && cfg.includeAllResidues);
+    const conectMap = (cfg && cfg.conectMap) || null;
+    const structConn = (cfg && cfg.structConn) || null;
+    const chemCompBondMap = (cfg && cfg.chemCompBondMap) || null;
+    const ops = (cfg && cfg.ops) || null;
+    const opts = (cfg && cfg.opts) || null;
+    const packed = !!(cfg && cfg.packed);
+
+    inFileChainOrder(allResidues);
+
+    let workResidues = allResidues;
+    let expOps = null;
+    if (ops && ops.length === 1 && ops[0].id === '1' && _opIsIdentity(ops[0])) {
+        const ch = ops[0].chains;
+        if (ch && ch.length > 0) {
+            const allow = new Set(ch);
+            const filtered = allResidues.filter((r) => allow.has(r.chain));
+            if (filtered.length > 0) workResidues = filtered;
+        }
+    } else if (ops && ops.length > 0) {
+        expOps = ops;
+    }
+
+    if (!expOps) {
+        const st = _cvStep2Init(workResidues, modresMap, chemCompMap, includeAllResidues, structConn, opts, packed);
+        _cvStep3EmitRange(st, 0, workResidues.length, modresMap, chemCompMap, includeAllResidues);
+        _cvStep4ResolveBonds(st, conectMap, structConn, chemCompBondMap);
+        return _cvStep5AttachSidechains(st, false);
+    }
+
+    const wantHeavy = !!(opts && (opts.keepHeavyAtoms || opts.keepBackbone));
+    const depInit = _cvStep2Init(allResidues, modresMap, chemCompMap, includeAllResidues, structConn, opts, false);
+    const { chainRuns, depPosTotal } = _classifyDepositedModel(
+        allResidues, depInit, modresMap, chemCompMap, includeAllResidues, wantHeavy
+    );
+
+    const plan = [];
+    let totalPos = 0;
+    for (let oi = 0; oi < expOps.length; oi++) {
+        const op = expOps[oi];
+        const opChains = op.chains;
+        if (opChains && opChains.length > 0) {
+            const want = new Set(opChains);
+            for (let ci = 0; ci < chainRuns.length; ci++) {
+                const run = chainRuns[ci];
+                if (want.has(run.chain)) {
+                    plan.push({ op, run });
+                    totalPos += run.posCount;
+                }
+            }
+        } else {
+            for (let ci = 0; ci < chainRuns.length; ci++) {
+                const run = chainRuns[ci];
+                plan.push({ op, run });
+                totalPos += run.posCount;
+            }
+        }
+    }
+
+    if (totalPos === 0 && depPosTotal > 0) {
+        const stFallback = _cvStep2Init(allResidues, modresMap, chemCompMap, includeAllResidues, structConn, opts, packed);
+        _cvStep3EmitRange(stFallback, 0, allResidues.length, modresMap, chemCompMap, includeAllResidues);
+        _cvStep4ResolveBonds(stFallback, conectMap, structConn, chemCompBondMap);
+        return _cvStep5AttachSidechains(stFallback, false);
+    }
+
+    const coordsFlat = packed ? new Float64Array(totalPos * 3) : null;
+    const coords = packed ? null : new Array(totalPos);
+    const plddts = new Array(totalPos);
+    const position_chains = new Array(totalPos);
+    const position_types = new Array(totalPos);
+    const residues = new Array(totalPos);
+    const residue_numbers = new Array(totalPos);
+    const position_elements = new Array(totalPos);
+    const atomSerialToIndex = new Map();
+    const atomIdToIndex = new Map();
+    const multiAtomResidues = [];
+    const sidechainEntries = [];
+    const heavyOut = wantHeavy ? { coords: [], owners: [], chains: [], chainNames: [], chainMap: new Map() } : null;
+    const wantPolymerIds = depInit.wantPolymerIds;
+
+    let writePos = 0;
+    const chainNameCache = new Map();
+    for (let pi = 0; pi < plan.length; pi++) {
+        const entry = plan[pi];
+        const op = entry.op;
+        const run = entry.run;
+        let ch;
+        if (op.id === '1') {
+            ch = run.chain;
+        } else {
+            const ck = run.chain + '\u0000' + op.id;
+            ch = chainNameCache.get(ck);
+            if (ch === undefined) {
+                ch = String(run.chain || '') + '|' + op.id;
+                chainNameCache.set(ck, ch);
+            }
+        }
+        const isIdent = _opIsIdentity(op);
+        const opR = isIdent ? null : op.R;
+        const opT = isIdent ? null : op.t;
+        const r0 = opR ? opR[0] : 1, r1 = opR ? opR[1] : 0, r2 = opR ? opR[2] : 0;
+        const r3 = opR ? opR[3] : 0, r4 = opR ? opR[4] : 1, r5 = opR ? opR[5] : 0;
+        const r6 = opR ? opR[6] : 0, r7 = opR ? opR[7] : 0, r8 = opR ? opR[8] : 1;
+        const t0 = opT ? opT[0] : 0, t1 = opT ? opT[1] : 0, t2 = opT ? opT[2] : 0;
+
+        const items = run.items;
+        for (let ii = 0; ii < items.length; ii++) {
+            const it = items[ii];
+            const res = it.residue;
+            if (it.kind === 1 || it.kind === 2) {
+                const atom = it.atom;
+                const rseq = atom.resSeq !== undefined ? atom.resSeq : res.resSeq;
+                const ax = atom.x, ay = atom.y, az = atom.z;
+                const wx = opR ? (r0 * ax + r1 * ay + r2 * az + t0) : ax;
+                const wy = opR ? (r3 * ax + r4 * ay + r5 * az + t1) : ay;
+                const wz = opR ? (r6 * ax + r7 * ay + r8 * az + t2) : az;
+                const idx = writePos++;
+                if (packed) {
+                    const c0 = idx * 3;
+                    coordsFlat[c0] = wx; coordsFlat[c0 + 1] = wy; coordsFlat[c0 + 2] = wz;
+                } else {
+                    coords[idx] = [wx, wy, wz];
+                }
+                plddts[idx] = normalizePlddt(atom.b);
+                position_chains[idx] = ch;
+                position_types[idx] = it.kind === 1 ? 'P' : it.nucType;
+                residues[idx] = atom.res_name || atom.resName || res.resName;
+                residue_numbers[idx] = atom.res_seq || atom.resSeq || res.resSeq;
+                sidechainEntries.push({
+                    pos: idx,
+                    residue: res,
+                    nucleic: it.kind === 2,
+                    opR,
+                    opT,
+                });
+                if (heavyOut) _appendResidueHeavyAtoms(res.atoms, idx, ch, heavyOut, opR, opT, true);
+                if (atom.serial !== undefined) atomSerialToIndex.set(atom.serial, idx);
+                if (wantPolymerIds) atomIdToIndex.set(`${ch}:${rseq}:${atom.atomName}`, idx);
+            } else {
+                multiAtomResidues.push({ resName: res.resName, chain: ch, resSeq: res.resSeq });
+                const rAtoms = it.atoms;
+                for (let ai = 0; ai < rAtoms.length; ai++) {
+                    const atom = rAtoms[ai];
+                    const rseq = atom.resSeq !== undefined ? atom.resSeq : res.resSeq;
+                    const ax = atom.x, ay = atom.y, az = atom.z;
+                    const wx = opR ? (r0 * ax + r1 * ay + r2 * az + t0) : ax;
+                    const wy = opR ? (r3 * ax + r4 * ay + r5 * az + t1) : ay;
+                    const wz = opR ? (r6 * ax + r7 * ay + r8 * az + t2) : az;
+                    const idx = writePos++;
+                    if (packed) {
+                        const c0 = idx * 3;
+                        coordsFlat[c0] = wx; coordsFlat[c0 + 1] = wy; coordsFlat[c0 + 2] = wz;
+                    } else {
+                        coords[idx] = [wx, wy, wz];
+                    }
+                    plddts[idx] = normalizePlddt(atom.b);
+                    position_chains[idx] = ch;
+                    position_types[idx] = 'L';
+                    position_elements[idx] = elementOfAtom(atom);
+                    residues[idx] = atom.res_name || atom.resName || res.resName;
+                    residue_numbers[idx] = atom.res_seq || atom.resSeq || res.resSeq;
+                    if (heavyOut) _appendSingleHeavyAtom(atom, idx, ch, heavyOut, it.ligAlt, opR, opT, true);
+                    if (atom.serial !== undefined) atomSerialToIndex.set(atom.serial, idx);
+                    atomIdToIndex.set(`${ch}:${rseq}:${atom.atomName}`, idx);
+                }
+            }
+        }
+    }
+
+    const stExp = {
+        allResidues,
+        wantPolymerIds,
+        packed,
+        posCount: totalPos,
+        coordsCap: totalPos,
+        coordsFlat,
+        coords,
+        plddts,
+        position_chains,
+        position_types,
+        residues,
+        residue_numbers,
+        position_elements,
+        atomSerialToIndex,
+        atomIdToIndex,
+        multiAtomResidues,
+        sidechainEntries,
+        heavyOut,
+        bonds: null,
+        disulfideResidues: null,
+        disulfUnresolved: 0,
+        covalentLinks: null,
+        result: null,
+    };
+    _cvStep4ResolveBonds(stExp, conectMap, structConn, chemCompBondMap);
+    return _cvStep5AttachSidechains(stExp, expOps.length > 1);
 }
 
 // Synchronous non-generator path avoiding JS Generator allocation on cold start.
 function convertParsedToFrameData(atoms, modresMap = null, chemCompMap = null, includeAllResidues = false, conectMap = null, structConn = null, chemCompBondMap = null, opts = null) {
     const allResidues = _cvStep1Group(atoms);
-    inFileChainOrder(allResidues);
-    const st = _cvStep2Init(allResidues, modresMap, chemCompMap, includeAllResidues, structConn, opts);
-    _cvStep3EmitRange(st, 0, allResidues.length, modresMap, chemCompMap, includeAllResidues);
-    _cvStep4ResolveBonds(st, conectMap, structConn, chemCompBondMap);
-    return _cvStep5AttachSidechains(st);
+    return convertModelResiduesToFrame(allResidues, {
+        modresMap,
+        chemCompMap,
+        includeAllResidues,
+        conectMap,
+        structConn,
+        chemCompBondMap,
+        opts,
+    });
+}
+
+return {
+    STANDARD_AMINO_ACIDS,
+    STANDARD_NUCLEIC_ACIDS,
+    inFileChainOrder,
+    residuesByChainSeq,
+    isResidueConnected,
+    isRealAminoAcid,
+    RIBOSE_2OH_ATOMS,
+    DEOXY_2H_ATOMS,
+    nucleicSugarVote,
+    standardNucleicType,
+    resolveChainNucleicTypes,
+    isRealNucleicAcid,
+    _MODIFIED_RESIDUE_MAP,
+    getModifiedResidueType,
+    getStandardResidueName,
+    normalizePlddt,
+    elementOfAtom,
+    _residueHasBackbone,
+    _cvStep1Group,
+    _cvStep2Init,
+    _cvStep3EmitRange,
+    _cvStep4ResolveBonds,
+    _cvStep5AttachSidechains,
+    convertModelResiduesToFrame,
+    convertParsedToFrameData,
+    convertParsedToFrameDataSteps,
+};
 }
 
 // Drained a slice at a time, reporting how far through it is.
-// ...and the same for the converter: sliced so the browser can have a turn,
-// with nothing to report but the step it is on, which the loader names.
 async function convertParsedToFrameDataAsync(...args) {
     const it = convertParsedToFrameDataSteps(...args);
     for (;;) {
-        // WHAT THE CONVERSION ITSELF COSTS, as `window.__convertMs` - the sum
-        // of the slices and not the wall, because the wall includes whatever
-        // the browser did with the turn it was handed between them. It is the
-        // largest single item in a big load's profile, so it has to be a
-        // number that does not drift with the machine.
         const __cvT0 = (typeof performance !== 'undefined') ? performance.now() : 0;
         const r = it.next();
         if (typeof window !== 'undefined' && typeof performance !== 'undefined') {
@@ -3031,6 +3080,131 @@ async function convertParsedToFrameDataAsync(...args) {
         if (r.done) return r.value;
         await yieldIfBusy();
     }
+}
+
+function trimSidechainTable(sc) {
+    if (!sc || !sc.pos || !sc.pos.length) return null;
+    const coef = new Array(sc.coef.length);
+    for (let i = 0; i < sc.coef.length; i++) {
+        coef[i] = Math.round(sc.coef[i] * 100) / 100;
+    }
+    return {
+        pos: Array.from(sc.pos),
+        frameOf: Array.from(sc.frameOf),
+        coef,
+        bonds: Array.from(sc.bonds),
+        toBackbone: Array.from(sc.toBackbone || []),
+        elements: Array.from(sc.elements || []).join(','),
+        onBackbone: Array.from(sc.onBackbone || []),
+    };
+}
+
+function reviveSidechainTable(raw) {
+    if (!raw || !raw.pos || !raw.pos.length) return null;
+    return {
+        pos: new Int32Array(raw.pos),
+        frameOf: new Int32Array(raw.frameOf),
+        coef: new Float32Array(raw.coef),
+        bonds: new Int32Array(raw.bonds || []),
+        toBackbone: new Int32Array(raw.toBackbone || []),
+        names: raw.names || [],
+        elements: typeof raw.elements === 'string'
+            ? (raw.elements.length ? raw.elements.split(',') : [])
+            : (raw.elements || []),
+        onBackbone: new Uint8Array(raw.onBackbone || []),
+    };
+}
+
+function createLigandGroupKey(chain, resSeq, resName, atomIndex) {
+    if (resName) {
+        return `${chain}:${resSeq}:${resName}`;
+    } else if (resSeq !== undefined && resSeq !== null) {
+        return `${chain}:${resSeq}`;
+    } else {
+        return `${chain}:${atomIndex}`;
+    }
+}
+
+function groupLigandAtoms(chains, positionTypes, residueNumbers, positionNames) {
+    const ligandGroups = new Map();
+    if (!chains || !positionTypes || chains.length !== positionTypes.length) {
+        return ligandGroups;
+    }
+    const hasResidueNumbers = residueNumbers && residueNumbers.length === chains.length;
+    const hasPositionNames = positionNames && positionNames.length === chains.length;
+    let isDefaultSequential = false;
+    if (hasResidueNumbers) {
+        isDefaultSequential = residueNumbers.every((val, idx) => val === idx + 1);
+    }
+    const useFallbackGrouping = !hasResidueNumbers ||
+        (isDefaultSequential && (!hasPositionNames || positionNames.every(r => !r || r === 'UNK')));
+    if (useFallbackGrouping) {
+        const chainLigandGroups = new Map();
+        for (let i = 0; i < positionTypes.length; i++) {
+            if (positionTypes[i] === 'L') {
+                const chain = chains[i];
+                if (!chainLigandGroups.has(chain)) {
+                    chainLigandGroups.set(chain, []);
+                }
+                chainLigandGroups.get(chain).push(i);
+            }
+        }
+        for (const [chain, positionIndices] of chainLigandGroups) {
+            if (positionIndices.length > 0) {
+                const groupKey = createLigandGroupKey(chain, null, null, positionIndices[0]);
+                ligandGroups.set(groupKey, positionIndices);
+            }
+        }
+    } else {
+        for (let i = 0; i < positionTypes.length; i++) {
+            if (positionTypes[i] === 'L') {
+                const chain = chains[i];
+                const residueNum = hasResidueNumbers ? residueNumbers[i] : null;
+                const positionName = hasPositionNames ? positionNames[i] : null;
+                let groupKey;
+                if (positionName && positionName !== 'UNK') {
+                    groupKey = createLigandGroupKey(chain, residueNum, positionName, i);
+                } else if (residueNum !== undefined && residueNum !== null) {
+                    groupKey = createLigandGroupKey(chain, residueNum, null, i);
+                } else {
+                    groupKey = createLigandGroupKey(chain, null, null, i);
+                }
+                if (!ligandGroups.has(groupKey)) {
+                    ligandGroups.set(groupKey, []);
+                }
+                ligandGroups.get(groupKey).push(i);
+            }
+        }
+    }
+    return ligandGroups;
+}
+
+function expandLigandSelection(positionIndices, ligandGroups) {
+    const expandedPositions = new Set(positionIndices);
+    if (!ligandGroups || ligandGroups.size === 0) {
+        return expandedPositions;
+    }
+    const positionToGroup = new Map();
+    for (const [groupKey, positionIndicesInGroup] of ligandGroups) {
+        for (const positionIdx of positionIndicesInGroup) {
+            positionToGroup.set(positionIdx, groupKey);
+        }
+    }
+    const selectedGroups = new Set();
+    for (const positionIdx of positionIndices) {
+        if (positionToGroup.has(positionIdx)) {
+            selectedGroups.add(positionToGroup.get(positionIdx));
+        }
+    }
+    for (const groupKey of selectedGroups) {
+        const positionsInGroup = ligandGroups.get(groupKey);
+        if (positionsInGroup) {
+            for (const positionIdx of positionsInGroup) {
+                expandedPositions.add(positionIdx);
+            }
+        }
+    }
+    return expandedPositions;
 }
 
 /**
@@ -3676,6 +3850,7 @@ function parseMinimalCIF_light(text, keepPrefixes, maxScanPos = text.length) {
     return loops;
 }
 
+function _py2dmolInitBiounitOps(parseMinimalCifFn) {
 function expandOperExpr_light(expr) {
     if (!expr) return [];
     expr = expr.replace(/\s+/g, '');
@@ -3769,12 +3944,7 @@ function expandOperExpr_light(expr) {
             }
             acc = next;
         }
-        // RIGHTMOST SET APPLIED FIRST, which is what the dictionary means by
-        // adjacent sets, and the reverse of the order composeBiounitOperations
-        // walks - it applies a list left to right with the last one outermost.
-        // Only products have more than one element, and products have never
-        // worked until now, so nothing existing changes order under this.
-        for (const seq of acc) seqs.push(seq.length > 1 ? seq.slice().reverse() : seq);
+        for (const seq of acc) seqs.push(seq);
     }
     return seqs;
 }
@@ -3899,12 +4069,12 @@ function multiplyRotationByTranslation(R, t) {
  * @returns {object} - Composed {R, t}
  */
 function composeBiounitOperations(seq, opMap) {
-    // Apply operators left-to-right: x' = O_n(...O_2(O_1(x))...)
+    // Apply rightmost operator first: (2)(3) means op 3 first, then op 2.
     let R = [1, 0, 0, 0, 1, 0, 0, 0, 1];
     let t = [0, 0, 0];
-    for (const id of seq) {
-        const op = opMap.get(id) || opMap.get('1');
-        if (!op) continue;
+    for (let s = seq.length - 1; s >= 0; s--) {
+        const op = opMap.get(seq[s]);
+        if (!op) return null;
         const Rb = op.R, tb = op.t;
         // new = Rb * (R*x + t) + tb = (Rb*R) x + (Rb*t + tb)
         const R_new = multiplyRotationMatrices(Rb, R);
@@ -3922,14 +4092,6 @@ function composeBiounitOperations(seq, opMap) {
  * @returns {Array<object>|null} - Array of {id, R, t, chains} operations or null
  */
 function extractCIFBiounitOperations(text, cachedLoops = null) {
-    // Fast-negative: require both categories to be present - in the TEXT when
-    // there is one, and otherwise in the loops the caller already decoded.
-    // A BinaryCIF caller has no text: it passes '' with the loops in hand, so
-    // asking the text alone returned null for every BinaryCIF file, and
-    // show() drew the asymmetric unit where showAsync, the website's text
-    // path and the notebook drew the assembly (1FBL: 400 positions against
-    // 800). A text caller keeps the text test, because a file with one
-    // assembly writes the gen category as items, which are not in its loops.
     const has = text
         ? (re) => re.test(text)
         : (re) => !!cachedLoops && cachedLoops.some(([cols]) => cols.some((c) => re.test(c)));
@@ -3939,17 +4101,11 @@ function extractCIFBiounitOperations(text, cachedLoops = null) {
 
     let loops;
     if (cachedLoops) {
-        // Use cached loops if provided
         loops = cachedLoops;
     } else {
-        // ...ASKED FOR BY NAME. parseMinimalCIF_light returns nothing at all
-        // when it is not told which categories to keep - it seeks the tags it
-        // is given rather than walking the file - so this path handed back an
-        // empty list and every caller without cached loops got null. The web
-        // app passes its own loops and never noticed; anything else asking for
-        // a biological assembly silently got the asymmetric unit.
-        loops = parseMinimalCIF_light(text, ['_pdbx_struct_assembly_gen.',
-            '_pdbx_struct_oper_list.']);
+        loops = parseMinimalCifFn
+            ? parseMinimalCifFn(text, ['_pdbx_struct_assembly_gen.', '_pdbx_struct_oper_list.'])
+            : [];
     }
 
     const getLoop = (name) => loops.find(([cols]) => cols.includes(name));
@@ -3957,16 +4113,6 @@ function extractCIFBiounitOperations(text, cachedLoops = null) {
     const asmL = getLoop('_pdbx_struct_assembly_gen.assembly_id');
     const operL = getLoop('_pdbx_struct_oper_list.id');
 
-    // A SINGLE ASSEMBLY IS USUALLY NOT A LOOP, and that is the common case
-    // rather than an oddity: a file with one assembly writes
-    // _pdbx_struct_assembly_gen as three key-value items, and only a file with
-    // several uses a loop. parseMinimalCIF_light returns loops alone - it says
-    // so where it skips the item form - so asking it for the assembly of a
-    // typical structure came back empty and the caller drew the asymmetric
-    // unit. 2OMF, a porin trimer, is one: three operators in a loop above a
-    // gen block written as items.
-    //
-    // Read as one row, which is what it is.
     let asmRows = asmL ? asmL[1] : null;
     let asmCols = asmL ? asmL[0] : null;
     if (!asmL) {
@@ -3984,7 +4130,6 @@ function extractCIFBiounitOperations(text, cachedLoops = null) {
             item('_pdbx_struct_assembly_gen.asym_id_list') || '']];
     }
 
-    // Build operator map {id -> {R,t}}
     const opMap = new Map();
     if (operL) {
         const opCols = operL[0];
@@ -4011,44 +4156,40 @@ function extractCIFBiounitOperations(text, cachedLoops = null) {
             if (Number.isFinite(R[0])) opMap.set(id, { R, t });
         }
     }
-    if (opMap.size === 0) {
+    if ((!operL || operL[1].length === 0) && opMap.size === 0) {
         opMap.set('1', { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] });
     }
 
-    // Choose assembly 1 (or fall back to first row)
     const a = (n) => asmCols.indexOf(n);
     let candidates = asmRows.filter(r => (r[a('_pdbx_struct_assembly_gen.assembly_id')] || '') === '1');
     if (candidates.length === 0 && asmRows.length > 0) candidates = [asmRows[0]];
     if (candidates.length === 0) return null;
 
-    const chainSet = new Set();
     const operations = [];
-    const seenRT = new Set();
 
     for (const r of candidates) {
         const asymList = (r[a('_pdbx_struct_assembly_gen.asym_id_list')] ||
             r[a('_pdbx_struct_assembly_gen.oper_asym_id_list')] || '').toString();
-        // Normalize chain IDs: trim whitespace and convert to string
         const asymIds = asymList.split(',').map(s => String(s).trim()).filter(Boolean);
-        asymIds.forEach(c => chainSet.add(c));
 
         const operExpr = (r[a('_pdbx_struct_assembly_gen.oper_expression')] || '').toString();
-        const seqs = (operExpr && typeof expandOperExpr_light === 'function')
-            ? expandOperExpr_light(operExpr) : [['1']];
+        const seqs = operExpr ? expandOperExpr_light(operExpr) : [['1']];
 
+        // Deduplicate identical matrices within one generator row only (L8).
+        const seenRT = new Set();
         for (const seq of seqs) {
-            const { R, t } = composeBiounitOperations(seq, opMap);
+            const composed = composeBiounitOperations(seq, opMap);
+            if (!composed) continue;
+            const { R, t } = composed;
             const key = R.map(v => Number.isFinite(v) ? v.toFixed(6) : 'nan').join(',') + '|' +
                 t.map(v => Number.isFinite(v) ? v.toFixed(6) : 'nan').join(',');
             if (!seenRT.has(key)) {
                 seenRT.add(key);
-                operations.push({ id: seq.join('*') || '1', R, t, chains: [] });
+                operations.push({ id: seq.join('*') || '1', R, t, chains: asymIds });
             }
         }
     }
 
-    const chains = [...chainSet];
-    operations.forEach(op => op.chains = chains);
     return operations.length > 0 ? operations : null;
 }
 
@@ -4099,30 +4240,6 @@ function applyBiounitOperationsToAtoms(atoms, operations) {
     const __buT0 = (typeof performance !== 'undefined') ? performance.now() : 0;
     try {
 
-    // Get chains from operations, or use all chains if none specified
-    let targetChains = new Set();
-    operations.forEach(op => {
-        if (op.chains && op.chains.length > 0) {
-            op.chains.forEach(c => targetChains.add(c));
-        }
-    });
-
-    if (targetChains.size === 0) {
-        // No chains specified, use all
-        atoms.forEach(a => {
-            if (a.chain) targetChains.add(a.chain);
-        });
-    }
-
-    // WHICH ATOMS ARE COPIED IS DECIDED ONCE, NOT ONCE PER OPERATION. The test
-    // does not mention the operation, and a capsid runs sixty of them over the
-    // same atoms: that was sixty million set lookups to reach the same verdict
-    // sixty times about each atom.
-    const taking = (targetChains.size === 0)
-        ? atoms
-        : atoms.filter((a) => targetChains.has(a.chain));
-    if (!taking.length) return atoms;
-
     if (operations.length === 1) {
         const op0 = operations[0];
         const R0 = op0.R, t0v = op0.t;
@@ -4131,28 +4248,37 @@ function applyBiounitOperationsToAtoms(atoms, operations) {
             && R0[3] === 0 && R0[4] === 1 && R0[5] === 0
             && R0[6] === 0 && R0[7] === 0 && R0[8] === 1
             && t0v[0] === 0 && t0v[1] === 0 && t0v[2] === 0) {
-            return taking;
+            if (op0.chains && op0.chains.length > 0) {
+                const want = new Set(op0.chains);
+                const taken = atoms.filter((a) => want.has(a.chain));
+                return taken.length > 0 ? taken : atoms;
+            }
+            return atoms;
         }
     }
 
-    const out = new Array(taking.length * operations.length);
-    let k = 0;
+    const out = [];
     for (const op of operations) {
         const R = op.R, t = op.t;
         const r0 = R[0], r1 = R[1], r2 = R[2];
         const r3 = R[3], r4 = R[4], r5 = R[5];
         const r6 = R[6], r7 = R[7], r8 = R[8];
         const t0 = t[0], t1 = t[1], t2 = t[2];
-        // ...AND THE COPY'S CHAIN NAME IS BUILT ONCE PER CHAIN, not once per
-        // atom. It is a function of the chain and the operation alone, and a
-        // structure has a handful of chains and millions of atoms - so this was
-        // eight million string concatenations to produce sixty distinct
-        // strings, every one of them a fresh allocation for the collector to
-        // take back.
+        const opSet = (op.chains && op.chains.length > 0) ? new Set(op.chains) : null;
         const plain = op.id === '1';
         const named = new Map();
-        for (const atom of taking) {
+        let lastChain = null;
+        let lastTake = true;
+        for (let ai = 0; ai < atoms.length; ai++) {
+            const atom = atoms[ai];
             const c0 = atom.chain;
+            if (opSet !== null) {
+                if (c0 !== lastChain) {
+                    lastChain = c0;
+                    lastTake = opSet.has(c0);
+                }
+                if (!lastTake) continue;
+            }
             let chain = named.get(c0);
             if (chain === undefined) {
                 const base = String(c0 || '');
@@ -4176,20 +4302,83 @@ function applyBiounitOperationsToAtoms(atoms, operations) {
             };
             if (atom.altLoc) copy.altLoc = atom.altLoc;
             if (atom.serial !== undefined) copy.serial = atom.serial;
-            out[k++] = copy;
+            out.push(copy);
         }
     }
 
     return out.length > 0 ? out : atoms;
     } finally {
-        // WHAT THE ASSEMBLY EXPANSION COSTS, as `window.__biounitMs`. It is a
-        // copy of every atom per operation, so it is the load's largest
-        // allocator and the collector's bill arrives elsewhere in the profile.
         if (typeof window !== 'undefined' && typeof performance !== 'undefined') {
             window.__biounitMs = (window.__biounitMs || 0) + (performance.now() - __buT0);
         }
     }
 }
+
+return {
+    expandOperExpr_light,
+    extractPDBBiounitOperations,
+    multiplyRotationMatrices,
+    multiplyRotationByTranslation,
+    composeBiounitOperations,
+    extractCIFBiounitOperations,
+    extractBiounitOperations,
+    assemblyCopySuffixes,
+    applyBiounitOperationsToAtoms,
+};
+}
+
+const _py2dmolBiounitApi = _py2dmolInitBiounitOps(
+    typeof parseMinimalCIF_light === 'function' ? parseMinimalCIF_light : null
+);
+const _py2dmolStructureStagesApi = _py2dmolInitStructureStages(
+    typeof _py2dmolSidechainsApi !== 'undefined'
+        ? _py2dmolSidechainsApi
+        : {
+            buildSidechainTable: typeof buildSidechainTable === 'function' ? buildSidechainTable : null,
+            primed: typeof primed === 'function' ? primed : ((nm) => nm),
+        },
+    _py2dmolBiounitApi
+);
+
+const {
+    STANDARD_AMINO_ACIDS,
+    STANDARD_NUCLEIC_ACIDS,
+    RIBOSE_2OH_ATOMS,
+    DEOXY_2H_ATOMS,
+    _MODIFIED_RESIDUE_MAP,
+} = _py2dmolStructureStagesApi;
+
+function inFileChainOrder(residues) { return _py2dmolStructureStagesApi.inFileChainOrder(residues); }
+function residuesByChainSeq(allResidues) { return _py2dmolStructureStagesApi.residuesByChainSeq(allResidues); }
+function isResidueConnected(residue, allResidues, type) { return _py2dmolStructureStagesApi.isResidueConnected(residue, allResidues, type); }
+function isRealAminoAcid(...args) { return _py2dmolStructureStagesApi.isRealAminoAcid(...args); }
+function nucleicSugarVote(resName, residue) { return _py2dmolStructureStagesApi.nucleicSugarVote(resName, residue); }
+function standardNucleicType(resName, residue) { return _py2dmolStructureStagesApi.standardNucleicType(resName, residue); }
+function resolveChainNucleicTypes(allResidues) { return _py2dmolStructureStagesApi.resolveChainNucleicTypes(allResidues); }
+function isRealNucleicAcid(...args) { return _py2dmolStructureStagesApi.isRealNucleicAcid(...args); }
+function getModifiedResidueType(resName) { return _py2dmolStructureStagesApi.getModifiedResidueType(resName); }
+function getStandardResidueName(resName) { return _py2dmolStructureStagesApi.getStandardResidueName(resName); }
+function normalizePlddt(value) { return _py2dmolStructureStagesApi.normalizePlddt(value); }
+function elementOfAtom(atom) { return _py2dmolStructureStagesApi.elementOfAtom(atom); }
+function _residueHasBackbone(residue) { return _py2dmolStructureStagesApi._residueHasBackbone(residue); }
+function _cvStep1Group(atoms) { return _py2dmolStructureStagesApi._cvStep1Group(atoms); }
+function _cvStep2Init(...args) { return _py2dmolStructureStagesApi._cvStep2Init(...args); }
+function _cvStep3EmitRange(...args) { return _py2dmolStructureStagesApi._cvStep3EmitRange(...args); }
+function _cvStep4ResolveBonds(...args) { return _py2dmolStructureStagesApi._cvStep4ResolveBonds(...args); }
+function _cvStep5AttachSidechains(...args) { return _py2dmolStructureStagesApi._cvStep5AttachSidechains(...args); }
+function convertModelResiduesToFrame(allResidues, cfg) { return _py2dmolStructureStagesApi.convertModelResiduesToFrame(allResidues, cfg); }
+function convertParsedToFrameData(...args) { return _py2dmolStructureStagesApi.convertParsedToFrameData(...args); }
+function convertParsedToFrameDataSteps(...args) { return _py2dmolStructureStagesApi.convertParsedToFrameDataSteps(...args); }
+
+function expandOperExpr_light(expr) { return _py2dmolBiounitApi.expandOperExpr_light(expr); }
+function extractPDBBiounitOperations(text) { return _py2dmolBiounitApi.extractPDBBiounitOperations(text); }
+function multiplyRotationMatrices(Rb, Ra) { return _py2dmolBiounitApi.multiplyRotationMatrices(Rb, Ra); }
+function multiplyRotationByTranslation(R, t) { return _py2dmolBiounitApi.multiplyRotationByTranslation(R, t); }
+function composeBiounitOperations(seq, opMap) { return _py2dmolBiounitApi.composeBiounitOperations(seq, opMap); }
+function extractCIFBiounitOperations(text, cachedLoops) { return _py2dmolBiounitApi.extractCIFBiounitOperations(text, cachedLoops); }
+function extractBiounitOperations(text, isCIF, cachedLoops) { return _py2dmolBiounitApi.extractBiounitOperations(text, isCIF, cachedLoops); }
+function assemblyCopySuffixes(chains) { return _py2dmolBiounitApi.assemblyCopySuffixes(chains); }
+function applyBiounitOperationsToAtoms(atoms, operations) { return _py2dmolBiounitApi.applyBiounitOperationsToAtoms(atoms, operations); }
 // ============================================================================
 // RESIDUE MAPPING UTILITIES
 // ============================================================================
