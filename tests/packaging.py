@@ -248,6 +248,11 @@ if "--wheel" in sys.argv:
     for res in not_in_wheel(opened, members):
         bad.append(f"{res} is declared in setup.py but did not reach the wheel at"
                    f" {RESOURCES_PREFIX}{res}")
+    member_set = set(members)
+    for py_path in sorted(glob.glob(os.path.join(ROOT, "py2Dmol", "*.py"))):
+        rel = "py2Dmol/" + os.path.basename(py_path)
+        if rel not in member_set:
+            bad.append(f"{rel} is missing from the built wheel")
 
 for b in bad:
     print("FAIL: " + b)

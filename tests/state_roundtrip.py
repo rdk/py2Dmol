@@ -77,7 +77,8 @@ try:
 except ImportError:
     sys.modules["gemmi"] = types.ModuleType("gemmi")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+if not os.environ.get("PY2DMOL_TEST_INSTALLED"):
+    sys.path.insert(0, ROOT)
 import numpy as np  # noqa: E402
 import py2Dmol  # noqa: E402
 
@@ -742,6 +743,151 @@ except KeyError as e:
 
 if len(bad) == n0:
     print("save_state before render captures all 5 settings, load_state restores _focus, and missing overlay loads cleanly")
+
+
+# --- FROZEN A6 FIXTURE AND S6 REGRESSIONS ----------------------------------
+# Full frozen fixture: two objects ("traj" with two trajectory frames, PAE,
+# named map, cleared confidence null on frame 1, overridden residue color,
+# sidechain_atoms, focus, clip, slots, plugin payload; and "downsampled" with a
+# 400x400 PAE whose residue count exceeds both the 300-cell grid width and
+# len(coords)=60), plus S6 checks (sidechain_atoms preserved, current_object
+# restored when not the last object, and missing overlay safe through save/html).
+n0 = len(bad)
+py2Dmol.register_plugin(
+    "a6_frozen_plugin",
+    "(function(){var P=window.py2dmolPlugins=window.py2dmolPlugins||{list:[],pending:[]};"
+    "var d={name:'a6_frozen_plugin',version:'1',apiVersion:1,prims:function(){}};"
+    "if(P.register)P.register(d);else P.pending.push(d);})();",
+    version="1",
+)
+
+def _sample_sidechains(coords_arr):
+    rows = []
+    for pos in range(1, len(coords_arr) - 1):
+        c = coords_arr[pos]
+        rows.append([
+            pos,
+            "VAL",
+            [["CB", round(float(c[0]) + 0.1, 2), round(float(c[1]) + 0.8, 2), round(float(c[2]) + 0.9, 2), "C"]],
+        ])
+    return rows
+
+a6_rng = np.random.default_rng(42)
+N1, N2, PAE_RES = 24, 60, 400
+c1_0 = helix(N1, turn=0.0)
+c1_1 = helix(N1, turn=0.15)
+c2_0 = helix(N2, turn=0.4)
+pae_24 = a6_rng.uniform(0, 25, size=(N1, N1))
+cmap_24 = a6_rng.uniform(0, 1, size=(N1, N1))
+pae_400 = a6_rng.uniform(0, 30, size=(PAE_RES, PAE_RES))
+cmap_400 = a6_rng.uniform(0, 1, size=(PAE_RES, PAE_RES))
+
+a6_src = py2Dmol.view(sidechains=True)
+quiet(
+    a6_src.add,
+    c1_0,
+    plddts=[88.0] * N1,
+    chains=["A"] * 12 + ["B"] * 12,
+    position_types=["P"] * N1,
+    position_names=["VAL"] * N1,
+    residue_numbers=list(range(1, N1 + 1)),
+    pae=pae_24,
+    maps={"contact": {"data": cmap_24, "vmin": 0.0, "vmax": 1.0,
+                      "colors": ["#ffffff", "#253494"],
+                      "xlabel": "Res", "ylabel": "Res"}},
+    sidechain_atoms=_sample_sidechains(c1_0),
+    align=True,
+    name="traj",
+)
+quiet(
+    a6_src.add,
+    c2_0,
+    plddts=[72.0] * N2,
+    chains=["A"] * N2,
+    position_types=["P"] * N2,
+    position_names=["ALA"] * N2,
+    residue_numbers=list(range(1, N2 + 1)),
+    pae=pae_400,
+    maps={"contact": cmap_400},
+    align=False,
+    name="downsampled",
+)
+# Switch current object back to "traj" by appending frame 1 (with cleared confidence)
+quiet(
+    a6_src.add,
+    c1_1,
+    plddts=None,
+    sidechain_atoms=_sample_sidechains(c1_1),
+    align=True,
+    name="traj",
+)
+quiet(a6_src.set_color, "red", name="traj", position=3)
+quiet(a6_src.focus, name="traj", position=3)
+quiet(a6_src.clip, name="traj", position=(1, 10))
+quiet(a6_src.set_slots, "structure", "contact")
+quiet(a6_src.show_sidechains, name="traj", position=3)
+a6_src.add_plugin("a6_frozen_plugin", {"markers": [3], "note": "frozen"},
+                  object="traj", frame=0, options={"shown": True}, version="1")
+
+quiet(a6_src.save_state, path("frozen_a6.json"))
+a6_saved = json.load(open(path("frozen_a6.json")))
+
+if a6_saved.get("current_object") != "traj":
+    fail(f"S6 current_object on save: got {a6_saved.get('current_object')!r}, want 'traj'")
+if (a6_saved.get("viewer_state") or {}).get("current_object_name") != "traj":
+    fail(f"S6 viewer_state.current_object_name on save: got {(a6_saved.get('viewer_state') or {}).get('current_object_name')!r}, want 'traj'")
+if not a6_saved["objects"][0]["frames"][0].get("sidechain_atoms"):
+    fail("S6 sidechain_atoms missing from saved state JSON")
+
+a6_dst = py2Dmol.view()
+quiet(a6_dst.load_state, path("frozen_a6.json"))
+
+diff = first_difference(a6_src, a6_dst)
+if diff:
+    fail(f"frozen A6 round-trip object/frame mismatch: {diff}")
+if a6_dst.objects[0]["frames"][0].get("plddts") is None:
+    fail("frozen A6 frame 0 lost plddts")
+if a6_dst.objects[0]["frames"][1].get("plddts") is not None:
+    fail(f"frozen A6 frame 1 cleared confidence came back as {a6_dst.objects[0]['frames'][1].get('plddts')!r}")
+if not a6_dst.objects[0]["frames"][0].get("sidechain_atoms"):
+    fail("S6 sidechain_atoms lost after load_state")
+if a6_dst.objects[1]["frames"][0].get("pae_n") != PAE_RES or len(a6_dst.objects[1]["frames"][0]["coords"]) != N2:
+    fail(f"downsampled PAE pae_n={a6_dst.objects[1]['frames'][0].get('pae_n')} vs len(coords)={len(a6_dst.objects[1]['frames'][0]['coords'])}")
+if json.loads(json.dumps(a6_dst.objects[0].get("color"))) != {"type": "advanced", "value": {"position": {"3": "red"}}}:
+    fail(f"frozen A6 overridden residue color mismatch: {a6_dst.objects[0].get('color')!r}")
+if a6_dst._focus != {"object": "traj", "positions": [3]}:
+    fail(f"frozen A6 focus mismatch: {a6_dst._focus!r}")
+if a6_dst._clip != {"object": "traj", "positions": list(range(1, 10))}:
+    fail(f"frozen A6 clip mismatch: {a6_dst._clip!r}")
+if a6_dst._slots != {"views": ["structure", "contact"], "count": None}:
+    fail(f"frozen A6 slots mismatch: {a6_dst._slots!r}")
+if a6_dst._plugins != a6_src._plugins:
+    fail(f"frozen A6 plugins mismatch: {a6_dst._plugins!r}")
+if a6_dst._current_object_data is not a6_dst.objects[0]["frames"]:
+    fail("S6 current_object not restored: _current_object_data points to wrong object")
+else:
+    # An unnamed add() continues the restored current_object ("traj"), not "downsampled"
+    quiet(a6_dst.add, helix(N1, turn=0.25))
+    if len(a6_dst.objects[0]["frames"]) != 3 or len(a6_dst.objects[1]["frames"]) != 1:
+        fail(f"after current_object restore, unnamed add appended to wrong object: {[len(o['frames']) for o in a6_dst.objects]}")
+
+# Missing overlay/scatter/heatmap on frozen fixture also stays safe through save_state & to_html
+a6_no_ov = json.load(open(path("frozen_a6.json")))
+for k_rm in ("overlay", "scatter", "heatmap"):
+    a6_no_ov["config"].pop(k_rm, None)
+json.dump(a6_no_ov, open(path("frozen_a6_no_ov.json"), "w"))
+a6_min = py2Dmol.view()
+quiet(a6_min.load_state, path("frozen_a6_no_ov.json"))
+try:
+    quiet(a6_min.save_state, path("frozen_a6_resaved.json"))
+    _h_min, _ = quiet(a6_min.to_html)
+    if "a6_frozen_plugin" not in _h_min:
+        fail("to_html after loading frozen fixture without overlay dropped plugin")
+except Exception as e:
+    fail(f"frozen fixture without overlay failed on save_state/to_html: {type(e).__name__}: {e}")
+
+if len(bad) == n0:
+    print("frozen A6 fixture and S6 regressions (sidechain_atoms, current_object, missing overlay): ok")
 
 
 if bad:

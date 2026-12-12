@@ -4,6 +4,9 @@
 
 ### Breaking
 
+**`NotebookPublisher` emits strictly +1 monotonic `seq` values and commits cursors only after delivery.**
+Previously in `persistence=True` mode, `viewer.py` incremented `_live_seq` once before building the wire payload and a second time inside `_emit_to_output()`, skipping every even sequence number (1, 3, 5...). Sequence numbers now increment by +1 per operation (`append`, `replace-last`, `replace-all`, `metadata-patch`), and `seq` plus delivery cursors (`_sent_frame_count`, `_sent_metadata`, `_dirty_frame_colors`, viewer settings, and plugin state) advance only after emission succeeds. Failed emissions preserve the pending operation for exact-`seq` retry, and duplicate retries of an already-committed `seq` are idempotent no-ops. Note: legacy v2.0 saved state files, nested numeric PAEs, flat byte arrays, and saved notebooks with `frame_colors` or missing `data-seq` continue to load unchanged.
+
 **Live notebook updates use `frame_colors_patch` and mailbox `data-seq`.**
 Instead of resending and deep-copying the full `frame_colors` map on every
 live `add()`, Python now tracks modified frame indices in `_dirty_frame_colors`
@@ -95,6 +98,12 @@ change the decoder, fix it in bcif-lite, then run
 `python3 tools/sync_bcif_lite.py sync --ref <tag>`.
 
 ### Fixed
+
+**Split Python frame normalization, scene snapshots, and notebook publishing into internal owners (A6).**
+Extracted `py2Dmol/_frame_codec.py` (`FRAME_FIELD_TABLE` with wire spelling, scope, clear/inherit rules, and precision; single-pass input normalization; separate saved/wire decode entry point; and sparse `frame_colors_patch` delta generation), `py2Dmol/_scene_snapshot.py` (snapshot projection for `save_state` and static HTML bootstrap plus validated temporary-scene decode preserving destination `viewer_id` and notebook handles), and `py2Dmol/_notebook_publisher.py` (`NotebookPublisher` explicit operations `append`, `replace-last`, `replace-all`, and `metadata-patch`, post-emission cursor advance, idempotent retries, Q4 replace-last in both persistence modes, and flat U6 coloured stream byte/time scaling). `py2Dmol/viewer.py` delegates these responsibilities to the three owner modules without altering public signatures or notebook BroadcastChannel wire messages.
+
+**Fixed `sidechain_atoms`, active `current_object`, sparse config sections, and live `plddts=None` clearing (S6).**
+`save_state()` and `load_state()` now preserve `sidechain_atoms`, record and restore the actual active `current_object` (even when earlier objects precede it or follow it in `objects`), backfill missing or null config sections such as `overlay`, `scatter`, and `heatmap` from `DEFAULT_CONFIG`, stop hoisting `chains`/`position_types` onto frames that omitted them, and send explicit `"plddts": None` on live `add()` and `replace()` transitions after an earlier frame carried confidence scores.
 
 **Coloured live streams send only changed frame colours (S5).**
 Previously every `add()` in a coloured stream scanned/copied and re-sent the

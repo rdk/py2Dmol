@@ -46,8 +46,15 @@ try:
 except ImportError:
     sys.modules["gemmi"] = types.ModuleType("gemmi")
 import os
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if not os.environ.get("PY2DMOL_TEST_INSTALLED"):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import numpy as np, py2Dmol
+from py2Dmol._notebook_publisher import (
+    OP_APPEND,
+    OP_METADATA_PATCH,
+    OP_REPLACE_ALL,
+    OP_REPLACE_LAST,
+)
 
 _PAYLOAD_RE = re.compile(r"\(function\(\)\{const p=(\{.*?\});const (f|obj)=", re.S)
 
@@ -427,6 +434,14 @@ for persistence in (False, True):
 
 # --- NODE REPLAY THROUGH NOTEBOOK BUNDLE (U6) ------------------------------
 def _notebook_bundle_path():
+    if os.environ.get("PY2DMOL_TEST_INSTALLED"):
+        import importlib.resources
+        from py2Dmol import resources as py2dmol_resources
+
+        pkg_bundle = importlib.resources.files(py2dmol_resources).joinpath(
+            "bundles/py2Dmol.notebook.min.js"
+        )
+        return os.fspath(pkg_bundle), None
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     bundle_rel = os.path.join("py2Dmol", "resources", "bundles", "py2Dmol.notebook.min.js")
     bundle_abs = os.path.join(root, bundle_rel)
@@ -450,6 +465,143 @@ def _notebook_bundle_path():
                           cwd=root, stdout=subprocess.DEVNULL)
     return os.path.join(tmp, "py2Dmol.notebook.min.js"), tmp
 
+# --- A6 PUBLISHER PROTOCOL INVARIANTS & LIVE plddts=None CLEARING -----------
+# 1. Explicit operation kinds + strict +1 monotonic seq in both persistence modes
+for pers in (False, True):
+    _REC = []
+    op_v = py2Dmol.view(persistence=pers)
+    quiet(op_v.show)
+    if op_v._publisher._last_op.op != OP_REPLACE_ALL or op_v._live_seq != 1:
+        print(f"FAIL show() op/seq (persistence={pers}): {op_v._publisher._last_op.op!r}, seq={op_v._live_seq}")
+        sys.exit(1)
+    quiet(op_v.add, x, align=False)
+    if op_v._publisher._last_op.op != OP_APPEND or op_v._live_seq != 2:
+        print(f"FAIL add() op/seq (persistence={pers}): {op_v._publisher._last_op.op!r}, seq={op_v._live_seq}")
+        sys.exit(1)
+    quiet(op_v.set_color, "red")
+    if op_v._publisher._last_op.op != OP_METADATA_PATCH or op_v._live_seq != 3:
+        print(f"FAIL set_color() op/seq (persistence={pers}): {op_v._publisher._last_op.op!r}, seq={op_v._live_seq}")
+        sys.exit(1)
+    quiet(op_v.replace, x + 0.5, align=False)
+    if op_v._publisher._last_op.op != OP_REPLACE_LAST or op_v._live_seq != 4:
+        print(f"FAIL replace() op/seq (persistence={pers}): {op_v._publisher._last_op.op!r}, seq={op_v._live_seq}")
+        sys.exit(1)
+_REC = None
+
+# 2. Failed emission does NOT advance seq/cursors; retry sends same seq once;
+# duplicate retry of an already-committed seq is an idempotent no-op.
+retry_emits = []
+rv_fail = py2Dmol.view(persistence=False)
+_REC = []
+quiet(rv_fail.show)
+_REC = None
+rv_fail._emit_to_output = lambda *a, **k: retry_emits.append((a, k))
+quiet(rv_fail.add, x, plddts=[88.0] * 6, align=False)
+seq_before = rv_fail._live_seq
+counts_before = dict(rv_fail._sent_frame_count)
+dirty_before = {k: set(val) for k, val in rv_fail._dirty_frame_colors.items()}
+clip_before = rv_fail._sent_clip
+
+def _raise_emit(*a, **k):
+    raise RuntimeError("transient emit failure")
+
+rv_fail._emit_to_output = _raise_emit
+rv_fail._clip = {"object": "0", "positions": [0, 1]}
+rv_fail._orient_request = {"object": "0", "animate": True}
+try:
+    quiet(rv_fail.add, x + 1.0, plddts=None, align=False)
+    print("FAIL expected add() emit failure to raise")
+    sys.exit(1)
+except RuntimeError:
+    pass
+
+if (rv_fail._live_seq != seq_before or rv_fail._sent_frame_count != counts_before
+        or rv_fail._sent_clip != clip_before or rv_fail._orient_request is None
+        or rv_fail._publisher._pending_op is None
+        or rv_fail._publisher._pending_op.seq != seq_before + 1):
+    print(f"FAIL failed append mutated publisher cursors: seq={rv_fail._live_seq}/{seq_before}, counts={rv_fail._sent_frame_count}/{counts_before}, orient={rv_fail._orient_request}")
+    sys.exit(1)
+
+retry_emits.clear()
+rv_fail._emit_to_output = lambda *a, **k: retry_emits.append((a, k))
+retried = rv_fail._publisher.retry_pending(emit_fn=rv_fail._emit_publish_op)
+if (retried is None or retried.seq != seq_before + 1 or len(retry_emits) != 1
+        or rv_fail._live_seq != seq_before + 1
+        or rv_fail._sent_frame_count.get("0") != 2
+        or rv_fail._orient_request is not None):
+    print(f"FAIL retry_pending did not commit exact pending seq: len={len(retry_emits)}, seq={rv_fail._live_seq}")
+    sys.exit(1)
+
+# Re-executing/retrying the committed op applies zero times (idempotent)
+applied_again = rv_fail._publisher.retry_operation(retried, emit_fn=rv_fail._emit_publish_op)
+if applied_again or len(retry_emits) != 1 or rv_fail._live_seq != seq_before + 1:
+    print(f"FAIL duplicate seq retry was not idempotent: applied={applied_again}, emits={len(retry_emits)}, seq={rv_fail._live_seq}")
+    sys.exit(1)
+
+# Failed replace-last keeps frames[-1] untouched until retry succeeds
+seq_rep = rv_fail._live_seq
+frames_before_rep = [dict(f) for f in rv_fail.objects[0]["frames"]]
+rv_fail._emit_to_output = _raise_emit
+try:
+    quiet(rv_fail.replace, x + 9.0, plddts=[66.0] * 6, align=False)
+    print("FAIL expected replace() emit failure to raise")
+    sys.exit(1)
+except RuntimeError:
+    pass
+if (rv_fail._live_seq != seq_rep or rv_fail.objects[0]["frames"] != frames_before_rep
+        or rv_fail._publisher._pending_op is None or rv_fail._publisher._pending_op.op != OP_REPLACE_LAST):
+    print("FAIL failed replace() mutated scene or seq prematurely")
+    sys.exit(1)
+retry_emits.clear()
+rv_fail._emit_to_output = lambda *a, **k: retry_emits.append((a, k))
+rep_op = rv_fail._publisher.retry_pending(emit_fn=rv_fail._emit_publish_op)
+if (rep_op is None or rep_op.seq != seq_rep + 1 or len(retry_emits) != 1
+        or rv_fail._live_seq != seq_rep + 1
+        or rv_fail.objects[0]["frames"][-1]["coords"][0][0] != round(float(x[0, 0]) + 9.0, 2)):
+    print("FAIL replace() retry_pending did not commit cleanly")
+    sys.exit(1)
+
+# Failed frame_colors_patch keeps dirty_frame_colors intact until retry succeeds
+rv_fail._emit_to_output = _raise_emit
+try:
+    quiet(rv_fail.set_color, "green", frame=0)
+    print("FAIL expected set_color() emit failure to raise")
+    sys.exit(1)
+except RuntimeError:
+    pass
+if 0 not in rv_fail._dirty_frame_colors.get("0", set()):
+    print("FAIL failed set_color cleared dirty_frame_colors prematurely")
+    sys.exit(1)
+rv_fail._emit_to_output = lambda *a, **k: retry_emits.append((a, k))
+rv_fail._publisher.retry_pending(emit_fn=rv_fail._emit_publish_op)
+if rv_fail._dirty_frame_colors:
+    print(f"FAIL retry_pending did not clear dirty_frame_colors: {rv_fail._dirty_frame_colors}")
+    sys.exit(1)
+
+# 3. Live cleared confidence (plddts=None) emits explicit None on append & replace-last
+_REC = []
+pl_v = py2Dmol.view(persistence=False)
+quiet(pl_v.show)
+_REC.clear()
+quiet(pl_v.add, x, plddts=[88.0] * 6, align=False)
+quiet(pl_v.add, x + 0.2, plddts=None, align=False)
+live_plddt_append_0 = _payload_of(_REC[0][2])[1]
+live_plddt_append_clear = _payload_of(_REC[1][2])[1]
+f_clear_wire = live_plddt_append_clear["frames"]["0"][0]
+if "plddts" not in f_clear_wire or f_clear_wire["plddts"] is not None:
+    print(f"FAIL live append with plddts=None omitted explicit null clear: {f_clear_wire!r}")
+    sys.exit(1)
+_REC.clear()
+quiet(pl_v.add, x + 0.4, plddts=[77.0] * 6, align=False)
+quiet(pl_v.replace, x + 0.6, plddts=None, align=False)
+live_plddt_add2 = _payload_of(_REC[0][2])[1]
+live_plddt_rep_clear = _payload_of(_REC[1][2])[1]
+if "plddts" not in live_plddt_rep_clear["frame"] or live_plddt_rep_clear["frame"]["plddts"] is not None:
+    print(f"FAIL live replace with plddts=None omitted explicit null clear: {live_plddt_rep_clear['frame']!r}")
+    sys.exit(1)
+_REC = None
+print("A6 publisher ops, post-emit cursor advance, idempotent retry, and live plddts=None clear: ok")
+
 # Capture real patch payloads emitted by Python for Node verification
 _REC = []
 pv = py2Dmol.view(persistence=False)
@@ -472,6 +624,12 @@ try:
         "replay_2k": replay_literal_2k,
         "patch_set": patch_set_payload,
         "patch_clear": patch_clear_payload,
+        "live_plddt_stream": [
+            live_plddt_append_0,
+            live_plddt_append_clear,
+            live_plddt_add2,
+            live_plddt_rep_clear,
+        ],
     }, node_data_file, separators=(",", ":"))
     node_data_file.close()
 
@@ -697,7 +855,23 @@ vMb.mailboxNode.textContent = makeMailboxPayload(6);
 triggerMailbox();
 assert.strictEqual(vMb.getParseCount(), 1, 'newer data-seq must parse once');
 assert.strictEqual(vMb.api.renderer.objectsData['0'].frames.length, 2);
-console.log('Node notebook bundle replay, frame_colors_patch, legacy frame_colors, and data-seq guard: ok');
+
+// 5. Live cleared confidence (plddts: null) through real Python wire payloads
+const vPlddt = mountNotebookViewer('a6_plddt_clear');
+for (const p of data.live_plddt_stream) {
+    if (p.frame !== undefined) {
+        vPlddt.api.handleReplaceFrame(p.frame, p.meta || {}, p.object || '0', p.seq);
+    } else {
+        vPlddt.api.handleIncrementalStateUpdate(p.frames || {}, p.meta || {}, p.seq, p.viewer || null);
+    }
+}
+const plddtFrames = vPlddt.api.renderer.objectsData['0'].frames;
+assert.strictEqual(plddtFrames.length, 3);
+assert.strictEqual(plddtFrames[0].plddts[0], 88);
+assert.strictEqual(plddtFrames[1].plddts, null);
+assert.strictEqual(plddtFrames[2].plddts, null);
+
+console.log('Node notebook bundle replay, frame_colors_patch, legacy frame_colors, plddts clear, and data-seq guard: ok');
 """
     subprocess.run(["node", "-", node_data_file.name], input=node_js, text=True, check=True)
 finally:

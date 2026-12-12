@@ -36,7 +36,8 @@ except ImportError:
         setattr(disp, n, lambda *a, **k: None)
     ip.display = disp
     sys.modules['IPython'] = ip; sys.modules['IPython.display'] = disp
-sys.path.insert(0, ROOT)
+if not os.environ.get('PY2DMOL_TEST_INSTALLED'):
+    sys.path.insert(0, ROOT)
 import py2Dmol
 
 
@@ -172,6 +173,94 @@ v.add(_helix, align=False, name='nochain')          # ...and a second frame
 
 body = v._display_viewer(static_data=v.objects)
 
+# --- FROZEN A6 FIXTURE: save_state -> load_state -> browser verification ----
+def _build_and_reload_a6_fixture():
+    py2Dmol.register_plugin(
+        'a6_page_plugin',
+        "(function(){var P=window.py2dmolPlugins=window.py2dmolPlugins||{list:[],pending:[]};"
+        "var d={name:'a6_page_plugin',version:'1',apiVersion:1,prims:function(){}};"
+        "if(P.register)P.register(d);else P.pending.push(d);})();",
+        version='1',
+    )
+    rng = _np.random.default_rng(7)
+    n1, n2, pae_res = 24, 60, 400
+    t1 = _np.linspace(0, 6 * _np.pi, n1)
+    c1_0 = _np.stack([_np.cos(t1) * 5, _np.sin(t1) * 5, t1 * 1.5], axis=1)
+    c1_1 = _np.stack([_np.cos(t1 + 0.2) * 5, _np.sin(t1 + 0.2) * 5, t1 * 1.5], axis=1)
+    t2 = _np.linspace(0, 8 * _np.pi, n2)
+    c2_0 = _np.stack([_np.cos(t2) * 5, _np.sin(t2) * 5, t2 * 1.5], axis=1)
+
+    def sc_rows(coords_arr):
+        return [
+            [pos, 'VAL', [['CB', round(float(coords_arr[pos][0]) + 0.1, 2),
+                           round(float(coords_arr[pos][1]) + 0.8, 2),
+                           round(float(coords_arr[pos][2]) + 0.9, 2), 'C']]]
+            for pos in range(1, len(coords_arr) - 1)
+        ]
+
+    src = py2Dmol.view(sidechains=True, id='a6_frozen_viewer')
+    src.add(
+        c1_0,
+        plddts=[88.0] * n1,
+        chains=['A'] * 12 + ['B'] * 12,
+        position_types=['P'] * n1,
+        position_names=['VAL'] * n1,
+        residue_numbers=list(range(1, n1 + 1)),
+        pae=rng.uniform(0, 25, size=(n1, n1)),
+        maps={'contact': {'data': rng.uniform(0, 1, size=(n1, n1)),
+                          'vmin': 0.0, 'vmax': 1.0,
+                          'colors': ['#ffffff', '#253494'],
+                          'xlabel': 'Res', 'ylabel': 'Res'}},
+        sidechain_atoms=sc_rows(c1_0),
+        align=True,
+        name='traj',
+    )
+    src.add(
+        c2_0,
+        plddts=[72.0] * n2,
+        chains=['A'] * n2,
+        position_types=['P'] * n2,
+        position_names=['ALA'] * n2,
+        residue_numbers=list(range(1, n2 + 1)),
+        pae=rng.uniform(0, 30, size=(pae_res, pae_res)),
+        maps={'contact': rng.uniform(0, 1, size=(pae_res, pae_res))},
+        align=False,
+        name='downsampled',
+    )
+    # Append frame 1 to "traj" with cleared confidence (None) so current_object is "traj"
+    src.add(
+        c1_1,
+        plddts=None,
+        sidechain_atoms=sc_rows(c1_1),
+        align=True,
+        name='traj',
+    )
+    src.set_color('red', name='traj', position=3)
+    src.focus(name='traj', position=3)
+    src.clip(name='traj', position=(1, 10))
+    src.set_slots('structure', 'contact')
+    src.show_sidechains(name='traj', position=3)
+    src.add_plugin('a6_page_plugin', {'markers': [3]}, object='traj', frame=0, options={'shown': True}, version='1')
+
+    a6_path = os.path.join(_FIXTURE_TMP.name, 'a6_frozen_page.json')
+    src.save_state(a6_path)
+    saved_doc = json.load(open(a6_path))
+    reloaded = py2Dmol.view(id='a6_frozen_viewer_dst')
+    reloaded.load_state(a6_path)
+    a6_meta = {
+        'saved_current_object': saved_doc.get('current_object'),
+        'reloaded_viewer_id': reloaded.config.get('viewer_id'),
+        'reloaded_current_is_traj': reloaded._current_object_data is reloaded.objects[0]['frames'],
+        'reloaded_sc_len': len(reloaded.objects[0]['frames'][0].get('sidechain_atoms') or []),
+        'reloaded_f1_plddt': reloaded.objects[0]['frames'][1].get('plddts'),
+        'reloaded_downsampled_pae_n': reloaded.objects[1]['frames'][0].get('pae_n'),
+    }
+    html_fragment = reloaded._display_viewer(static_data=reloaded.objects, include_libs=False)
+    return a6_meta, html_fragment
+
+A6_META, a6_body = _build_and_reload_a6_fixture()
+body = body + '\n' + a6_body
+
 JS = """
 <script>
 window.addEventListener('load', () => {
@@ -247,6 +336,62 @@ window.addEventListener('load', () => {
       R.contactSegs = r.segmentIndices.filter((s) => s.type === 'C')
         .map((s) => [s.idx1, s.idx2, (r.ownerOf(s.idx1) || {}).name,
           (r.ownerOf(s.idx2) || {}).name]);
+
+      // --- FROZEN A6 FIXTURE IN BROWSER (reloaded from save_state) ---
+      const a6Viewer = window.py2dmol_viewers['a6_frozen_viewer_dst'];
+      if (!a6Viewer || !a6Viewer.renderer) {
+        R.a6 = { missing: true };
+      } else {
+        const ar = a6Viewer.renderer;
+        const a6cfg = (window.py2dmol_configs || {})['a6_frozen_viewer_dst'] || {};
+        ar._switchToObject('traj');
+        ar.setFrame(0);
+        await settle();
+        const colA6 = (i) => {
+          const c = ar.getAtomColor(i, ar._getEffectiveColorMode(i));
+          return [c.r, c.g, c.b].join(',');
+        };
+        const f0Plddt0 = ar.plddts ? ar.plddts[0] : null;
+        const f0SidechainMap = ar.sidechainMap ? ar.sidechainMap.size : 0;
+        const f0SidechainsTable = !!ar.sidechains;
+        const f0SidechainSet = [...((ar.objectsData.traj || {}).sidechains || [])].sort((a, b) => a - b);
+        const f0Col3 = colA6(3);
+        const f0Col4 = colA6(4);
+        const f0Maps = window.Heatmap ? Object.keys(window.Heatmap.mapsOfFrame(ar.objectsData.traj.frames[0])) : [];
+        ar.setFrame(1);
+        await settle();
+        const f1Plddt0 = ar.plddts ? ar.plddts[0] : null;
+        ar._switchToObject('downsampled');
+        ar.setFrame(0);
+        await settle();
+        const dsCoordsLen = ar.coords ? ar.coords.length : 0;
+        const dsHeatmapN = ar.heatmapRenderer ? ar.heatmapRenderer.n : 0;
+        const dsHeatmapRes = ar.heatmapRenderer ? ar.heatmapRenderer.residues : 0;
+        const dsMaps = window.Heatmap ? Object.keys(window.Heatmap.mapsOfFrame(ar.objectsData.downsampled.frames[0])) : [];
+        const pp = window.py2dmolPlugins && window.py2dmolPlugins.snapshot
+          ? window.py2dmolPlugins.snapshot(ar) : null;
+        R.a6 = {
+          objects: Object.keys(ar.objectsData),
+          trajFrames: (ar.objectsData.traj || {}).frames ? ar.objectsData.traj.frames.length : 0,
+          downsampledFrames: (ar.objectsData.downsampled || {}).frames ? ar.objectsData.downsampled.frames.length : 0,
+          f0Plddt0,
+          f1Plddt0,
+          f0SidechainMap,
+          f0SidechainsTable,
+          f0SidechainSet,
+          f0Col3,
+          f0Col4,
+          f0Maps,
+          dsCoordsLen,
+          dsHeatmapN,
+          dsHeatmapRes,
+          dsMaps,
+          cfgFocus: a6cfg.focus || null,
+          cfgClip: a6cfg.clip || null,
+          cfgSlots: a6cfg.slots || null,
+          plugin: pp && pp.a6_page_plugin ? pp.a6_page_plugin : null,
+        };
+      }
     } catch (e) { R.error = String((e && e.stack) || e); }
     await fetch('/_result', {method: 'POST', body: JSON.stringify(R)});
   };
@@ -361,6 +506,56 @@ owners = [c[2] for c in R['contactSegs']]
 if sorted(owners) != ['pep', 'ubq'] or any(c[2] != c[3] for c in R['contactSegs']):
     bad.append(f"the two contacts resolved to {R['contactSegs']} - each names"
                " chain A 10 to 20, which both objects have")
+
+# --- FROZEN A6 FIXTURE CHECKS ---
+if A6_META.get('saved_current_object') != 'traj':
+    bad.append(f"A6 S6 save_state current_object={A6_META.get('saved_current_object')!r}, want 'traj'")
+if not A6_META.get('reloaded_current_is_traj'):
+    bad.append("A6 S6 load_state did not restore current_object='traj'")
+if A6_META.get('reloaded_viewer_id') != 'a6_frozen_viewer_dst':
+    bad.append(f"A6 load_state overwrote viewer_id: {A6_META.get('reloaded_viewer_id')!r}")
+if not A6_META.get('reloaded_sc_len'):
+    bad.append("A6 S6 load_state dropped sidechain_atoms on frame 0")
+if A6_META.get('reloaded_f1_plddt') is not None:
+    bad.append(f"A6 cleared confidence on frame 1 came back as {A6_META.get('reloaded_f1_plddt')!r}")
+if A6_META.get('reloaded_downsampled_pae_n') != 400:
+    bad.append(f"A6 downsampled PAE pae_n={A6_META.get('reloaded_downsampled_pae_n')!r}, want 400")
+
+a6r = R.get('a6') or {}
+if a6r.get('missing'):
+    bad.append("A6 frozen viewer did not mount in browser")
+else:
+    print(f"A6 frozen fixture in browser: objects={a6r.get('objects')}, f0_plddt={a6r.get('f0Plddt0')}, "
+          f"f1_plddt={a6r.get('f1Plddt0')}, sc_map={a6r.get('f0SidechainMap')}, "
+          f"ds_grid={a6r.get('dsHeatmapN')}/{a6r.get('dsHeatmapRes')} (coords={a6r.get('dsCoordsLen')})")
+    if a6r.get('objects') != ['traj', 'downsampled']:
+        bad.append(f"A6 browser objects={a6r.get('objects')!r}")
+    if a6r.get('trajFrames') != 2 or a6r.get('downsampledFrames') != 1:
+        bad.append(f"A6 browser frame counts=({a6r.get('trajFrames')}, {a6r.get('downsampledFrames')})")
+    if a6r.get('f0Plddt0') != 88 or a6r.get('f1Plddt0') != 50:
+        bad.append(f"A6 browser confidence f0={a6r.get('f0Plddt0')}, f1={a6r.get('f1Plddt0')} (want 88 then cleared->50)")
+    if not a6r.get('f0SidechainsTable') or not a6r.get('f0SidechainMap'):
+        bad.append(f"A6 browser lost sidechains after state round-trip: table={a6r.get('f0SidechainsTable')}, map={a6r.get('f0SidechainMap')}")
+    if 3 not in (a6r.get('f0SidechainSet') or []):
+        bad.append(f"A6 browser sidechain selector={a6r.get('f0SidechainSet')!r}, want to include 3")
+    if a6r.get('f0Col3') != '255,0,0' or a6r.get('f0Col3') == a6r.get('f0Col4'):
+        bad.append(f"A6 browser overridden residue 3 color={a6r.get('f0Col3')!r} vs 4={a6r.get('f0Col4')!r}")
+    if sorted(a6r.get('f0Maps') or []) != ['contact', 'pae']:
+        bad.append(f"A6 browser traj maps={a6r.get('f0Maps')!r}, want ['contact', 'pae']")
+    if a6r.get('dsCoordsLen') != 60 or a6r.get('dsHeatmapN') != 300 or a6r.get('dsHeatmapRes') != 400:
+        bad.append(f"A6 browser downsampled PAE grid={a6r.get('dsHeatmapN')}, residues={a6r.get('dsHeatmapRes')}, coords={a6r.get('dsCoordsLen')}")
+    if sorted(a6r.get('dsMaps') or []) != ['contact', 'pae']:
+        bad.append(f"A6 browser downsampled maps={a6r.get('dsMaps')!r}, want ['contact', 'pae']")
+    if a6r.get('cfgFocus') != {'object': 'traj', 'positions': [3]}:
+        bad.append(f"A6 browser focus config={a6r.get('cfgFocus')!r}")
+    if a6r.get('cfgClip') != {'object': 'traj', 'positions': list(range(1, 10))}:
+        bad.append(f"A6 browser clip config={a6r.get('cfgClip')!r}")
+    if a6r.get('cfgSlots') != {'views': ['structure', 'contact'], 'count': None}:
+        bad.append(f"A6 browser slots config={a6r.get('cfgSlots')!r}")
+    plug = a6r.get('plugin') or {}
+    if not plug.get('payloads') or plug['payloads'][0].get('payload') != {'markers': [3]}:
+        bad.append(f"A6 browser plugin payload={plug!r}")
+
 for m in bad:
     print('FAIL:', m)
 sys.exit(1 if bad else 0)

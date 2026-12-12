@@ -80,8 +80,12 @@ if (typeof sb.normalizeConfig !== 'function') {
     console.log('heatmap switch: both spellings, aliased to one object');
 }
 
-// --- what viewer.py actually writes ----------------------------------------
+// --- what viewer.py (and its A6 internal owner modules) write --------------
 const py = fs.readFileSync('py2Dmol/viewer.py', 'utf8');
+const pyCodec = fs.readFileSync('py2Dmol/_frame_codec.py', 'utf8');
+const pySnapshot = fs.readFileSync('py2Dmol/_scene_snapshot.py', 'utf8');
+const pyPublisher = fs.readFileSync('py2Dmol/_notebook_publisher.py', 'utf8');
+const pyAll = [py, pyCodec, pySnapshot, pyPublisher].join('\n');
 const section = (name) => {
     const keys = new Set();
     const re = new RegExp('config\\["' + name + '"\\]\\["(\\w+)"\\]\\s*=', 'g');
@@ -252,16 +256,28 @@ if (sb.normalizeConfig({ gpu: false }).rendering.gpu !== false) {
         // `view(sidechains=True)` ends it early - so the field after that
         // comment vanished and this reported a disagreement that was not
         // there. A text scan matches prose; strip the prose.
-        const pyCode = py.replace(/^[ \t]*#.*$/gm, '');
+        const pyCode = pyCodec.replace(/^[ \t]*#.*$/gm, '');
         const pyList = (name) => {
             const m = new RegExp(name
-                + '\\s*=\\s*(?:frozenset\\()?[({]([\\s\\S]*?)[)}]').exec(pyCode);
+                + '(?:\\s*:[^=]+)?\\s*=\\s*(?:frozenset\\()?[({]([\\s\\S]*?)[)}]').exec(pyCode);
             return m ? [...m[1].matchAll(/"(\w+)"/g)].map((x) => x[1]) : null;
         };
         const inherited = pyList('FRAME_INHERITED');
-        const always = pyList('FRAME_ALWAYS');
+        const tblMatch = /FRAME_FIELD_TABLE(?:\s*:[^=]+)?\s*=\s*\(([\s\S]*?)\n\)/.exec(pyCode);
+        let always = null;
+        if (tblMatch) {
+            always = [];
+            for (const row of tblMatch[1].matchAll(/\{([\s\S]*?)\}/g)) {
+                const body = row[1];
+                const wire = (/"wire"\s*:\s*"(\w+)"/.exec(body) || [])[1];
+                const inh = (/"inherit"\s*:\s*"(\w+)"/.exec(body) || [])[1];
+                if (wire && inh === 'none' && wire !== 'coords' && wire !== 'name') {
+                    always.push(wire);
+                }
+            }
+        }
         if (!inherited || !always) {
-            bad('viewer.py no longer declares FRAME_INHERITED / FRAME_ALWAYS');
+            bad('_frame_codec.py no longer declares FRAME_INHERITED / FRAME_FIELD_TABLE');
         } else {
             const pySet = new Set([...inherited, ...always]);
             const missingInJs = [...pySet].filter((k) => !js.has(k));
@@ -320,7 +336,7 @@ if (sb.normalizeConfig({ gpu: false }).rendering.gpu !== false) {
         // ...from the ONE block that packs it, not from the whole file: the
         // static path names the same fields a hundred lines up and reading
         // both would score a union against one of the two appliers.
-        const pySrc = py.replace(/^[ \t]*#.*$/gm, '');
+        const pySrc = pyAll.replace(/^[ \t]*#.*$/gm, '');
         const at = pySrc.indexOf('current_metadata = {}');
         const prevAt = pySrc.indexOf('previously_sent_metadata', at);
         const pack = pySrc.slice(at, prevAt);
@@ -438,7 +454,7 @@ for (const [key, value] of [['shown_objects', ['a', 'b']],
 // receives, and is dropped on arrival without a word. That has happened three
 // times in this codebase already - `sse`, `align`, and the per-atom columns.
 {
-    const live = (/viewer_block = None[\s\S]*?payload = \{/.exec(py) || [''])[0];
+    const live = (/viewer_block = None[\s\S]*?payload = \{/.exec(pyAll.replace(/^[ \t]*#.*$/gm, '')) || [''])[0];
     const pyKeys = new Set();
     for (const m of live.matchAll(/viewer_block(?:\["(\w+)"\]|\s*=\s*\{"(\w+)")/g)) {
         pyKeys.add(m[1] || m[2]);

@@ -8,21 +8,62 @@ AI Context: MAIN PYTHON INTERFACE
 - Generates HTML/JS for embedding in Jupyter/Colab.
 - Implements the "Live Mode" communication bridge (Python -> JS).
 """
-import base64
-import json
 import copy
-import numpy as np
+import json
+import os
 import re
+import uuid
+import importlib.resources
 from typing import Optional, Dict, Any
-from IPython.display import display, HTML, Javascript, update_display
-    
-# ============================================================================
-# BROADCAST OPERATION CONSTANTS
-# ============================================================================
 
-# Operation names for BroadcastChannel messages (Python -> JavaScript)
-OP_INCREMENTAL_UPDATE = "incrementalStateUpdate"
-OP_REPLACE_FRAME = "replaceFrame"
+import gemmi
+import numpy as np
+from IPython.display import display, HTML, Javascript, update_display
+
+from . import resources as py2dmol_resources
+from ._frame_codec import (
+    FRAME_ALWAYS,
+    FRAME_FIELD_TABLE,
+    FRAME_INHERITED,
+    FRAME_SEND_NONE,
+    MAP_LIMITS,
+    MAP_LIMITS_DEFAULT,
+    VALID_COLOR_MODES,
+    downsample_square as _downsample_square,
+    encode_map as _encode_map,
+    flat_bytes_to_base64 as _flat_bytes,
+    is_flat_number_list as _is_flat,
+    map_cap as _map_cap,
+    normalize_color as _normalize_color,
+    normalize_frame_input as _normalize_frame_input,
+    strip_advanced_color as _strip_advanced_color,
+    validate_saved_count as _saved_count,
+    validate_saved_matrix as _saved_matrix,
+)
+from ._scene_snapshot import (
+    RENDER_STATE_KEYS as _RENDER_STATE_KEYS,
+    STATE_VERSIONS as _STATE_VERSIONS,
+    any_frame_has_map as _snapshot_any_frame_has_map,
+    decode_state_snapshot as _decode_state_snapshot,
+    detect_redundant_fields as _snapshot_detect_redundant_fields,
+    normalize_slots as _normalize_slots,
+    project_save_snapshot as _project_save_snapshot,
+    project_static_objects as _project_static_objects,
+    resolve_current_object as _resolve_current_object,
+    sync_viewer_settings_to_config as _snapshot_sync_viewer_settings_to_config,
+)
+from ._notebook_publisher import (
+    NotebookPublisher,
+    OP_APPEND,
+    OP_METADATA_PATCH,
+    OP_REPLACE_ALL,
+    OP_REPLACE_LAST,
+    WIRE_OP_INCREMENTAL as OP_INCREMENTAL_UPDATE,
+    WIRE_OP_REPLACE_FRAME as OP_REPLACE_FRAME,
+    collect_object_metadata as _collect_object_metadata,
+    page_shows_start_of as _snapshot_page_shows_start_of,
+)
+
 
 # ============================================================================
 # CONFIG DEFAULTS - Single source of truth
@@ -108,28 +149,7 @@ DEFAULT_CONFIG = {
 }
 
 
-# config["rendering"] key  ->  viewer_state key, the web app's names for the
-# same settings. ONE table, read in both directions: save_state writes
-# viewer_state from it and load_state reads viewer_state back through it, and
-# two copies would eventually disagree about a key and drop a setting in one
-# direction only.
-_RENDER_STATE_KEYS = (
-    ("style", "style"),
-    ("preset", "preset"),
-    ("thickness", "thickness"),
-    ("detail", "detail"),
-    ("smooth", "smooth"),
-    ("arrows", "arrows"),
-    ("sheet_flat", "sheet_flat"),
-    ("pencil", "pencil"),
-    ("highlight", "highlight"),
-    ("outline_tint", "outline_tint"),
-    ("outline", "outline_mode"),
-    ("width", "line_width"),
-    ("shade", "shade"),
-    ("shadow", "shadow_enabled"),
-    ("ortho", "ortho_slider_value"),
-)
+
 
 
 def _nest_config(**flat):
@@ -224,9 +244,6 @@ def _nest_config(**flat):
 
     return config
     
-import importlib.resources
-from . import resources as py2dmol_resources
-
 def _resource_text(relpath):
     """One shipped resource, by its path under py2Dmol/resources/.
 
@@ -237,11 +254,6 @@ def _resource_text(relpath):
     inlines is what setup.py ships.
     """
     return importlib.resources.files(py2dmol_resources).joinpath(relpath).read_text()
-
-import gemmi
-import uuid
-import os
-import urllib.request
 
 
 # --- PLUGINS (docs/PLUGINS.md) ---------------------------------------------
@@ -347,64 +359,7 @@ def _known_plugin_names():
 # The last thing numpy did for the viewing geometry went with best_view a
 # commit earlier. numpy is still needed for the coordinates themselves.
 
-# --- Color System Constants ---
-
-VALID_COLOR_MODES = {"chain", "plddt", "rainbow", "auto", "entropy", "deepmind",
-                     "ss", "hydrophobicity"}
-"""Valid color modes for protein visualization.
-
-"ss" colours by secondary structure (strands green, helices blue, loops pale
-blue) - the convention of the Richardson drawings. It is implemented in
-cartoon/geom.js, which owns the SS assignment, and registered there as a
-custom colour mode, so it is available to every style."""
-
-# --- Color Utilities ---
-
-def _normalize_color(color):
-    """
-    Normalize a color input to standard format.
-
-    Args:
-        color: Can be:
-            - None: No color specified
-            - String (mode): "chain", "plddt", "rainbow", "auto", "entropy", "deepmind"
-            - String (literal): "red", "#ff0000", etc.
-            - Dict (advanced): {
-                "chain": {"A": "red", "B": "#ff0000"},  # Chain-level (simplest)
-                "position": {0: "blue", 5: "red"},     # Position-level
-                "frame": "plddt",                      # Frame-level
-                "object": "chain"                      # Object-level
-              }
-
-    Returns:
-        Normalized color dict or None:
-        - If string: {type: "mode"/"literal", value: string}
-        - If dict: {type: "advanced", value: dict}
-        - If None: None
-    """
-    if color is None:
-        return None
-
-    if isinstance(color, dict):
-        # Check if already normalized (has "type" and "value" keys)
-        if "type" in color and "value" in color:
-            return color
-
-        # Check if it's an advanced format dict (has chain/position/frame/object keys)
-        advanced_keys = {"chain", "position", "frame", "object"}
-        if any(key in color for key in advanced_keys):
-            return {"type": "advanced", "value": color}
-
-        # Otherwise, treat as advanced format anyway
-        return {"type": "advanced", "value": color}
-
-    # Handle string format
-    color_str = str(color).lower()
-    if color_str in VALID_COLOR_MODES:
-        return {"type": "mode", "value": color_str}
-    else:
-        return {"type": "literal", "value": color}
-
+# Color helpers live in ._frame_codec (re-exported at module top).
 # --- view Class ---
 
 """
@@ -681,223 +636,8 @@ def _share_key(bundle):
     return key
 
 
-# THE PER-FRAME FIELDS, ONCE. Four places used to enumerate these - this
-# module builds the payload and the light frame, parts/ui.js rebuilds it on
-# arrival, and core/mol.js hands it to setCoords - and every one of them was a
-# hand-written run of `if`s. They disagreed, silently and repeatedly: `align`,
-# `allow_reflection` and `position_elements` were each lost
-# by one side or the other, and each loss was a feature that simply did not
-# happen rather than an error anyone could see.
-#
-# INHERITED: sent on frame 0, and after that only when the value changes. A
-# trajectory writes chains once and 999 frames say nothing about them.
-FRAME_INHERITED = (
-    "plddts", "position_names", "residue_numbers", 
-    "position_elements", "position_types", "chains", "bonds", "scatter",
-    # ...and the raw side-chain atoms, when view(sidechains=True) asked for
-    # them. INHERITED like the rest: a trajectory of one structure repeats its
-    # own residues, and the payload is ~3x the coordinates, so sending it once
-    # is the difference between a flag worth having and one nobody can afford.
-    # The COEFFICIENTS are per frame - the browser rebuilds them against each
-    # frame's backbone, which is what makes a side chain follow it.
-    "sidechain_atoms",
-)
-# ...except this one, which is sent even when it is None, because "this frame
-# has no confidence values" and "this frame says nothing, so keep the last
-# ones" are different instructions.
-FRAME_SEND_NONE = frozenset({"plddts"})
-# ALWAYS: a property of the frame itself, sent whenever it is set. `align` is
-# the REQUEST to superpose, which the browser acts on - see addFrame.
-FRAME_ALWAYS = ("pae", "pae_n", "maps", "color", "align", "allow_reflection")
-
-# ============================================================================
-# RESIDUE x RESIDUE MAPS
-# ============================================================================
-# The panel draws an N x N matrix over residues, one BYTE per cell, and PAE is
-# one of them. `per_unit` is the codec - `byte = round(value * per_unit)`,
-# clamped to 0-255 - so a map's storage domain is `0 .. 255 / per_unit`: PAE
-# is 8 bytes an Angstrom (0-31.875 A) and a probability is 255, which is 0-1
-# exactly.
-#
-# 🔴 AND THE LIMITS TRAVEL WITH THE DATA. panels/heatmap.js has this table too,
-# because it also holds the ramp and the label - but the CODEC is the one part
-# the two ends must agree on to the bit, and two tables that must agree are
-# two tables that can disagree. The browser uses the vmin/vmax that ARRIVED
-# and falls back to its own only for a map some other caller wrote by hand.
-MAP_LIMITS = {"pae": (0.0, 255.0 / 8.0), "contact": (0.0, 1.0)}
-MAP_LIMITS_DEFAULT = (0.0, 1.0)   # a probability, which most of them are
-
-
-# ============================================================================
-# THE SLOT LAYOUT, AS ONE SHAPE: {"views": [...], "count": n or None}
-# ----------------------------------------------------------------------------
-# A viewer is an ordered list of slots (src/parts/slots.js) and this is the
-# standing choice about them: which view each one shows, and how many there
-# are. Two questions, two fields, deliberately - they were ONE field for a
-# release (`small: "none"` meant both "slot 2 shows nothing" and "there is no
-# slot 2"), and a caller naming the first box kept accidentally answering the
-# second.
-#
-# 🔴 AND THE FIRST VERSION'S SHAPE STILL ARRIVES HERE. `{"big": ..., "small":
-# ...}` is in every session file and every notebook saved before the numbers,
-# and it is what load_state hands back; `small` False or "none" is `count: 1`.
-# Read, never written: what goes out is the list.
-def _normalize_slots(spec):
-    if spec is None:
-        return None
-    if isinstance(spec, dict) and ("views" in spec or "count" in spec):
-        return {"views": list(spec.get("views") or []),
-                "count": spec.get("count")}
-    if isinstance(spec, dict):
-        views, count = [], None
-        for i, key in enumerate(("big", "small")):
-            v = spec.get(key)
-            if v is False or v == "none":
-                count = i
-                views.append(None)
-            else:
-                views.append(v)
-        while views and views[-1] is None:
-            views.pop()
-        return {"views": views, "count": count}
-    if isinstance(spec, (list, tuple)):
-        return {"views": list(spec), "count": None}
-    return {"views": [spec], "count": None}
-
-
-def _map_cap(config):
-    box = config.get("heatmap") or config.get("pae") or {}
-    return max(int(box.get("size") or 300), 256)
-
-
-def _encode_map(matrix, vmin, vmax, cap):
-    """One matrix as (base64 of its bytes, how many RESIDUES it covers).
-
-    Scaled and base64'd for the reason spelled out at the PAE call site, and
-    resampled to `cap` for the reason spelled out beside it - the panel draws
-    an n x n image into a box of `pae.size` pixels, so past that the browser
-    was discarding the detail on every frame anyway. The residue count is the
-    size BEFORE the resample, because a box dragged on the plot is a range of
-    residues and the two stop being the same number.
-    """
-    arr = np.asarray(matrix, dtype=float)
-    span = (vmax - vmin) or 1.0
-    scaled = np.clip(np.round((arr - vmin) / span * 255.0),
-                     0, 255).astype(np.uint8)
-    n = int(scaled.shape[0])
-    if n > cap:
-        scaled = _downsample_square(scaled, cap)
-    return base64.b64encode(scaled.flatten().tobytes()).decode('ascii'), n
-
-
-# --- READING A SAVED MATRIX BACK -------------------------------------------
-#
-# A state file stores the PAE and every map the way a frame holds them, as
-# base64 text of the scaled bytes that _encode_map made, with the residue
-# count beside it. load_state puts that text into the frame as it is: handing
-# it to add(), which wants numbers, is how every saved PAE came to fail with
-# "could not convert string to float". The web app writes the same bytes as a
-# flat list of numbers (Array.from of its Uint8Array, src/app/session.js),
-# which is read as those bytes, as panels/heatmap.js reads it. The old
-# spelling, a nested matrix of numbers, is still read through add(), which
-# encodes it.
-
-# THE FORMAT VERSIONS load_state READS, beside a file with no version at all,
-# which is what files from before versions were recorded have. Python and the
-# web app both write "2.0"; the fields added since (pae_n, maps, align,
-# allow_reflection) are ones an older reader skips, so they did not need a new
-# number. A file of any other version is refused before the viewer changes: a
-# reader cannot know what a later format changed the meaning of, and reading
-# it as 2.0 anyway is how a file comes to be misread without a word.
-_STATE_VERSIONS = ("2.0",)
-
-
-def _saved_matrix(data, what):
-    """A saved matrix in the form a frame holds it: base64 text of its bytes.
-
-    Checked, not trusted: text that is not base64 of a square of bytes is
-    refused with ValueError naming `what`, so a damaged file fails before the
-    viewer loading it changes, not in the browser.
-    """
-    try:
-        raw = base64.b64decode(data, validate=True)
-    except ValueError as e:                    # binascii.Error is a ValueError
-        raise ValueError(f"{what} is not base64 text ({e})") from None
-    side = int(round(len(raw) ** 0.5))
-    if not raw or side * side != len(raw):
-        raise ValueError(f"{what} holds {len(raw)} bytes, which is not a square"
-                         " matrix")
-    return data
-
-
-def _is_flat(data):
-    """Is `data` a flat list of numbers, the web app's spelling of the bytes?"""
-    return (isinstance(data, list) and len(data) > 0
-            and not isinstance(data[0], (list, tuple, dict, str)))
-
-
-def _flat_bytes(data, what):
-    """The web app's flat list of a matrix's bytes, as base64 text.
-
-    Refused with ValueError naming `what` unless every entry is a whole number
-    from 0 to 255 and there is a square number of them.
-    """
-    try:
-        arr = np.asarray(data, dtype=float)
-    except (TypeError, ValueError):
-        arr = None
-    if (arr is None or arr.ndim != 1 or not np.all(np.isfinite(arr))
-            or np.any(arr != np.round(arr)) or arr.min() < 0 or arr.max() > 255):
-        raise ValueError(f"{what} is a flat list that is not bytes (whole"
-                         " numbers from 0 to 255)")
-    text = base64.b64encode(arr.astype(np.uint8).tobytes()).decode("ascii")
-    return _saved_matrix(text, what)
-
-
-def _saved_count(value, what):
-    """A saved residue count (`pae_n`, a map's `n`), as an int above zero."""
-    try:
-        n = int(value)
-    except (TypeError, ValueError, OverflowError):
-        n = None
-    if isinstance(value, bool) or n is None or n != value or n < 1:
-        raise ValueError(f"{what} must be a whole number above zero, got {value!r}")
-    return n
-
-
-def _read_saved_maps(maps):
-    """A saved frame's `maps`, as (what add() must encode, what is encoded).
-
-    An entry whose data is base64 text, or the web app's flat list of bytes,
-    is kept as it was saved, its data checked (and the list turned into text)
-    and its `n` checked by _saved_count. Any other entry, a nested matrix of
-    numbers above all, goes to add()'s `maps=`, which encodes it with its
-    options as it would for any caller.
-    """
-    if not maps:
-        return None, {}
-    if not isinstance(maps, dict):
-        raise ValueError(f"maps is a {type(maps).__name__}, not an object")
-    numeric, encoded = {}, {}
-    for key, entry in maps.items():
-        opts = entry if isinstance(entry, dict) else {"data": entry}
-        data = opts.get("data")
-        if isinstance(data, str):
-            if not data:
-                continue
-            text = _saved_matrix(data, f"map {key!r}")
-        elif _is_flat(data):
-            text = _flat_bytes(data, f"map {key!r}")
-        else:
-            numeric[key] = entry
-            continue
-        out = dict(opts)
-        out["data"] = text
-        if out.get("n"):            # 0 or absent is "unknown" to the panel too
-            out["n"] = _saved_count(out["n"], f"map {key!r}'s n")
-        encoded[key] = out
-    return numeric or None, encoded
-
+# Frame field tables, slot normalization, and residue x residue map codecs are
+# owned by py2Dmol._frame_codec and py2Dmol._scene_snapshot.
 
 _SIDECHAIN_BACKBONE = frozenset(('N', 'CA', 'C', 'O', 'OXT'))
 
@@ -928,58 +668,6 @@ def _sidechain_atoms(residue):
         out.append([nm, round(p.x, 2), round(p.y, 2), round(p.z, 2),
                     a.element.name.upper()])
     return out
-
-
-def _downsample_square(a, k):
-    """An n x n uint8 matrix as k x k, by area average. k < n.
-
-    Block boundaries are `arange(k+1) * n // k`, so the blocks differ in size
-    by at most one and none is empty - which is what lets reduceat do it in
-    two passes instead of a Python loop over a million cells.
-    """
-    n = a.shape[0]
-    bounds = (np.arange(k + 1) * n) // k
-    counts = np.diff(bounds).astype(np.float64)
-    rows = np.add.reduceat(a.astype(np.uint32), bounds[:-1], axis=0) / counts[:, None]
-    cells = np.add.reduceat(rows, bounds[:-1], axis=1) / counts[None, :]
-    return np.clip(np.round(cells), 0, 255).astype(np.uint8)
-
-
-def _strip_advanced_color(holder, advanced_color):
-    """Remove the chains and positions named in `advanced_color` from `holder`.
-
-    The caller has already parsed `chain=` / `position=` into the same shape a
-    SET would have written, with None where the colour would be - so clearing
-    reuses every bit of that parsing rather than growing a second copy of it
-    that could disagree about what a 2-tuple means.
-
-    An advanced colour that loses its last entry becomes no colour at all,
-    rather than an empty map: `{"type": "advanced", "value": {}}` is a colour
-    as far as everything downstream is concerned, and would keep the object out
-    of whatever the default colouring is.
-    """
-    existing = holder.get("color")
-    if not existing or existing.get("type") != "advanced":
-        # Nothing selective to strip: a literal or a mode is all-or-nothing
-        holder["color"] = None
-        return
-    value = existing.get("value", {})
-    for key in ("chain", "position"):
-        if key not in advanced_color:
-            continue
-        target = value.get(key)
-        if not isinstance(target, dict):
-            continue
-        for k in advanced_color[key]:
-            # ...both spellings of the key: JSON has already made ints strings
-            # in anything that has been through save_state or a round trip.
-            target.pop(k, None)
-            target.pop(str(k), None)
-            if isinstance(k, str) and k.isdigit():
-                target.pop(int(k), None)
-        if not target:
-            value.pop(key, None)
-    holder["color"] = {"type": "advanced", "value": value} if value else None
 
 
 class view:
@@ -1365,76 +1053,28 @@ class view:
         # The viewer's mode is determined by when .show() is called.
         self.objects = []                 # Store all data
         self._current_object_data = None  # List to hold frames for current object
-        self._is_live = False             # True if .show() was called *before* .add()
-        # SOMEONE ELSE IS ARRANGING THE DISPLAY - a grid, collecting viewers to
-        # lay out together. Two things follow, and they used to be spelled by
-        # setting _is_live, which meant both of them wrongly: from_pdb must not
-        # show the viewer on its own, AND add() must not emit a live update,
-        # because there is no viewer on the page yet to receive one. Grid.show()
-        # calls _mark_published() afterwards, which is when live begins.
-        self._managed = False
+        self._publisher = NotebookPublisher(persistence=bool(persistence))
         self._data_display_id = None      # For updating data cell only (not viewer)
-
-        # Track sent frames and metadata to enable true incremental updates
-        self._sent_frame_count = {}       # {"obj_name": num_frames_sent}
-        self._frame_colors_cache = {}     # kept empty for legacy callers/tests; cleared in clear()/load_state()
-        self._dirty_frame_colors = {}     # {"obj_name": set[int]} modified frame indices
-        self._sent_metadata = {}          # {"obj_name": {metadata_dict}}
-        self._live_seq = 0                # Monotonic sequence for deduplication
-        self._mailbox_handle = None       # DisplayHandle for mailbox (persistence=False)
-        self._latest_output_handle = None   # DisplayHandle of last add() for replace() updates (persistence=True)
-        self._persistence = bool(persistence)
-        # SHARE THE LIBRARY, ALWAYS. This was a flag, then gated on being able
-        # to ask the page, and both were ways of choosing the wrong answer:
-        # _can_ask_the_page only checked that eval_js EXISTS, and the ping's
-        # answer was then treated as a veto - so in Colab, where it exists and
-        # the ping went unanswered, nothing ever shared.
-        #
-        # Sharing costs nothing where it cannot help. In Jupyter every cell
-        # output lives in ONE document, so the borrower's first line - is
-        # initializePy2DmolViewer already a function - is true and it does
-        # nothing at all. In Colab the outputs are separate frames and the
-        # channel carries it, which was measured there: 440,215 bytes, 1 ms.
-        #
-        # tests/colab.py patches this to reach the unshared path.
+        self._coords = None
+        self._center = None
+        self._align = True
+        self._allow_reflection = False
+        self._plddts = None
+        self._chains = None
+        self._position_types = None
+        self._pae = None
+        self._maps = None
+        self._scatter = None
+        self._position_names = None
+        self._position_residue_numbers = None
+        self._position_elements = None
+        self._sidechain_atoms = None
+        # Share the library across notebook cells unless patched off (e.g. tests/colab.py).
         self._share_library = True
-        # THE SLAB IS THE VIEWER'S, not an object's - it is a property of the
-        # camera, and it survives switching between objects. Held as a SELECTOR
-        # rather than as two depths: the renderer refits it every frame from the
-        # residues it names, so it stays over them as the structure turns.
+        # Durable viewer-level camera/selection/panel settings.
         self._clip = None
-        self._sent_clip = False          # not None: None is a value it can take
-        # WHICH OBJECTS ARE ON SCREEN is the viewer's too, for the same reason,
-        # and it is held as an explicit list: `show_objects()` resolves "all of
-        # them" at the moment of the call, so nothing downstream has to know a
-        # second spelling. None is the default - the current object, alone.
         self._shown_objects = None
-        self._sent_shown_objects = False
-        # ...AND WHAT IS BEING LOOKED AT. The viewer's too, for the same reason
-        # the slab is: it is the camera and the drawing, not any one object.
         self._focus = None
-        self._sent_focus = False
-        # ...AND WHICH VIEW IS IN WHICH SLOT - the structure, a map, the
-        # scatter plot, one per numbered slot (src/parts/slots.js). A standing
-        # choice, so it is state and diffed like the slab rather than queued
-        # like orient().
-        # 🔴 `slots=1` IS ONE BOX, AND IT IS NOT THE DEFAULT - MEASURED.
-        # A second box is a concept this API should not make a reader hold:
-        # every view is on the tab strip over the first one, so another
-        # box is a second copy of that strip and doubles a width the caller
-        # just declared (view(size=(420, 420)) with a map is 840px of viewer
-        # without being asked). It was tried as the default and reverted:
-        # a parked panel releases its decoded matrix by design, so
-        # view(pae=True) came up with the structure alone and the PAE a tab
-        # away - which is the picture that flag exists to draw.
-        # tests/minimal_input.py said so in one line, both ways round.
-        #
-        # So it is a word you add when one box is what you want, which is
-        # what a notebook cell with its own size usually wants.
-        # A COUNT, and nothing else - which view goes where is set_slots.
-        # Two is what every shell we ship provides (the canvas box and the
-        # panel box); the ceiling is theirs rather than this file's, so the
-        # message names it.
         if not isinstance(slots, int) or isinstance(slots, bool) or slots < 1:
             raise ValueError(f"slots is how many boxes you want, 1 or more"
                              f" - not {slots!r}")
@@ -1442,356 +1082,221 @@ class view:
             raise ValueError(f"slots must be 1 or 2: the shells ship two boxes"
                              f" (the canvas and the panel), not {slots}")
         self._slots = None if slots == 2 else {"views": [], "count": slots}
-        self._sent_slots = False
-        # ...AND WHICH RESIDUES SHOW THEIR SIDE CHAINS, as an ordered list of
-        # requests rather than a resolved set. show/hide are RELATIVE verbs -
-        # they add to and subtract from what is drawn now - so the state is
-        # the sequence, and replaying it in order is what reproduces it. Only
-        # the ones past the watermark are sent on the live path; the static
-        # payload carries the whole list, which is why a reopened notebook
-        # comes back with the same side chains out.
         self._sidechains = []
-        self._sent_sidechains = 0
-        # ...AND THE PLUGINS' PAYLOADS, keyed by plugin name. VIEWER-level, never
-        # on an object: see the note above register_plugin. {} for a viewer that
-        # uses none, and then nothing about plugins is written anywhere.
         self._plugins = {}
-        # ...and what of them the PAGE has: the payloads as last sent, and the
-        # plugins whose JavaScript is on it. The live path sends the difference,
-        # so an option changed after show() reaches the viewer without re-sending
-        # a payload that may be a whole isosurface.
-        self._sent_plugins = {}
-        self._sent_plugin_sources = {}
-        # ...AND WHETHER THE PAYLOAD CARRIES SIDE-CHAIN ATOMS. Read by
-        # _parse_model, the only thing that can collect them, and a VIEWER-wide
-        # setting rather than a per-load one: the table is per FRAME with no
-        # inheritance (see _resolvedFrame), so a viewer holding some frames
-        # with side chains and some without would make them appear and vanish
-        # as the reader steps through.
         self._capture_sidechains = bool(sidechains)
-        # AND THE ORIENTATION IS AN ACTION, NOT A STATE. The other two are
-        # compared against what was last sent and skipped when unchanged; the
-        # same orient() asked for twice means fly there twice, so it is queued
-        # and cleared on send rather than diffed.
         self._orient_request = None
 
+    @property
+    def _is_live(self):
+        return self._publisher.is_live
+
+    @_is_live.setter
+    def _is_live(self, value):
+        self._publisher.is_live = bool(value)
+
+    @property
+    def _managed(self):
+        return self._publisher.managed
+
+    @_managed.setter
+    def _managed(self, value):
+        self._publisher.managed = bool(value)
+
+    @property
+    def _live_seq(self):
+        return self._publisher.seq
+
+    @_live_seq.setter
+    def _live_seq(self, value):
+        self._publisher.seq = int(value)
+
+    @property
+    def _mailbox_handle(self):
+        return self._publisher.mailbox_handle
+
+    @_mailbox_handle.setter
+    def _mailbox_handle(self, value):
+        self._publisher.mailbox_handle = value
+
+    @property
+    def _latest_output_handle(self):
+        return self._publisher.latest_output_handle
+
+    @_latest_output_handle.setter
+    def _latest_output_handle(self, value):
+        self._publisher.latest_output_handle = value
+
+    @property
+    def _persistence(self):
+        return self._publisher.persistence
+
+    @_persistence.setter
+    def _persistence(self, value):
+        self._publisher.persistence = bool(value)
+
+    @property
+    def _sent_frame_count(self):
+        return self._publisher.sent_frame_count
+
+    @_sent_frame_count.setter
+    def _sent_frame_count(self, value):
+        self._publisher.sent_frame_count = value
+
+    @property
+    def _frame_colors_cache(self):
+        return self._publisher.frame_colors_cache
+
+    @_frame_colors_cache.setter
+    def _frame_colors_cache(self, value):
+        self._publisher.frame_colors_cache = value
+
+    @property
+    def _dirty_frame_colors(self):
+        return self._publisher.dirty_frame_colors
+
+    @_dirty_frame_colors.setter
+    def _dirty_frame_colors(self, value):
+        self._publisher.dirty_frame_colors = value
+
+    @property
+    def _sent_metadata(self):
+        return self._publisher.sent_metadata
+
+    @_sent_metadata.setter
+    def _sent_metadata(self, value):
+        self._publisher.sent_metadata = value
+
+    @property
+    def _sent_clip(self):
+        return self._publisher.sent_clip
+
+    @_sent_clip.setter
+    def _sent_clip(self, value):
+        self._publisher.sent_clip = value
+
+    @property
+    def _sent_shown_objects(self):
+        return self._publisher.sent_shown_objects
+
+    @_sent_shown_objects.setter
+    def _sent_shown_objects(self, value):
+        self._publisher.sent_shown_objects = value
+
+    @property
+    def _sent_focus(self):
+        return self._publisher.sent_focus
+
+    @_sent_focus.setter
+    def _sent_focus(self, value):
+        self._publisher.sent_focus = value
+
+    @property
+    def _sent_sidechains(self):
+        return self._publisher.sent_sidechains
+
+    @_sent_sidechains.setter
+    def _sent_sidechains(self, value):
+        self._publisher.sent_sidechains = int(value)
+
+    @property
+    def _sent_slots(self):
+        return self._publisher.sent_slots
+
+    @_sent_slots.setter
+    def _sent_slots(self, value):
+        self._publisher.sent_slots = value
+
+    @property
+    def _sent_plugins(self):
+        return self._publisher.sent_plugins
+
+    @_sent_plugins.setter
+    def _sent_plugins(self, value):
+        self._publisher.sent_plugins = value
+
+    @property
+    def _sent_plugin_sources(self):
+        return self._publisher.sent_plugin_sources
+
+    @_sent_plugin_sources.setter
+    def _sent_plugin_sources(self, value):
+        self._publisher.sent_plugin_sources = value
+
+    def _apply_frame_state(self, state_attrs: Dict[str, Any]) -> None:
+        """Store raw input attributes produced by ``_normalize_frame_input``."""
+        for attr, val in state_attrs.items():
+            setattr(self, attr, val)
+
+    def _emit_publish_op(self, op) -> None:
+        """Forward a prepared ``PublishOperation`` through ``_emit_to_output``."""
+        self._emit_to_output(
+            op.html_content,
+            payload_json=op.payload_json,
+            update_last_add=op.update_last_add,
+            carries_frames=op.carries_frames,
+            seq=op.seq,
+        )
 
     def _emit_to_output(self, html_content: str, payload_json: Optional[str] = None, update_last_add: bool = False,
                         carries_frames: bool = True, seq: Optional[int] = None) -> None:
-        """
-        Emit HTML to output based on persistence mode.
-
-        Uses DisplayHandle.update() throughout for safety and simplicity.
-
-        Args:
-            html_content (str): HTML content to emit (usually JavaScript)
-            payload_json (str, optional): JSON payload for mailbox mode
-            update_last_add (bool): If True, this is a replace() operation
-            carries_frames (bool): False for an update with no new frame (a
-                colour, a plugin payload). It gets a cell of its own and is NOT
-                the cell a later replace() overwrites - that would delete it,
-                and a reopened notebook would replay the frame without it.
-
-        Behavior:
-            persistence=True + add():
-                - display() → creates NEW cell, stores handle
-            
-            persistence=True + replace():
-                - handle.update() → updates last add() cell
-
-            persistence=False (both add/replace):
-                - First time: display() → creates mailbox, stores handle
-                - Subsequent: handle.update() → updates mailbox
-
-        Note: Using handles instead of display_id strings prevents accidentally
-        updating the wrong cell.
-        """
+        """Emit HTML/JSON payload to the active notebook display handle."""
         viewer_id = self.config["viewer_id"]
-        
-        if self._persistence:
-            if update_last_add and self._latest_output_handle:
-                # Replace mode: Update existing add() output
-                self._latest_output_handle.update(HTML(html_content))
-            else:
-                # Add mode: Create new output with display_id and store handle
-                display_id = f"py2dmol_add_{viewer_id}_{self._live_seq}"
-                handle = display(HTML(html_content), display_id=display_id)
-                if carries_frames:
-                    self._latest_output_handle = handle
-                self._live_seq += 1  # Increment for next unique display_id
-        else:
-            # Mailbox mode: Use handle.update() for all operations
-            seq_attr = f' data-seq="{seq}"' if seq is not None else ""
-            if not self._mailbox_handle:
-                # First time: create mailbox with display_id and store handle
-                display_id = f"py2dmol_mailbox_{viewer_id}"
-                if payload_json:
-                    mailbox_html = (
-                        f'<script id="py2dmol_live_{viewer_id}" type="application/json"{seq_attr} style="display:none">{payload_json}</script>'
-                        f'{html_content}'
-                    )
-                else:
-                    mailbox_html = html_content
-                self._mailbox_handle = display(HTML(mailbox_html), display_id=display_id)
-            else:
-                # Update existing mailbox
-                if payload_json:
-                    mailbox_html = (
-                        f'<script id="py2dmol_live_{viewer_id}" type="application/json"{seq_attr} style="display:none">{payload_json}</script>'
-                        f'{html_content}'
-                    )
-                else:
-                    mailbox_html = html_content
-                self._mailbox_handle.update(HTML(mailbox_html))
+        self._publisher.emit_to_output(
+            viewer_id,
+            html_content,
+            payload_json=payload_json,
+            update_last_add=update_last_add,
+            carries_frames=carries_frames,
+            seq=seq,
+            display_fn=display,
+            html_cls=HTML,
+        )
 
     def _get_data_dict(self):
-        """
-        Serializes the current coordinate state to a dict, omitting
-        any attributes that are None.
-        """
-        payload = {}
-        
-        # Coords are mandatory
-        if self._coords is not None:
-            payload["coords"] = np.round(self._coords, 2).tolist()
-        else:
-            # If there are no coordinates, return an empty dict
+        """Serialize current raw coordinate/annotation state into a frame dict."""
+        if self._coords is None:
             return {}
-
-        # ...and how the browser should place it: superpose on the previous
-        # frame, and whether a mirrored fit is acceptable. Only when asked, so a
-        # single-frame object carries neither.
-        if getattr(self, "_align", False):
-            payload["align"] = True
-            if getattr(self, "_allow_reflection", False):
-                payload["allow_reflection"] = True
-
-        # Optional attributes
-        if self._plddts is not None:
-            payload["plddts"] = np.round(self._plddts, 0).astype(int).tolist()
-
-        if self._chains is not None:
-            payload["chains"] = list(self._chains)
-
-        if self._position_types is not None:
-            payload["position_types"] = list(self._position_types)
-
-        if self._pae is not None:
-            # SCALED TO 0-255 (x8), then BASE64. The scaling is the panel's own
-            # storage - panels/heatmap.js keeps a Uint8Array at 1/8 A and its colour
-            # map divides by 8 - and it was chosen against a list of floats,
-            # which it does beat. Against JSON TEXT it is the wrong way round:
-            # multiplying by eight costs a DIGIT PER VALUE, and a PAE is N^2 of
-            # them.
-            #
-            # Measured on AF-Q5VSL9 (837x837, 700,569 values), which is 72% of
-            # the demo notebook on its own:
-            #
-            #   list of ints, ", " separators   3,048 KB   (what shipped)
-            #   ...compact separators           2,364 KB
-            #   ...as 0-31 instead of 0-248     1,732 KB
-            #   base64 of the bytes               912 KB
-            #
-            # A base64 string is also exactly what the panel wants: one atob
-            # and it has its Uint8Array, where a list of a million numbers has
-            # to be walked. The three forms setData already took - a nested
-            # list of floats, a flat list of scaled ints, a Uint8Array - all
-            # still work, so an older payload still draws.
-            cap = _map_cap(self.config)
-            payload["pae"], payload["pae_n"] = _encode_map(
-                self._pae, *MAP_LIMITS["pae"], cap)
-
-        # ...and every OTHER map of the same shape. Same codec, same cap, and
-        # each carries the per_unit it was encoded with - see MAP_PER_UNIT.
-        if self._maps:
-            cap = _map_cap(self.config)
-            packed = {}
-            for key, (m, opts) in self._maps.items():
-                if m is None:
-                    continue
-                lo, hi = MAP_LIMITS.get(key, MAP_LIMITS_DEFAULT)
-                if opts.get("vmin") is not None:
-                    lo = float(opts["vmin"])
-                if opts.get("vmax") is not None:
-                    hi = float(opts["vmax"])
-                data, n = _encode_map(m, lo, hi, cap)
-                entry = {"data": data, "n": n, "vmin": lo, "vmax": hi}
-                # ...and what it should LOOK like, which the panel cannot
-                # guess: colour stops and the name on its tab. Sent only when
-                # asked for, so a map that says nothing takes the built-in
-                # scale for its key (or the generic grey for a key the panel
-                # has never heard of).
-                if opts.get("colors"):
-                    entry["colors"] = opts["colors"]
-                for ax in ("xlabel", "ylabel"):
-                    if opts.get(ax) is not None:
-                        entry[ax] = str(opts[ax])
-                # ...and the chain layout the MATRIX was built for, which is a
-                # different question from the one the drawn structure answers:
-                # a map can be on screen beside an object of another length.
-                # Per RESIDUE, like `chains` itself - the panel crosses to
-                # cells with residueToCell, so a resampled matrix still rules
-                # its boundaries in the right places.
-                if opts.get("chains"):
-                    entry["chains"] = [str(c) for c in opts["chains"]]
-                packed[key] = entry
-            if packed:
-                payload["maps"] = packed
-
-        if self._scatter is not None:
-            payload["scatter"] = self._scatter  # Already in [x, y] format
-
-        if self._position_names is not None:
-            payload["position_names"] = list(self._position_names)
-
-        if self._position_residue_numbers is not None:
-            payload["residue_numbers"] = list(self._position_residue_numbers)
-
-        # A LIGAND ATOM'S OWN NAME AND ELEMENT. Every other position stands for
-        # a whole residue - its alpha carbon, its C4' - and has neither; these
-        # are what colour-by-element reads for a ligand.
-        if self._position_elements is not None:
-            payload["position_elements"] = list(self._position_elements)
-
-        if self._sidechain_atoms:
-            payload["sidechain_atoms"] = self._sidechain_atoms
-
-        return payload
+        frame, _ = _normalize_frame_input(
+            self._coords,
+            plddts=self._plddts,
+            chains=self._chains,
+            position_types=self._position_types,
+            pae=self._pae,
+            scatter=self._scatter,
+            align=getattr(self, "_align", False),
+            position_names=self._position_names,
+            residue_numbers=self._position_residue_numbers,
+            allow_reflection=getattr(self, "_allow_reflection", False),
+            position_elements=self._position_elements,
+            sidechain_atoms=self._sidechain_atoms,
+            maps={k: {"data": m, **opts} for k, (m, opts) in self._maps.items()} if self._maps else None,
+            config=self.config,
+        )
+        frame.pop("name", None)
+        return frame
 
     def _update(self, coords, plddts=None, chains=None, position_types=None, pae=None, scatter=None, align=True, position_names=None, residue_numbers=None, atom_types=None, allow_reflection=False, position_elements=None, sidechain_atoms=None, maps=None):
-      """
-      Updates the internal state with new data. Coordinates are kept in original space.
-      The viewing angle is chosen in the browser, not here.
-      The 'align' parameter controls whether subsequent frames are aligned to the first frame.
-
-      Args:
-          residue_numbers: PDB residue sequence numbers (resSeq), one per position.
-                           For ligands, multiple positions may share the same residue number.
-          atom_types: Backward compatibility alias for position_types (deprecated).
-          align: If True, subsequent frames are aligned to the first frame.
-                 Best view is ALWAYS computed for first frame regardless of this parameter.
-
-      """
-      # Backward compatibility: support atom_types as alias for position_types
-      if atom_types is not None and position_types is None:
-          position_types = atom_types
-
-      # --- Coordinate Alignment ---
-      #
-      # NOT DONE HERE ANY MORE. Superposing each frame on the one before it is
-      # Kabsch, and src/io/math.js has had a Kabsch since numeric.js was dropped -
-      # so this ran a second implementation in numpy, on the way into a payload,
-      # to produce coordinates the browser could have produced itself.
-      #
-      # addFrame in src/core/mol.js does it now, which is also the one funnel a
-      # streamed frame arrives through. What travels is the REQUEST - align and
-      # allow_reflection, per frame, exactly as they were passed to add().
-      #
-      # The viewing angle went the same way one commit earlier; see the note
-      # where best_view used to be.
-      self._coords = coords
-      self._align = bool(align)
-      self._allow_reflection = bool(allow_reflection)
-      
-      # --- Store Provided Data (or None) ---
-      self._plddts = plddts
-      self._chains = chains
-      self._position_types = position_types
-
-      # Normalize PAE to a 2D numpy float array so arithmetic in _get_data_dict
-      # works correctly regardless of whether the caller passed a list-of-lists,
-      # a plain list, or an ndarray.
-      if pae is not None:
-          pae_arr = np.asarray(pae, dtype=float)
-          if pae_arr.ndim == 2:
-              self._pae = pae_arr
-          else:
-              print(f"Warning: PAE must be a 2D matrix, got shape {pae_arr.shape}. "
-                    "Did you pass `paes=data['pae']` instead of `paes=[data['pae']]`? Ignoring PAE.")
-              self._pae = None
-      else:
-          self._pae = None
-
-      # ...and every other residue x residue map, by name. Same shape as the
-      # PAE and the same panel draws them; `maps={"contact": m}` is the door.
-      # A map whose name is `pae` is the PAE - one field, not two, so the two
-      # spellings cannot disagree about which matrix is on the PAE tab.
-      if maps:
-          normalized = {}
-          for key, m in maps.items():
-              if m is None:
-                  continue
-              # A MAP MAY DESCRIBE ITSELF. matplotlib's vocabulary, because
-              # that is where this library's readers live:
-              #
-              #   {"data": m, "vmin": 0, "vmax": 30,
-              #    "colors": ["#0000ff", "#ffffff", "#ff0000"],
-              #    "xlabel": "Scored position"}
-              #
-              # `vmin`/`vmax` are the value bounds the bytes are encoded
-              # against; `colors` is a list of stops, evenly spaced or each
-              # given a position (`[[0, "#00f"], [0.5, "#fff"], [1, "#f00"]]`);
-              # `xlabel`/`ylabel` caption the axes. All of them beat the
-              # built-in scale for the key, so `pae` and `contact` can be
-              # restyled without touching panels/heatmap.js, and a key the
-              # panel has never heard of can look like anything.
-              #
-              # A bare matrix takes the defaults for its name (MAP_LIMITS),
-              # which is a probability for anything the table does not know.
-              opts = {}
-              if isinstance(m, dict):
-                  opts = {k: m.get(k) for k in
-                          ("vmin", "vmax", "colors", "xlabel", "ylabel",
-                           "chains")}
-                  m = m.get("data")
-                  if m is None:
-                      continue
-              arr = np.asarray(m, dtype=float)
-              if arr.ndim != 2 or arr.shape[0] != arr.shape[1]:
-                  print(f"Warning: map '{key}' must be a square 2D matrix, got "
-                        f"shape {arr.shape}. Ignoring it.")
-                  continue
-              # 🔴 `maps={"pae": ...}` IS A FULL MAP ENTRY, NOT A SHORTCUT TO
-              # `pae=`. It used to be diverted into self._pae so the two
-              # spellings could not disagree - which also threw away the
-              # vmin/vmax/colors/labels that came with it, i.e. exactly the
-              # reason someone would write it that way. Both may now be set;
-              # mapsOfFrame in panels/heatmap.js gives `maps.pae` precedence
-              # over `frame.pae`, so which one wins is stated in one place.
-              normalized[key] = (arr, opts)
-          self._maps = normalized or None
-      else:
-          self._maps = None
-
-      self._scatter = scatter
-      self._position_names = position_names
-      self._position_residue_numbers = residue_numbers
-      self._position_elements = position_elements
-      self._sidechain_atoms = sidechain_atoms
-
-      # --- Final Safety Check (ensure arrays match coord length if provided) ---
-      n_positions = self._coords.shape[0]
-      
-      if self._plddts is not None and len(self._plddts) != n_positions:
-          print(f"Warning: pLDDT length mismatch. Ignoring pLDDTs for this frame.")
-          self._plddts = None
-      if self._chains is not None and len(self._chains) != n_positions:
-          print(f"Warning: Chains length mismatch. Ignoring chains for this frame.")
-          self._chains = None
-      if self._position_types is not None and len(self._position_types) != n_positions:
-          print(f"Warning: Position types length mismatch. Ignoring position types for this frame.")
-          self._position_types = None
-      if self._position_names is not None and len(self._position_names) != n_positions:
-          print(f"Warning: Position names length mismatch. Ignoring position names for this frame.")
-          self._position_names = None
-      if self._position_residue_numbers is not None and len(self._position_residue_numbers) != n_positions:
-          print(f"Warning: Residue numbers length mismatch. Ignoring residue numbers for this frame.")
-          self._position_residue_numbers = None
-      for attr, label in (("_position_elements", "Elements"),):
-          value = getattr(self, attr)
-          if value is not None and len(value) != n_positions:
-              print(f"Warning: {label} length mismatch. Ignoring {label.lower()} for this frame.")
-              setattr(self, attr, None)
+        """Normalize raw input for one frame via the frame codec."""
+        frame, state_attrs = _normalize_frame_input(
+            coords,
+            plddts=plddts,
+            chains=chains,
+            position_types=position_types,
+            pae=pae,
+            scatter=scatter,
+            align=align,
+            position_names=position_names,
+            residue_numbers=residue_numbers,
+            atom_types=atom_types,
+            allow_reflection=allow_reflection,
+            position_elements=position_elements,
+            sidechain_atoms=sidechain_atoms,
+            maps=maps,
+            config=self.config,
+        )
+        self._apply_frame_state(state_attrs)
+        return frame
 
     def _find_object_by_name(self, name):
         """Find and return object by name, or None if not found."""
@@ -1802,411 +1307,42 @@ class view:
 
     def _object_metadata(self, obj: Dict[str, Any]) -> Dict[str, Any]:
         """Collect per-object metadata fields for incremental tracking and diffing."""
-        frames = obj.get("frames", [])
-        current_metadata = {}
-        if obj.get("color") is not None:
-            current_metadata["color"] = obj["color"]
-        if obj.get("contacts") is not None:
-            current_metadata["contacts"] = obj["contacts"]
-        if obj.get("bonds") is not None:
-            current_metadata["bonds"] = obj["bonds"]
-        # set_sse() writes this and then asks for a broadcast, so it has to
-        # travel with the other per-object metadata or the call did nothing
-        # in live mode. Keys are stringified for JSON, as in the static path.
-        if obj.get("sse"):
-            current_metadata["sse"] = {
-                str(k): v for k, v in obj["sse"].items()
-            }
-        if obj.get("pairs"):
-            current_metadata["pairs"] = {
-                str(k): v for k, v in obj["pairs"].items()
-            }
-        # ...and the ghosting, which is the same kind of thing by the same
-        # argument: a map keyed by position index, set by set_opacity, and
-        # useless anywhere but against this object.
-        if obj.get("opacity"):
-            current_metadata["opacity"] = {
-                str(k): v for k, v in obj["opacity"].items()
-            }
-        # Frame-level colour updates on already-sent frames travel as a sparse
-        # patch (`frame_colors_patch`) built from `_dirty_frame_colors` in
-        # `_send_incremental_update()`, rather than scanning and deep-copying
-        # every coloured frame on every append.
-        # ...and what this object does when the timeline runs past its
-        # last frame (set_frame_policy). It decides which FRAME of this
-        # object a timeline position resolves to, so it has to travel with
-        # the rest or the call did nothing in live mode.
-        if obj.get("frame_policy") is not None:
-            current_metadata["frame_policy"] = obj["frame_policy"]
-        if obj.get("scatter_config") is not None:
-            current_metadata["scatter_config"] = obj["scatter_config"]
-        if obj.get("rotation_matrix") is not None:
-            current_metadata["rotation_matrix"] = obj["rotation_matrix"]
-        if obj.get("center") is not None:
-            current_metadata["center"] = obj["center"]
-        return current_metadata
+        return _collect_object_metadata(obj)
 
     def _live_post_js(self, op: str, args_js: str) -> str:
-        """The JavaScript that carries one live update to the viewer's iframe.
-
-        BroadcastChannel does not retain, so a post made before the viewer's
-        iframe opened its channel is gone. On a notebook reopen every output
-        iframe loads at once and an update cell - a kilobyte - routinely beats
-        the viewer's half megabyte, which is how a reopened live session came
-        back empty. So the viewer announces itself with viewerReady and what
-        the cells hold is posted again on hearing it.
-
-        🔴 ONE CHANNEL PER VIEWER PER DOCUMENT, NOT ONE PER add(). Each update
-        used to open its own channel and keep it alive with a listener, so a
-        document running these scripts held one open channel - and that
-        update's frames - for every add() ever made, and BroadcastChannel
-        delivers each post to every OTHER open channel of the same name, so
-        add() number n paid for the n-1 before it. A sampler streaming tens of
-        thousands of frames (the ProteinEBM notebook) is exactly that.
-        `window.__py2dmolTx[vid]` is the one channel, and `held` is what it
-        replays: with persistence=False only the latest update - the mailbox
-        is one cell, overwritten, so a reopen can replay nothing older - and
-        with persistence=True every update, each being its own cell.
-        """
-        keep_all = "true" if self._persistence else "false"
-        return (
-            'try{const T=(window.__py2dmolTx=window.__py2dmolTx||{});let t=T[vid];'
-            'if(!t){t=T[vid]={ch:new BroadcastChannel("py2dmol_"+vid),held:new Map()};'
-            'const tt=t;t.ch.onmessage=(e)=>{if(e.data&&e.data.operation==="viewerReady"){'
-            'for(const k of [...tt.held.keys()].sort((a,b)=>a-b))tt.ch.postMessage(tt.held.get(k));}};}'
-            f'const msg={{operation:"{op}",args:{args_js},seq:p.seq}};'
-            f'if(!{keep_all})t.held.clear();t.held.set(p.seq,msg);t.ch.postMessage(msg);'
-            '}catch(e){}'
-        )
+        """Build the BroadcastChannel JS snippet for a live update."""
+        return self._publisher.live_post_js(op, args_js)
 
     def _send_incremental_update(self) -> None:
-        """
-        Send incremental state update to viewer (for add() operations).
-
-        Called by: add() method when in live mode (_is_live=True)
-
-        Behavior:
-            - persistence=True: Creates NEW output cell using display()
-            - persistence=False: Updates SAME mailbox cell using update_display()
-
-        Data Sent:
-            - NEW frames that haven't been sent yet (tracked via _sent_frame_count)
-            - CHANGED metadata only (color, contacts, bonds, rotation, center)
-
-        Frame Accumulation: YES - frames always append to trajectory
-
-        Output Management:
-            persistence=True:
-                - Calls display(HTML(...))
-                - Stores returned DisplayHandle in _latest_output_handle
-                - Creates visible output cell in notebook
-                - Each call creates a new cell
-
-            persistence=False:
-                - Calls handle.update() on _mailbox_handle
-                - Updates the single "mailbox" cell
-                - Ephemeral output (doesn't bloat notebook)
-
-        JavaScript Handler: handleIncrementalStateUpdate()
-
-        Flow:
-            add() → _send_incremental_update() 
-                ↓
-                persistence=True? → display() → NEW cell → store handle
-                persistence=False? → update_display() → SAME mailbox cell
-                ↓
-                JavaScript receives → appends frames to trajectory
-
-        See Also:
-            _send_replace_update(): For replace() operations
-            handleIncrementalStateUpdate (core/mol.js): JavaScript handler
-        """
-        if not self._is_live:
-            return
-
-        viewer_id = self.config["viewer_id"]
-
-        # Track new frames and changed metadata to send
-        new_frames_by_object = {}
-        changed_metadata_by_object = {}
-
-        for obj in self.objects:
-            obj_name = obj.get("name", "")
-            if not obj_name:
-                continue
-
-            frames = obj.get("frames", [])
-            total_frame_count = len(frames)
-
-            # Determine which frames are new (not yet sent)
-            frames_already_sent = self._sent_frame_count.get(obj_name, 0)
-
-            if total_frame_count > frames_already_sent:
-                # Extract only the new frames using slice
-                new_frames = frames[frames_already_sent:]
-                new_frames_by_object[obj_name] = new_frames
-
-                # Update tracking: mark these frames as sent
-                self._sent_frame_count[obj_name] = total_frame_count
-
-            # Collect current metadata for this object
-            current_metadata = self._object_metadata(obj)
-
-            # Determine which metadata fields have changed.
-            #
-            # A FIELD THAT WENT AWAY IS A CHANGE TOO, and it was the one case
-            # this could not express. current_metadata is built from the fields
-            # that are NOT None, so a colour taken off, a contact list emptied
-            # or an SSE override cleared simply stopped appearing - it was never
-            # unequal to anything, never packed, and the viewer kept showing it
-            # for the life of the session. The whole block was skipped outright
-            # when the last field went, because `if current_metadata:` is false
-            # for an empty dict, which is exactly the moment there is most to
-            # say. Removals travel as an explicit None; the JS applier reads the
-            # KEY rather than the value's truth, so null means clear and absent
-            # means leave alone.
-            previously_sent_metadata = self._sent_metadata.get(obj_name, {})
-            changed_metadata_fields = {}
-
-            for field_name, field_value in current_metadata.items():
-                # Include if new or changed
-                if field_name not in previously_sent_metadata or previously_sent_metadata[field_name] != field_value:
-                    changed_metadata_fields[field_name] = field_value
-            for field_name in previously_sent_metadata:
-                if field_name not in current_metadata:
-                    changed_metadata_fields[field_name] = None
-
-            if changed_metadata_fields:
-                # Update tracking: mark this metadata as sent (deep copy to avoid aliasing)
-                self._sent_metadata[obj_name] = copy.deepcopy(current_metadata)
-
-            dirty_indices = self._dirty_frame_colors.pop(obj_name, None)
-            if dirty_indices:
-                # New frames (>= frames_already_sent) carry their own color in
-                # new_frames; only already-delivered frames need a patch.
-                patch = {
-                    str(i): frames[i].get("color", None)
-                    for i in sorted(dirty_indices)
-                    if 0 <= i < frames_already_sent
-                }
-                if patch:
-                    changed_metadata_fields["frame_colors_patch"] = patch
-
-            if changed_metadata_fields:
-                changed_metadata_by_object[obj_name] = changed_metadata_fields
-
-        # ...AND WHAT BELONGS TO THE VIEWER RATHER THAN TO AN OBJECT. The slab
-        # is the camera's: it survives switching objects, so it cannot travel in
-        # a map keyed by object name. `False` is the unsent marker because None
-        # is a value clip can take - it is how the slab is turned off.
-        viewer_block = None
-        if self._clip != self._sent_clip:
-            viewer_block = {"clip": self._clip}
-            self._sent_clip = copy.deepcopy(self._clip)
-        # `multi=True` IS A STANDING INSTRUCTION, not a list. It means every
-        # object including the ones not added yet, so it is re-resolved here as
-        # well as in _display_viewer - otherwise a viewer opened with the flag
-        # showed the objects that existed at show() time and quietly stopped
-        # accepting new ones. show_objects(names) clears the flag; the diff
-        # below is what keeps this from emitting when nothing has changed.
-        if self.config.get("multi"):
-            self._shown_objects = [o["name"] for o in self.objects]
-        if self._shown_objects != self._sent_shown_objects:
-            viewer_block = viewer_block or {}
-            viewer_block["shown_objects"] = self._shown_objects
-            self._sent_shown_objects = copy.deepcopy(self._shown_objects)
-        if self._focus != self._sent_focus:
-            viewer_block = viewer_block or {}
-            viewer_block["focus"] = self._focus
-            self._sent_focus = copy.deepcopy(self._focus)
-        if len(self._sidechains) > self._sent_sidechains:
-            viewer_block = viewer_block or {}
-            viewer_block["sidechains"] = self._sidechains[self._sent_sidechains:]
-            self._sent_sidechains = len(self._sidechains)
-        if self._slots != self._sent_slots:
-            viewer_block = viewer_block or {}
-            viewer_block["slots"] = self._slots
-            self._sent_slots = copy.deepcopy(self._slots)
-        if self._orient_request is not None:
-            viewer_block = viewer_block or {}
-            viewer_block["orient"] = self._orient_request
-            self._orient_request = None
-        plugin_block = self._plugin_delta()
-        if plugin_block:
-            viewer_block = viewer_block or {}
-            viewer_block["plugins"] = plugin_block
-
-        # Skip update if nothing new to send
-        if (not new_frames_by_object and not changed_metadata_by_object
-                and viewer_block is None):
-            return
-
-        # Increment sequence for delivery
-        self._live_seq += 1
-        payload = {
-            "seq": self._live_seq,
-            "frames": new_frames_by_object,
-            "meta": changed_metadata_by_object,
-            "viewer": viewer_block
-        }
-
-        # Every `<` escaped (valid inside a JSON string, the only place one can
-        # be): a plugin payload is the caller's text and may hold `</script>`,
-        # which would end the element this is inlined into.
-        payload_json = json.dumps(payload, separators=(',', ':')).replace('<', '\\u003c')
-
-        update_js = (
-            f'(function(){{'
-            f'const p={payload_json};'
-            f'const f=p.frames||p.new_frames||{{}};'
-            f'const m=p.meta||p.changed_meta||{{}};'
-            f'const vw=p.viewer||null;'
-            f'const vid="{viewer_id}";'
-            # ...AND ANSWER A LATER ANNOUNCEMENT - see _live_post_js.
-            + self._live_post_js(OP_INCREMENTAL_UPDATE, "[f,m,vw]") +
-            f'if(window.py2dmol_viewers&&window.py2dmol_viewers[vid]){{window.py2dmol_viewers[vid].handleIncrementalStateUpdate(f,m,p.seq,vw);}}'
-            f'}})();'
+        """Send an ordered incremental update or metadata patch to live viewers."""
+        self._publisher.publish_incremental(
+            self,
+            objects=self.objects,
+            plugin_sources=_PLUGIN_SOURCES,
+            emit_fn=self._emit_publish_op,
         )
-
-        # Emit to output using helper
-        html_script = f'<script style="display:none">{update_js}</script>'
-        self._emit_to_output(html_script, payload_json=payload_json, update_last_add=False,
-                             carries_frames=bool(new_frames_by_object), seq=payload["seq"])
 
     def _send_replace_update(self, object_name: str, frame_data: Dict[str, Any], meta: Dict[str, Any]) -> None:
-        """
-        Send replace-frame message to viewer (for replace() operations).
-
-        Called by: replace() method when in live mode (_is_live=True)
-
-        Behavior:
-            persistence=True:
-                - Updates LAST add() output cell using handle.update()
-                - JavaScript replaces LAST frame only → builds trajectory
-            
-            persistence=False:
-                - Updates mailbox cell using update_display()
-                - JavaScript replaces LAST frame only (same as persistence=True)
-
-        Args:
-            object_name: Name of object to update
-            frame_data: Frame data (coords, plddts, etc.)
-            meta: Metadata (color, contacts, bonds, scatter_config)
-
-        Payload includes:
-            - 'persistence' flag sent to JavaScript
-            - Determines replace behavior in handleReplaceFrame()
-
-        Flow:
-            replace() → _send_replace_update()
-                ↓
-                persistence=True? → handle.update() → update last cell
-                persistence=False? → update_display() → update mailbox
-                ↓
-                JavaScript adapts behavior based on persistence flag
-
-        See Also:
-            _send_incremental_update(): For add() operations
-            handleReplaceFrame (core/mol.js): JavaScript handler
-        """
-        if not self._is_live:
-            return
-
-        viewer_id = self.config["viewer_id"]
-
-        # Increment sequence for delivery
-        self._live_seq += 1
-        payload = {
-            "seq": self._live_seq,
-            "frame": frame_data,
-            "meta": meta or {},
-            "object": object_name
-        }
-
-        payload_json = json.dumps(payload, separators=(',', ':')).replace('<', '\\u003c')
-
-        update_js = (
-            f'(function(){{'
-            f'const p={payload_json};'
-            f'const obj=p.object||"{object_name}";'
-            f'const f=p.frame||{{}};'
-            f'const m=p.meta||{{}};'
-            f'const vid="{viewer_id}";'
-            # ...and answers viewerReady the same way - see the note in
-            # _send_incremental_update above.
-            + self._live_post_js(OP_REPLACE_FRAME, "[f,m,obj]") +
-            f'if(window.py2dmol_viewers&&window.py2dmol_viewers[vid]){{window.py2dmol_viewers[vid].handleReplaceFrame(f,m,obj,p.seq);}}'
-            f'}})();'
+        """Send a replace-last update for ``object_name`` when live."""
+        self._publisher.publish_replace_last(
+            self,
+            object_name,
+            self._find_object_by_name(object_name),
+            frame_data,
+            meta,
+            mutate_target=False,
+            emit_fn=self._emit_publish_op,
         )
 
-        # Emit to output using helper
-        html_script = f'<script style="display:none">{update_js}</script>'
-        self._emit_to_output(html_script, payload_json=payload_json, update_last_add=True,
-                             seq=payload["seq"])
-
-
     def _any_frame_has_map(self):
-        """Does anything added so far carry a matrix the panel could draw?
-
-        `maps` is the current spelling and `pae` the old one; a frame can
-        carry either, and `mapsOfFrame` in the panel folds them together.
-        Cheap: it stops at the first one rather than walking a trajectory.
-        """
-        for obj in self.objects:
-            for frame in obj.get("frames", []):
-                if frame.get("maps") or frame.get("pae") is not None:
-                    return True
-        return False
+        """Return True if any added frame holds ``maps`` or ``pae``."""
+        return _snapshot_any_frame_has_map(self.objects)
 
     def _sync_viewer_settings_to_config(self, *, mark_sent=False):
         """Sync viewer-level settings into self.config before rendering or saving."""
-        # THE SLAB, WHICH IS THE VIEWER'S. It rides in the config rather
-        # than in the object payload because it belongs to the camera and
-        # survives switching objects. normalizeConfig carries an unknown
-        # top-level key through untouched, which is what makes this the cheap
-        # route; the live path sends it separately, as `viewer` beside `frames`
-        # and `meta`. Set here rather than in clip() so that clip() before
-        # show() and clip() after both arrive.
-        if self._clip is not None:
-            self.config["clip"] = copy.deepcopy(self._clip)
-        else:
-            self.config.pop("clip", None)
-        if mark_sent:
-            self._sent_clip = copy.deepcopy(self._clip)
+        _snapshot_sync_viewer_settings_to_config(self, self.config, mark_sent=mark_sent)
 
-        # `multi=True` is resolved here rather than in __init__ because the
-        # objects it names do not exist until something has been added.
-        if self.config.get("multi") and self.objects:
-            self._shown_objects = [o["name"] for o in self.objects]
-        if self._shown_objects is not None:
-            self.config["shown_objects"] = list(self._shown_objects)
-        else:
-            self.config.pop("shown_objects", None)
-        if mark_sent:
-            self._sent_shown_objects = copy.deepcopy(self._shown_objects)
-
-        if self._focus is not None:
-            self.config["focus"] = copy.deepcopy(self._focus)
-        else:
-            self.config.pop("focus", None)
-        if mark_sent:
-            self._sent_focus = copy.deepcopy(self._focus)
-
-        if self._sidechains:
-            self.config["sidechains"] = copy.deepcopy(self._sidechains)
-        else:
-            self.config.pop("sidechains", None)
-        if mark_sent:
-            self._sent_sidechains = len(self._sidechains)
-
-        if self._slots is not None:
-            self.config["slots"] = copy.deepcopy(self._slots)
-        else:
-            self.config.pop("slots", None)
-        if mark_sent:
-            self._sent_slots = copy.deepcopy(self._slots)
-
-    def _display_viewer(self, static_data=None, include_libs=True):
+    def _display_viewer(self, static_data=None, include_libs=True, mark_sent=True):
         """
         Internal: Renders the viewer's HTML directly into a div.
 
@@ -2216,6 +1352,8 @@ class view:
             include_libs (bool, optional):
                 - If True, includes the viewer library scripts (default).
                 - If False, skips library injection (for grid cells that reuse libraries).
+            mark_sent (bool, optional):
+                - Whether rendering updates live publisher sent-state tracking.
 
         Returns:
             str: The complete HTML string to be displayed.
@@ -2224,35 +1362,18 @@ class view:
 
         viewer_id = self.config["viewer_id"]
 
-        # 🔴 A MAP IN THE DATA IS THE ANSWER TO "DO YOU WANT THE PANEL".
-        # Asking for `heatmap=True` up front is asking the caller to declare
-        # something the frames already say: they added `maps=` or `paes=`, so
-        # of course they want to see it. Settled HERE, at show(), because by
-        # now every add() has happened and the config has not been written.
-        #
-        # It arrives as a TAB rather than beside the structure, which is what
-        # makes it safe to decide for the caller: a tab shares the box they
-        # already asked for, where a second box would double a width they
-        # chose - and in Colab the output frame is measured before any script
-        # runs, so a viewer that grows after the fact cannot get the room.
-        # An explicit heatmap=True/False or slots= still wins; this only
-        # speaks when the caller said nothing.
         if not getattr(self, "_heatmap_asked", False) and self._any_frame_has_map():
             self.config.setdefault("heatmap", {})["enabled"] = True
             if not getattr(self, "_slots_asked", False) and self._slots is None:
                 self._slots = {"views": [], "count": 1}
 
-        self._sync_viewer_settings_to_config(mark_sent=True)
+        self._sync_viewer_settings_to_config(mark_sent=mark_sent)
         if self._orient_request is not None:
-            # ...AND A STATIC VIEWER ALWAYS JUMPS. It has only just appeared,
-            # and a cell that opens mid-flight reads as a bug.
             self.config["orient"] = dict(self._orient_request, animate=False)
             self._orient_request = None
         else:
             self.config.pop("orient", None)
 
-        # Setup viewer config - store per viewer to avoid global overwrites
-        # Initialize the configs object if it doesn't exist
         config_script = f"""<script>
 window.py2dmol_configs = window.py2dmol_configs || {{}};
 window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
@@ -2261,130 +1382,14 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         data_script = ""
 
         if static_data and isinstance(static_data, list):
-            serialized_objects = []
-            for py_obj in static_data:
-                # Skip objects with no frames AND no metadata
-                if not py_obj.get("frames") and not any(
-                    py_obj.get(key) for key in ["scatter_config", "contacts", "bonds", "color", "sse", "pairs", "opacity", "rotation_matrix", "center"]
-                ):
-                    continue
-
-                light_frames = []
-                # WHAT THE PREVIOUS FRAME SENT, so an unchanged field can be
-                # left out. One dict rather than ten prev_* locals.
-                prev = {}
-
-                for frame_idx, frame in enumerate(py_obj.get("frames", [])):
-                    # Skip frames without coords (they're invalid)
-                    if "coords" not in frame or not frame["coords"]:
-                        continue
-
-                    light_frame = {"coords": frame["coords"]}
-                    if frame.get("name") is not None:
-                        light_frame["name"] = frame["name"]
-
-                    # ONE LIST, WALKED - see FRAME_INHERITED above. This was ten
-                    # copies of the same six lines, one per field, and the cost
-                    # of that shape was not the lines: a field simply left out
-                    # of the run is a field that never reaches the browser, and
-                    # three were. `align` and `allow_reflection` were missing
-                    # for as long as the browser has done the fitting, so a
-                    # trajectory loaded with add() then show() never superposed;
-                    # and the JS side of this same rebuild had lost the two
-                    # per-atom columns, which killed element colouring in every
-                    # notebook. Adding a field is adding a name to the tuple now,
-                    # and tests/config.js checks the two sides still agree.
-                    for key in FRAME_INHERITED:
-                        cur = frame.get(key)
-                        if frame_idx == 0 or cur != prev.get(key):
-                            # plddts travels even as None: that is the
-                            # difference between "no confidence values" and
-                            # "the same ones as the frame before".
-                            if cur is not None or key in FRAME_SEND_NONE:
-                                light_frame[key] = cur
-                            prev[key] = cur
-
-                    # ...and the ones that ride whenever they are set, because
-                    # they belong to the frame rather than to the run of them.
-                    for key in FRAME_ALWAYS:
-                        val = frame.get(key)
-                        if val is not None and val is not False:
-                            light_frame[key] = val
-
-                    light_frames.append(light_frame)
-
-                # Create object serialization - even if no frames, we may have metadata
-                obj_to_serialize = {"name": py_obj.get("name"), "frames": light_frames}
-                
-                # For objects with frames, get chains/position_types from first frame
-                if light_frames:
-                    first_frame = light_frames[0]
-                    if "chains" in first_frame and first_frame["chains"] is not None:
-                        obj_to_serialize["chains"] = first_frame["chains"]
-                    if "position_types" in first_frame and first_frame["position_types"] is not None:
-                        obj_to_serialize["position_types"] = first_frame["position_types"]
-
-                # Add rotation_matrix and center if they exist (for viewing orientation)
-                if "rotation_matrix" in py_obj and py_obj["rotation_matrix"] is not None:
-                    obj_to_serialize["rotation_matrix"] = py_obj["rotation_matrix"]
-                if "center" in py_obj and py_obj["center"] is not None:
-                    obj_to_serialize["center"] = py_obj["center"]
-
-                # Add contacts if they exist
-                if "contacts" in py_obj and py_obj["contacts"] is not None and len(py_obj["contacts"]) > 0:
-                    obj_to_serialize["contacts"] = py_obj["contacts"]
-
-                # Add bonds if they exist
-                if "bonds" in py_obj and py_obj["bonds"] is not None and len(py_obj["bonds"]) > 0:
-                    obj_to_serialize["bonds"] = py_obj["bonds"]
-
-                # Add color overrides if they exist
-                if "color" in py_obj and py_obj["color"] is not None:
-                    obj_to_serialize["color"] = py_obj["color"]
-
-                # ... and secondary-structure overrides (set_ss), which travel
-                # with the object for the same reason colour does: both are keyed
-                # by position index and only mean anything against this object.
-                if py_obj.get("sse"):
-                    obj_to_serialize["sse"] = {
-                        str(k): v for k, v in py_obj["sse"].items()
-                    }
-                if py_obj.get("pairs"):
-                    obj_to_serialize["pairs"] = {
-                        str(k): v for k, v in py_obj["pairs"].items()
-                    }
-                if py_obj.get("opacity"):
-                    obj_to_serialize["opacity"] = {
-                        str(k): v for k, v in py_obj["opacity"].items()
-                    }
-
-                # ...and the frame policy, which is not keyed by position but
-                # still belongs to the object - see set_frame_policy. This
-                # payload is built field by field, so a key it does not name is
-                # a key it throws away: the same fault that dropped `align`.
-                if py_obj.get("frame_policy"):
-                    obj_to_serialize["frame_policy"] = py_obj["frame_policy"]
-
-                # Add scatter_config if it exists
-                if "scatter_config" in py_obj and py_obj["scatter_config"] is not None:
-                    obj_to_serialize["scatter_config"] = py_obj["scatter_config"]
-
-                serialized_objects.append(obj_to_serialize)
-
-            # COMPACT SEPARATORS. json.dumps writes ", " and ": " by default,
-            # and this is a megabyte of numbers written into an .ipynb - one
-            # space per array element, paid again for every viewer in the
-            # document. Nothing reads it, and 17% of the demo notebook was
-            # those spaces.
+            serialized_objects = _project_static_objects(static_data)
             data_json = json.dumps(serialized_objects, separators=(',', ':'))
 
-            # Use viewer_id-specific namespace to avoid conflicts
             data_script = f'''<script id="static-data-{viewer_id}">
           window.py2dmol_staticData = window.py2dmol_staticData || {{}};
           window.py2dmol_staticData['{viewer_id}'] = {data_json};
         </script>'''
         else:
-            # Pure Dynamic mode: inject empty data, will be populated by messages
             data_script = f'''<script id="protein-data-{viewer_id}">
           window.py2dmol_proteinData = window.py2dmol_proteinData || {{}};
           window.py2dmol_proteinData['{viewer_id}'] = {{ "coords": [], "plddts": [], "chains": [], "position_types": [], "pae": null }};
@@ -2510,9 +1515,8 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                                   + _PLUGIN_SOURCES[_pname][0] + '</script>\n'
                                   + container_html)
         # the page now holds every payload and every source written above
-        self._sent_plugins = copy.deepcopy(self._plugins)
-        self._sent_plugin_sources = {n: _PLUGIN_SOURCES[n][0] for n in self._plugins
-                                     if n in _PLUGIN_SOURCES}
+        if mark_sent:
+            self._publisher.mark_plugins_sent(self._plugins, _PLUGIN_SOURCES)
         # Only include library scripts if requested (grid optimization)
         if include_libs:
             # ONE BUNDLE, NOT FIFTEEN SCRIPTS.
@@ -2607,19 +1611,8 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
 
     def clear(self):
         """Clears all objects and frames from the viewer."""
-        # Clear python data
         self.objects = []
         self._current_object_data = None
-        # ...and the frame-colour scan/dirty tracking, which left frames
-        # reachable or stale across clears.
-        self._frame_colors_cache.clear()
-        self._dirty_frame_colors.clear()
-
-        # Reset python state
-        # Note: We don't send a message to the viewer because:
-        # 1. self.objects is already cleared above
-        # 2. _is_live is set to False below
-        # 3. The viewer will continue showing its current content until show() is called again
         self._coords = None
         self._center = None
         self._align = True
@@ -2635,14 +1628,7 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         self._position_elements = None
         self._sidechain_atoms = None
         self._plugins = {}
-        self._sent_plugins = {}
-        self._sent_plugin_sources = {}
-        self._is_live = False
-
-        # Reset incremental update tracking
-        self._sent_frame_count = {}
-        self._sent_metadata = {}
-        self._dirty_frame_colors.clear()
+        self._publisher.reset_live_state()
 
     def _parse_contact_color(self, color_str):
         """
@@ -3040,17 +2026,14 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         if name is None:
             name = f"{len(self.objects)}"
             
-        # Always update the python-side data
-        self._current_object_data = [] # List to hold frames
+        self._current_object_data = []
         self.objects.append({
             "name": name,
             "frames": self._current_object_data,
-            "name": name,
-            "frames": self._current_object_data,
-            "contacts": None,  # Initialize contacts as None
-            "bonds": None,     # Initialize bonds as None
-            "color": None,     # Initialize color overrides as None
-            "scatter_config": scatter_config  # Initialize per-object scatter configuration
+            "contacts": None,
+            "bonds": None,
+            "color": None,
+            "scatter_config": scatter_config,
         })
         
         # Send message *only if* in dynamic/hybrid mode and already displayed
@@ -3183,6 +2166,7 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                     residue_numbers=_slice(residue_numbers, i),
                     atom_types=_slice(atom_types, i),
                     position_elements=_slice(position_elements, i),
+                    sidechain_atoms=_slice(sidechain_atoms, i),
                     contacts=contacts,  # contacts/bonds/color assumed shared across batch
                     bonds=bonds,
                     color=color,
@@ -3196,149 +2180,93 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                 self._send_incremental_update()
             return
         
-        # --- Step 1: Handle object creation BEFORE touching alignment state ---
-        # Doing this first avoids wiping a rotation that was just set
-        # when new_obj() resets internal alignment variables.
-        # If a name is provided, treat it as an object name and check if we need a new object
+        # Handle object lookup/creation before normalizing per-frame state.
         create_new_object = False
+        active_obj = None
         if name is not None:
             target_obj = self._find_object_by_name(name)
             if target_obj is not None:
-                # Object with this name already exists, add to it
                 self._current_object_data = target_obj["frames"]
+                active_obj = target_obj
             elif self.objects and self.objects[-1]["name"] != name:
-                # Different name and no matching object exists, create new object
                 create_new_object = True
         elif not self.objects:
-            # No name provided and no objects exist, create first object
             create_new_object = True
 
         if create_new_object or not self.objects:
             self.new_obj(name, scatter_config=scatter_config)
-        
+            active_obj = self.objects[-1]
+        elif active_obj is None:
+            active_obj = _resolve_current_object(self.objects, self._current_object_data)
+
         is_first_frame = len(self._current_object_data) == 0 if self._current_object_data is not None else False
 
-        # --- Step 1.5: Validate and normalize scatter data ---
-        if scatter is not None:
-            # Accept multiple formats: [x, y], (x, y), {"x": x, "y": y}
-            if isinstance(scatter, dict) and "x" in scatter and "y" in scatter:
-                scatter = [scatter["x"], scatter["y"]]
-            elif isinstance(scatter, (list, tuple)) and len(scatter) == 2:
-                scatter = list(scatter)  # Ensure it's a list
-            else:
-                raise ValueError(
-                    "scatter must be [x, y], (x, y), or {'x': x, 'y': y} "
-                    f"for a single point per frame, got: {type(scatter)}"
-                )
-
-            # Validate values are numeric
-            try:
-                x, y = float(scatter[0]), float(scatter[1])
-            except (ValueError, TypeError) as e:
-                raise ValueError(f"scatter values must be numeric: {e}")
-
-            scatter = [x, y]  # Normalized format
-
-        # --- Step 2: Update Python-side alignment state ---
-        self._update(coords, plddts, chains, position_types, pae, scatter,
-            align=align, position_names=position_names, residue_numbers=residue_numbers, atom_types=atom_types,
+        # Normalize frame input once via the frame codec.
+        data_dict, state_attrs = _normalize_frame_input(
+            coords,
+            plddts=plddts,
+            chains=chains,
+            position_types=position_types,
+            pae=pae,
+            scatter=scatter,
+            align=align,
+            position_names=position_names,
+            residue_numbers=residue_numbers,
+            atom_types=atom_types,
             allow_reflection=allow_reflection,
-            position_elements=position_elements, sidechain_atoms=sidechain_atoms,
-            maps=maps)
-        data_dict = self._get_data_dict() # This reads the full, correct data
+            position_elements=position_elements,
+            sidechain_atoms=sidechain_atoms,
+            maps=maps,
+            color=color,
+            name=None,
+            config=self.config,
+        )
+        self._apply_frame_state(state_attrs)
 
-        data_dict["name"] = None  # Don't set frame-level name; use object name instead
-
-        # --- Step 3: Store rotation matrix and center on first frame ---
         if is_first_frame:
-            # NO rotation_matrix. Nothing in Python sets one now that best_view
-            # is gone - the browser chooses the angle - so writing the key would
-            # only ever write None. The renderer still HAS the field, because a
-            # TM-align transform lives there, but that is set in the browser and
-            # never travels in this direction.
-            if self._center is not None:
-                self.objects[-1]["center"] = self._center.tolist()
+            if self._center is not None and active_obj is not None:
+                active_obj["center"] = self._center.tolist()
         else:
-            # In overlay mode, update center to encompass all frames
-            if (self.config.get("overlay") or {}).get("enabled"):
-                # Get all frames' coordinates and calculate combined center
-                all_coords = []
-                for frame in self._current_object_data:
-                    all_coords.append(np.array(frame["coords"]))
-                # Add current frame
+            if (self.config.get("overlay") or {}).get("enabled") and active_obj is not None:
+                all_coords = [np.array(frame["coords"]) for frame in self._current_object_data]
                 all_coords.append(self._coords)
-
-                # Calculate center from all frames combined
                 combined_coords = np.vstack(all_coords)
                 updated_center = combined_coords.mean(axis=0)
-
-                # Update stored center
                 self._center = updated_center
-                self.objects[-1]["center"] = updated_center.tolist()
+                active_obj["center"] = updated_center.tolist()
 
-        # --- Step 4: Save data to Python list ---
         self._current_object_data.append(data_dict)
 
-        # --- Step 6: Process contacts if provided ---
-        if contacts is not None:
+        if contacts is not None and active_obj is not None:
             processed_contacts = self._process_contacts(contacts)
             if processed_contacts:
-                self.objects[-1]["contacts"] = processed_contacts
+                active_obj["contacts"] = processed_contacts
 
-        # --- Step 7: Process bonds if provided ---
-        if bonds is not None:
+        if bonds is not None and active_obj is not None:
             processed_bonds = self._process_bonds(bonds)
             if processed_bonds:
-                self.objects[-1]["bonds"] = processed_bonds
+                active_obj["bonds"] = processed_bonds
 
-        # --- Step 8: Process color if provided ---
-        if color is not None:
-            # Check if color is already normalized (has "type" and "value" keys)
-            if isinstance(color, dict) and "type" in color and "value" in color:
-                # Already normalized (e.g., from load_state)
-                data_dict["color"] = color
-            else:
-                # Needs normalization (e.g., from user input)
-                normalized_color = _normalize_color(color)
-                if normalized_color:
-                    data_dict["color"] = normalized_color
-
-        # --- Step 8.5: Process scatter_config if provided ---
-        if scatter_config is not None and isinstance(scatter_config, dict):
+        if scatter_config is not None and isinstance(scatter_config, dict) and active_obj is not None:
             validated_config = {}
-
-            # Optional: xlabel, ylabel
             if "xlabel" in scatter_config:
                 validated_config["xlabel"] = str(scatter_config["xlabel"])
             if "ylabel" in scatter_config:
                 validated_config["ylabel"] = str(scatter_config["ylabel"])
-
-            # Optional: xlim, ylim (must be [min, max] tuples)
             if "xlim" in scatter_config:
                 xlim = scatter_config["xlim"]
                 if isinstance(xlim, (list, tuple)) and len(xlim) == 2:
                     validated_config["xlim"] = [float(xlim[0]), float(xlim[1])]
-
             if "ylim" in scatter_config:
                 ylim = scatter_config["ylim"]
                 if isinstance(ylim, (list, tuple)) and len(ylim) == 2:
                     validated_config["ylim"] = [float(ylim[0]), float(ylim[1])]
 
-            # Store in object (merge with existing config if present, only on first frame)
             if is_first_frame:
-                existing_config = self.objects[-1].get("scatter_config") or {}
-                # Merge: validated_config takes precedence over existing
-                merged_config = {**existing_config, **validated_config}
-                self.objects[-1]["scatter_config"] = merged_config
+                existing_config = active_obj.get("scatter_config") or {}
+                active_obj["scatter_config"] = {**existing_config, **validated_config}
 
-        # --- Step 9: Send message if in "live" mode ---
         if self._is_live:
-            payload = data_dict.copy()
-            if "contacts" in self.objects[-1]:
-                payload["contacts"] = self.objects[-1]["contacts"]
-            if "bonds" in self.objects[-1]:
-                payload["bonds"] = self.objects[-1]["bonds"]
-
             self._send_incremental_update()
 
     def replace(self, coords, plddts=None, chains=None, position_types=None, pae=None, scatter=None,
@@ -3350,74 +2278,79 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         and persistence=True), matching the browser handler, while cell
         persistence still controls output delivery.
         """
-        # Ensure live viewer exists
         if not self._is_live:
             self.show()
 
-        # Default object name
         if name is None:
             name = self.objects[-1]["name"] if self.objects else "0"
 
-        # Create/ensure object
         target_obj = self._find_object_by_name(name)
         if target_obj is None:
             self.new_obj(name, scatter_config=scatter_config)
             target_obj = self.objects[-1]
-        elif scatter_config is not None and isinstance(scatter_config, dict):
+
+        frame_data, state_attrs = _normalize_frame_input(
+            coords,
+            plddts=plddts,
+            chains=chains,
+            position_types=position_types,
+            pae=pae,
+            scatter=scatter,
+            align=align,
+            position_names=position_names,
+            residue_numbers=residue_numbers,
+            atom_types=atom_types,
+            allow_reflection=allow_reflection,
+            position_elements=position_elements,
+            sidechain_atoms=sidechain_atoms,
+            maps=maps,
+            color=color,
+            name=None,
+            config=self.config,
+        )
+        self._apply_frame_state(state_attrs)
+        frame_data.pop("name", None)
+
+        meta_updates = {}
+        if scatter_config is not None and isinstance(scatter_config, dict):
             existing_cfg = target_obj.get("scatter_config") or {}
-            target_obj["scatter_config"] = {**existing_cfg, **scatter_config}
-
-        # Update internal state and build frame
-        self._update(coords, plddts=plddts, chains=chains, position_types=position_types, pae=pae,
-                     scatter=scatter, align=align, position_names=position_names,
-                     residue_numbers=residue_numbers, atom_types=atom_types,
-                     allow_reflection=allow_reflection,
-                     position_elements=position_elements,
-                     sidechain_atoms=sidechain_atoms, maps=maps)
-
-        frame_data = self._get_data_dict()
-        if color is not None:
-            if isinstance(color, dict) and "type" in color and "value" in color:
-                frame_data["color"] = color
-            else:
-                normalized_color = _normalize_color(color)
-                if normalized_color:
-                    frame_data["color"] = normalized_color
-
-        # Merge per-object metadata
+            meta_updates["scatter_config"] = {**existing_cfg, **scatter_config}
         if contacts is not None:
-            target_obj["contacts"] = self._process_contacts(contacts) or target_obj.get("contacts")
+            processed_contacts = self._process_contacts(contacts)
+            meta_updates["contacts"] = processed_contacts or target_obj.get("contacts")
         if bonds is not None:
-            target_obj["bonds"] = self._process_bonds(bonds) or target_obj.get("bonds")
+            processed_bonds = self._process_bonds(bonds)
+            meta_updates["bonds"] = processed_bonds or target_obj.get("bonds")
         if color is not None and "color" in frame_data:
-            target_obj["color"] = frame_data["color"]
+            meta_updates["color"] = frame_data["color"]
 
         meta = {}
-        if target_obj.get("contacts") is not None:
-            meta["contacts"] = target_obj["contacts"]
-        if target_obj.get("bonds") is not None:
-            meta["bonds"] = target_obj["bonds"]
-        if target_obj.get("scatter_config") is not None:
-            meta["scatter_config"] = target_obj["scatter_config"]
-        if target_obj.get("color") is not None:
-            meta["color"] = target_obj["color"]
+        for meta_key in ("contacts", "bonds", "scatter_config", "color"):
+            val = meta_updates[meta_key] if meta_key in meta_updates else target_obj.get(meta_key)
+            if val is not None:
+                meta[meta_key] = val
 
-        # Emit replace update
-        self._send_replace_update(name, frame_data, meta)
-
-        # Mutate target_obj["frames"] in place so _current_object_data stays
-        # aliased when target_obj is self.objects[-1], replacing the last frame
-        # in both persistence modes (Q4) and updating _sent_frame_count when
-        # appending into an empty object.
-        frames = target_obj["frames"]
-        if frames:
-            frames[-1] = frame_data
-            dirty = self._dirty_frame_colors.get(name)
-            if dirty:
-                dirty.discard(len(frames) - 1)
-        else:
-            frames.append(frame_data)
-        self._sent_frame_count[name] = len(frames)
+        # Emit first; publisher commits seq, target_obj metadata, and frames[-1]
+        # only after emission succeeds.
+        op = self._publisher.publish_replace_last(
+            self,
+            name,
+            target_obj,
+            frame_data,
+            meta,
+            mutate_target=True,
+            meta_updates=meta_updates,
+            emit_fn=self._emit_publish_op,
+        )
+        if op is None:
+            for meta_key, val in meta_updates.items():
+                target_obj[meta_key] = val
+            frames = target_obj["frames"]
+            if frames:
+                frames[-1] = frame_data
+            else:
+                frames.append(frame_data)
+            self._sent_frame_count[name] = len(frames)
 
     def _positions_on_object(self, verb, name, chain, position, target_obj=None):
         """(the object, the position indices) for a per-object setter.
@@ -5109,33 +4042,12 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         
 
     def _mark_published(self):
-        """
-        THE VIEWER IS NOW ON THE PAGE: everything it already holds has been
-        delivered, and anything added from here is an incremental update.
-
-        Two callers, and they are the two ways a viewer reaches a notebook:
-        show()'s static branch, and Grid.show(), which lays several out
-        together and emits their HTML itself. The grid used to say this by
-        setting _is_live BEFORE collecting - which also made every add()
-        during collection emit an update to a page that did not exist yet.
-        Four viewers came to twenty-seven of them, twenty from one NMR
-        ensemble, each an empty output element in the notebook.
-        """
-        self._managed = False
-        self._is_live = True
-        # Mark existing frames/metadata as already sent so later incremental
-        # updates (e.g., add_contacts) don't resend full frames.
-        self._sent_frame_count = {}
-        self._sent_metadata = {}
-        self._dirty_frame_colors.clear()
-        for obj in self.objects:
-            obj_name = obj.get("name", "")
-            if not obj_name:
-                continue
-            self._sent_frame_count[obj_name] = len(obj.get("frames", []))
-            current_metadata = self._object_metadata(obj)
-            if current_metadata:
-                self._sent_metadata[obj_name] = copy.deepcopy(current_metadata)
+        """Mark already-rendered objects/settings as live-delivered on the page."""
+        self._publisher.mark_published(
+            self,
+            plugin_sources=_PLUGIN_SOURCES,
+            mark_objects=True,
+        )
 
     def show(self):
         """
@@ -5149,66 +4061,23 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
 
         - If already displayed (live), subsequent calls are ignored.
         """
-
         if self._is_live:
-            return  # Already displayed, don't create a duplicate
+            return
 
-        # Check if we have any objects with actual frames
         has_frames = any(obj.get("frames") for obj in self.objects)
-        
-        if not has_frames:
-            # --- "Go Live" Mode ---
-            # .show() was called *before* .add() (or objects exist but are empty)
-            # Pass objects to populate initial config (like scatter_config) even without frames
-            html_to_display = self._display_viewer(static_data=self.objects if self.objects else None)
-            self._display_html(html_to_display)
-            self._is_live = True
-        else:
-            # --- "Publish Static" Mode ---
-            # .show() was called *after* .add()
-            # We set pure_static=False to enable hybrid mode (static + live)
-            html_to_display = self._display_viewer(static_data=self.objects)
-            self._display_html(html_to_display)
-            self._mark_published()
-
-        # Reset data display ID for new viewer
+        static_arg = self.objects if (has_frames or self.objects) else None
+        self._publisher.publish_replace_all(
+            self,
+            has_frames=has_frames,
+            render_html_fn=lambda: self._display_viewer(static_data=static_arg, mark_sent=False),
+            display_html_fn=self._display_html,
+            plugin_sources=_PLUGIN_SOURCES,
+        )
         self._data_display_id = None
 
-        # Note: Mailbox handle (for persistence=False) is created lazily on first add/replace
-
     def _detect_redundant_fields(self, frames):
-        """
-        Detect fields that are identical across all frames.
-        Returns dict of field_name: value for redundant fields.
-        """
-        if not frames or len(frames) == 0:
-            return {}
-        
-        redundant = {}
-        for field in ['chains', 'position_types', 'bonds']:
-            # Skip if not present in any frame
-            if not any(field in frame and frame[field] is not None for frame in frames):
-                continue
-            
-            # Get first non-None value
-            first_value = None
-            for frame in frames:
-                if field in frame and frame[field] is not None:
-                    first_value = frame[field]
-                    break
-            
-            if first_value is None:
-                continue
-            
-            # Check if all frames have same value (or are missing/None)
-            if all(
-                (field in frame and frame[field] == first_value) or 
-                (field not in frame or frame[field] is None)
-                for frame in frames
-            ):
-                redundant[field] = first_value
-        
-        return redundant
+        """Detect fields that are identical across all frames."""
+        return _snapshot_detect_redundant_fields(frames)
 
     def add_plugin(self, name, payload, object=None, frame=None, options=None,
                    version=None, api_version=None):
@@ -5285,40 +4154,14 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         return self
 
     def _plugin_delta(self):
-        """What the page does not have yet: {name: entry} for every plugin whose
-        payload changed since the last send. An entry whose payloads are what
-        the page holds carries no `payloads` key - the browser keeps its own -
-        so dragging an option does not re-send a mesh; one whose payloads only
-        GREW carries the new ones and `payloads_from`, the count the page
-        already has, so a loop of add_plugin calls costs each call its own
-        payload rather than every payload before it. The JavaScript travels as
-        `source` when the page has not had this source - the first time, or
-        after register_plugin was given new code - because in Colab every
-        output is its own iframe and a <script> beside the update would run in
-        the wrong document."""
-        out = {}
-        for name, cur in self._plugins.items():
-            sent = self._sent_plugins.get(name)
-            if sent == cur:
-                continue
-            entry = {"version": cur.get("version"), "apiVersion": cur.get("apiVersion"),
-                     "options": copy.deepcopy(cur.get("options") or {})}
-            now = cur.get("payloads") or []
-            had = (sent or {}).get("payloads")
-            if had is None or had != now:
-                k = len(had) if had is not None and now[:len(had)] == had else 0
-                entry["payloads"] = copy.deepcopy(now[k:])
-                if k:
-                    entry["payloads_from"] = k
-            src = _PLUGIN_SOURCES.get(name)
-            if src is not None and self._sent_plugin_sources.get(name) != src[0]:
-                entry["source"] = src[0]
-                self._sent_plugin_sources[name] = src[0]
-            out[name] = entry
-            # a payload is never edited once appended, so the record shares
-            # them rather than copying every payload on every call
-            self._sent_plugins[name] = dict(cur, payloads=list(now),
-                                            options=copy.deepcopy(cur.get("options") or {}))
+        """Compute unsent plugin delta and commit plugin tracking."""
+        out, next_plugins, next_sources = self._publisher._plan_plugin_delta(
+            self._plugins, _PLUGIN_SOURCES
+        )
+        for name, plug_snap in next_plugins.items():
+            self._sent_plugins[name] = plug_snap
+        for name, src in next_sources.items():
+            self._sent_plugin_sources[name] = src
         return out
 
     def save_state(self, filepath):
@@ -5328,395 +4171,45 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         Args:
             filepath (str): Path to save the state file.
         """
-        # Create directory if it doesn't exist
         try:
             dir_path = os.path.dirname(filepath) if os.path.dirname(filepath) else '.'
             os.makedirs(dir_path, exist_ok=True)
         except OSError as e:
             print(f"Error: Could not create directory for state file: {e}")
             return
-        
-        # Collect all objects
-        objects = []
-        for obj in self.objects:
-            frames = []
-            for frame in obj["frames"]:
-                frame_data = {}
 
-                # Round coordinates to 2 decimal places
-                frame_data["coords"] = [[round(c, 2) for c in coord] for coord in frame["coords"]]
+        state_data = _project_save_snapshot(self, render_state_keys=_RENDER_STATE_KEYS)
 
-                # Round pLDDT to integers
-                if "plddts" in frame:
-                    frame_data["plddts"] = [round(p) for p in frame["plddts"]]
-
-                # Copy other fields. THE PAE TRAVELS WITH ITS RESIDUE COUNT, ITS
-                # SIBLING MAPS AND THE ALIGNMENT REQUEST: a list without
-                # `pae_n` turns a resampled matrix's residue count into its
-                # cell count, one without `maps` drops every map but the PAE,
-                # and one without `align` reloads a trajectory that no longer
-                # superposes. All four are stored as the frame holds them.
-                for key in ["chains", "position_types", "position_names", "residue_numbers",
-                             "position_elements", "bonds", "scatter", "color", "pae",
-                             "pae_n", "maps", "align", "allow_reflection"]:
-                    if key in frame:
-                        frame_data[key] = frame[key]
-
-                frames.append(frame_data)
-            
-            # Detect redundant fields (same across all frames)
-            redundant_fields = self._detect_redundant_fields(frames)
-            
-            # Remove redundant fields from frames (only if identical)
-            for frame in frames:
-                for field in redundant_fields:
-                    if field in frame and frame[field] == redundant_fields[field]:
-                        del frame[field]
-            
-            # Create object with redundant fields at object level
-            obj_to_serialize = {
-                "name": obj["name"],
-                "frames": frames
-            }
-            # Add redundant fields to object level (only if detected)
-            obj_to_serialize.update(redundant_fields)
-
-            # Add object-level data if present
-            if "contacts" in obj and obj["contacts"]:
-                obj_to_serialize["contacts"] = obj["contacts"]
-            if "bonds" in obj and obj["bonds"]:
-                obj_to_serialize["bonds"] = obj["bonds"]
-            # Object-level colour overrides (set_color with chain=/position=).
-            # load_state has always read this back; the save side simply never
-            # wrote it, so a manually coloured structure came back plain.
-            if obj.get("color") is not None:
-                obj_to_serialize["color"] = obj["color"]
-            # ... and secondary-structure overrides (set_ss), same reasoning.
-            if obj.get("sse"):
-                obj_to_serialize["sse"] = {
-                    str(k): v for k, v in obj["sse"].items()
-                }
-            if obj.get("pairs"):
-                obj_to_serialize["pairs"] = {
-                    str(k): v for k, v in obj["pairs"].items()
-                }
-            # ...and the ghosting, which src/core/objstate.js declares as
-            # per-object state with `json: 'opacity'` - so a session written by
-            # the PAGE carries it and one written here has to as well, or the
-            # two disagree about what a session is.
-            if obj.get("opacity"):
-                obj_to_serialize["opacity"] = {
-                    str(k): v for k, v in obj["opacity"].items()
-                }
-            # ...and the frame policy, which objstate.js declares with
-            # `json: 'frame_policy'` - so by the same argument as the ghosting
-            # above, a session written here carries what one written by the
-            # page carries.
-            if obj.get("frame_policy"):
-                obj_to_serialize["frame_policy"] = obj["frame_policy"]
-            # Add scatter_config and scatter_metadata if present
-            if "scatter_config" in obj and obj["scatter_config"] is not None:
-                obj_to_serialize["scatter_config"] = obj["scatter_config"]
-            if "scatter_metadata" in obj and obj["scatter_metadata"] is not None:
-                obj_to_serialize["scatter_metadata"] = obj["scatter_metadata"]
-            objects.append(obj_to_serialize)
-        
-        # Create state object with nested config.
-        #
-        # THE ENVELOPE MATCHES THE WEB APP'S. Both sides wrote "version": "2.0"
-        # while disagreeing about what was in it - this side wrote
-        # `current_object`, the web wrote `viewer_state` and
-        # `selections_by_object`, and neither read the other's - so a file saved
-        # in one opened in the other with its settings quietly reset. The keys
-        # are the union now, and each side reads what it understands.
-        #
-        # `viewer_state` is derived from the config rather than held separately:
-        # this side has no camera of its own to record (no rotation or zoom in
-        # DEFAULT_CONFIG), so what it can supply is the render settings, and
-        # that is what stops a Python-saved session opening as a grey tube.
-        self._sync_viewer_settings_to_config(mark_sent=False)
-        rendering = self.config.get("rendering") or {}
-        color_cfg = self.config.get("color") or {}
-        viewer_state = {
-            "current_object_name": self.objects[-1]["name"] if self.objects else None,
-            "color_mode": color_cfg.get("mode"),
-            "colorblind_mode": color_cfg.get("colorblind"),
-        }
-        for cfg_key, state_key in _RENDER_STATE_KEYS:
-            viewer_state[state_key] = rendering.get(cfg_key)
-        state_data = {
-            "version": "2.0",  # Version for nested config format
-            "config": self.config,  # Save nested config directly
-            "objects": objects,
-            "current_object": self.objects[-1]["name"] if self.objects else None,
-            "viewer_state": viewer_state,
-        }
-        # PLUGIN PAYLOADS, viewer level, and ONLY when there are any, so a state
-        # file from a viewer with none is byte-identical to what it was.
-        if self._plugins:
-            state_data["plugins"] = copy.deepcopy(self._plugins)
-
-        # Write to file
         with open(filepath, 'w') as f:
             json.dump(state_data, f, indent=2)
-        
+
         print(f"State saved to {filepath}")
 
     def _read_state(self, state_data):
-        """Everything load_state installs, read out of a state file's data.
-
-        Touches nothing on this viewer. The objects are built by a viewer of
-        their own, through add(), exactly as load_state used to build them in
-        place, and the settings are collected beside them. Raises ValueError
-        (or the TypeError, KeyError... of a malformed file) on anything it
-        cannot read, naming the object and frame.
-        """
-        if not isinstance(state_data, dict):
-            raise ValueError(f"the file holds a JSON {type(state_data).__name__},"
-                             " not a state object")
-        version = state_data.get("version")
-        if version is not None and version not in _STATE_VERSIONS:
-            raise ValueError(
-                f"it is format version {version!r}, and this py2Dmol reads"
-                f" version{'s' if len(_STATE_VERSIONS) > 1 else ''}"
-                f" {', '.join(_STATE_VERSIONS)} and files with no version")
-        staging = view()
-        # add() reads two settings from the config, the overlay flag and the
-        # map size, and it read the receiver's while it built in place. It
-        # still does.
-        staging.config = copy.deepcopy(self.config)
-        objects = state_data.get("objects")
-        if objects is not None and not isinstance(objects, list):
-            raise ValueError("'objects' is not a list")
-        for obj_data in objects or []:
-            if (not isinstance(obj_data, dict) or not obj_data.get("name")
-                    or not obj_data.get("frames")):
-                print(f"Warning: Skipping invalid object in state file: {obj_data}")
-                continue
-            obj_name = obj_data["name"]
-
-            # Get object-level defaults (may be None)
-            obj_chains = obj_data.get("chains")
-            obj_position_types = obj_data.get("position_types")
-
-            staging.new_obj(obj_name, scatter_config=obj_data.get("scatter_config"))
-
-            for i, frame_data in enumerate(obj_data["frames"]):
-                try:
-                    # Convert frame data to numpy arrays
-                    coords = np.array(frame_data.get("coords", []))
-
-                    if len(coords) == 0:
-                        print(f"Warning: Skipping frame with no coordinates")
-                        continue
-                    if coords.ndim != 2 or coords.shape[1] != 3:
-                        raise ValueError(f"coords must be N x 3, got shape {coords.shape}")
-
-                    # Frame-level data takes precedence over object-level
-                    chains = frame_data.get("chains") if "chains" in frame_data else obj_chains
-                    position_types = frame_data.get("position_types") if "position_types" in frame_data else obj_position_types
-                    plddts = np.array(frame_data["plddts"]) if "plddts" in frame_data else None
-                    position_names = frame_data.get("position_names")
-                    residue_numbers = frame_data.get("residue_numbers")
-                    position_elements = frame_data.get("position_elements")
-                    scatter = frame_data.get("scatter")  # Load scatter data [x, y]
-                    bonds = frame_data.get("bonds")
-                    color = frame_data.get("color")  # Extract frame-level color if present
-
-                    # THE PAE AND THE MAPS GO INTO THE FRAME AS THEY WERE
-                    # SAVED (see _saved_matrix), the web app's flat list of
-                    # bytes as the same text. A nested matrix of numbers, the
-                    # old spelling, still goes through add().
-                    pae, pae_text = frame_data.get("pae"), None
-                    if isinstance(pae, str):
-                        pae_text = _saved_matrix(pae, "the PAE") if pae else None
-                        pae = None
-                    elif _is_flat(pae):
-                        pae_text, pae = _flat_bytes(pae, "the PAE"), None
-                    maps, maps_text = _read_saved_maps(frame_data.get("maps"))
-
-                    # add() will apply defaults for None values
-                    staging.add(
-                        coords,
-                        plddts if plddts is not None and len(plddts) > 0 else None,
-                        chains,
-                        position_types,
-                        pae=pae,
-                        maps=maps,
-                        scatter=scatter,
-                        name=None,
-                        # ...and the request to superpose, as it was saved.
-                        # Python no longer moves a frame for it (the browser
-                        # fits each frame to the one before), so this restores
-                        # the request, not a second alignment. A file that
-                        # predates the field asks for none, as it always did.
-                        align=bool(frame_data.get("align", False)),
-                        allow_reflection=bool(frame_data.get("allow_reflection", False)),
-                        position_names=position_names,
-                        residue_numbers=residue_numbers,
-                        position_elements=position_elements,
-                        bonds=bonds,
-                        color=color  # Pass frame-level color to add()
-                    )
-                    frame = staging._current_object_data[-1]
-                    if pae_text is not None:
-                        frame["pae"] = pae_text
-                    # ...with the residue count the file gives, which is the
-                    # count before resampling (0 or none: the panel reads the
-                    # matrix's own size, as it always has)
-                    if frame.get("pae") is not None and frame_data.get("pae_n"):
-                        frame["pae_n"] = _saved_count(frame_data["pae_n"], "pae_n")
-                    if maps_text:
-                        frame["maps"] = {**frame.get("maps", {}), **maps_text}
-                except (ValueError, TypeError, KeyError, AttributeError, IndexError) as e:
-                    raise ValueError(f"object {obj_name!r}, frame {i}: {e}") from e
-
-            # Restore object-level data
-            target = staging.objects[-1]
-            try:
-                if "contacts" in obj_data:
-                    target["contacts"] = obj_data["contacts"]
-                if "bonds" in obj_data:
-                    target["bonds"] = obj_data["bonds"]
-                if "color" in obj_data:
-                    target["color"] = obj_data["color"]
-                if obj_data.get("sse"):
-                    # keys come back from JSON as strings; set_ss works in ints
-                    target["sse"] = {
-                        int(k): v for k, v in obj_data["sse"].items()
-                    }
-                if obj_data.get("pairs"):
-                    target["pairs"] = {
-                        int(k): int(v) for k, v in obj_data["pairs"].items()
-                    }
-                if obj_data.get("opacity"):
-                    target["opacity"] = {
-                        int(k): float(v) for k, v in obj_data["opacity"].items()
-                    }
-                if obj_data.get("frame_policy"):
-                    target["frame_policy"] = obj_data["frame_policy"]
-                # Restore scatter config (prefer scatter_config, but accept legacy scatter_metadata)
-                scatter_cfg = obj_data.get("scatter_config")
-                if not scatter_cfg and obj_data.get("scatter_metadata"):
-                    scatter_cfg = obj_data["scatter_metadata"]
-                if scatter_cfg:
-                    target["scatter_config"] = scatter_cfg
-            except (ValueError, TypeError, KeyError, AttributeError, IndexError) as e:
-                raise ValueError(f"object {obj_name!r}: {e}") from e
-
-        # Restore config (v2.0 nested format only)
-        config, viewer_fields = None, None
-        if "config" in state_data:
-            config = state_data["config"]
-            if not isinstance(config, dict):
-                raise ValueError("'config' is not an object")
-            # ...EXCEPT THE ID, WHICH IS THE RECEIVER'S. The file carries the
-            # id of the viewer that wrote it: taken as-is, two viewers that
-            # loaded one file shared an id, and a viewer on screen addressed
-            # its updates to one that is not on the page.
-            config["viewer_id"] = self.config.get("viewer_id")
-            # ...AND WHAT BELONGS TO THE VIEWER, back into the fields the
-            # config is WRITTEN FROM. _display_viewer rebuilds `clip`, `focus`,
-            # `shown_objects`, `slots` and `sidechains` out of those private
-            # fields on the way out and pops whatever it does not find there -
-            # so a saved setting was restored into the config here and thrown
-            # away again at the next show(). `multi` needs nothing: it is read
-            # from the config and re-resolved against the objects that exist,
-            # which is what a standing instruction should do.
-            #
-            # ...and a file written before the slots were numbered says
-            # {"big": ..., "small": ...}, which is read and rewritten as a list.
-            viewer_fields = (config.get("clip"), config.get("shown_objects"),
-                             config.get("focus"),
-                             _normalize_slots(config.get("slots")),
-                             config.get("sidechains") or [])
-            # Normalise the style, which used to name three things. A state
-            # written when "richardson" was a style would otherwise be read as
-            # "tube" (the only non-cartoon value) and render as the wrong thing
-            # silently. Not a compatibility layer - just three lines so a stale
-            # file fails visibly or correctly rather than quietly.
-            rend = config.setdefault("rendering", {})
-            if rend.get("style") == "richardson":
-                rend["style"] = "cartoon"
-                rend.setdefault("preset", "richardson")
-            elif rend.get("style") == "ribbon":
-                rend["style"] = "tube"
-
-        # A file written by the WEB APP carries its live settings in
-        # `viewer_state`. It also syncs them into `config` before saving, so
-        # these normally agree - but a file written by an older build, or by
-        # anything that fills one and not the other, would come back on the
-        # values the session STARTED with rather than the ones it was showing.
-        # viewer_state is the live record, so it wins where it says anything.
-        vs = state_data.get("viewer_state")
-        if isinstance(vs, dict):
-            if config is None:
-                config = copy.deepcopy(self.config)
-            rend = config.setdefault("rendering", {})
-            color_cfg = config.setdefault("color", {})
-            for cfg_key, state_key in _RENDER_STATE_KEYS:
-                if vs.get(state_key) is not None:
-                    rend[cfg_key] = vs[state_key]
-            if vs.get("color_mode") is not None:
-                color_cfg["mode"] = vs["color_mode"]
-            if vs.get("colorblind_mode") is not None:
-                color_cfg["colorblind"] = vs["colorblind_mode"]
-
-        # PLUGIN PAYLOADS come back VERBATIM, whether or not this process knows the
-        # plugin: a state file is a document, and loading it in a session that
-        # lacks a plugin must not quietly destroy that plugin's data.
-        plugins = {}
-        plugs = state_data.get("plugins")
-        if isinstance(plugs, dict):
-            for pname, pdata in plugs.items():
-                plugins[pname] = copy.deepcopy(pdata)
-
-        return {"objects": staging.objects,
-                "current": staging._current_object_data,
-                "config": config, "viewer_fields": viewer_fields,
-                "plugins": plugins}
+        """Decode and validate a saved state dict without mutating this viewer."""
+        return _decode_state_snapshot(
+            state_data,
+            receiver_config=self.config,
+            default_config=DEFAULT_CONFIG,
+            render_state_keys=_RENDER_STATE_KEYS,
+        )
 
     def _page_shows_start_of(self, replaced):
-        """Does the page show the start of the scene this viewer now holds?
-
-        The page holds what was sent of `replaced`, the objects load_state
-        took out: the first _sent_frame_count[name] frames of each, in the
-        order they were sent, and objects whose metadata alone was sent. It
-        shows the start of the new scene when the new scene has those objects
-        first, in that order, each beginning with the same frames. An empty
-        page shows the start of any scene.
-        """
-        sent = list(self._sent_frame_count)
-        sent += [n for n in self._sent_metadata if n not in self._sent_frame_count]
-        if [o.get("name") for o in self.objects[:len(sent)]] != sent:
-            return False
-        old = {o.get("name"): o.get("frames", []) for o in replaced}
-        for obj in self.objects[:len(sent)]:
-            k = self._sent_frame_count.get(obj["name"], 0)
-            if k and old.get(obj["name"], [])[:k] != obj["frames"][:k]:
-                return False
-        return True
+        """Return True if the page shows a prefix of the scene now held."""
+        return _snapshot_page_shows_start_of(
+            self.objects,
+            replaced,
+            self._sent_frame_count,
+            self._sent_metadata,
+        )
 
     def load_state(self, filepath):
         """
         Loads a saved viewer state from a JSON file.
 
-        The whole file is read before the viewer changes: a file that cannot
-        be loaded raises ValueError and leaves the viewer as it was. A file
-        that is missing or is not JSON prints an error and changes nothing.
-
-        Reads format version 2.0, which save_state writes, and files with no
-        version, which are older. A file of any other version raises
-        ValueError naming it, before the viewer changes.
-
-        A viewer already on screen is sent the restored scene in one update
-        when it shows the start of that scene (nothing yet, or the same
-        scene). Otherwise the screen keeps the scene it had, a note says so,
-        and the next show() displays the restored one: a viewer on the page
-        can be added to but not emptied.
-
-        Args:
-            filepath (str): Path to the state file to load.
+        Reads into a temporary scene before mutating this viewer so invalid files
+        raise ValueError cleanly without partial mutation. Preserves destination
+        ``viewer_id`` and live notebook handles when compatible.
         """
         try:
             with open(filepath, 'r') as f:
@@ -5728,11 +4221,6 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
             print(f"Error: State file '{filepath}' is not valid JSON.")
             return
 
-        # EVERYTHING IS READ BEFORE ANYTHING IS REPLACED. This used to empty
-        # the viewer and then parse, so a file that failed half-way (every PAE
-        # Python itself had saved did) left an empty object named `0` where
-        # the viewer's own scene had been. The file is read into a scene of
-        # its own, and the viewer takes it only once all of it has been read.
         try:
             scene = self._read_state(state_data)
         except (ValueError, TypeError, KeyError, AttributeError, IndexError) as e:
@@ -5742,12 +4230,22 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         replaced = self.objects
         self.objects = scene["objects"]
         self._current_object_data = scene["current"]
-        # ...and the colour scans of the objects it replaces (see clear()).
-        # Both scenes were alive while the file was read, so the new objects
-        # never take the old ones' ids, and an entry left here would keep the
-        # whole old scene in memory.
         self._frame_colors_cache.clear()
         self._dirty_frame_colors.clear()
+        self._coords = None
+        self._center = None
+        self._align = True
+        self._allow_reflection = False
+        self._plddts = None
+        self._chains = None
+        self._position_types = None
+        self._pae = None
+        self._maps = None
+        self._scatter = None
+        self._position_names = None
+        self._position_residue_numbers = None
+        self._position_elements = None
+        self._sidechain_atoms = None
         if scene["config"] is not None:
             self.config = scene["config"]
         if scene["viewer_fields"] is not None:
@@ -5755,7 +4253,6 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
              self._sidechains) = scene["viewer_fields"]
             self._sent_sidechains = 0
         self._plugins = scene["plugins"]
-        # One warning for the plugins this process does not know, naming them.
         unknown = sorted(n for n in self._plugins if n not in _known_plugin_names())
         if unknown:
             import warnings
@@ -5770,41 +4267,19 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                     "they are" if len(unknown) > 1 else "it is"),
                 stacklevel=2)
 
-        # A VIEWER ON SCREEN CAN BE ADDED TO BUT NOT EMPTIED. The notebook
-        # bridge (parts/ui.js) appends frames and objects to a viewer on the
-        # page and patches their metadata; nothing in it removes an object or
-        # a frame. So the page is brought to the restored scene, in one update,
-        # only when it shows the start of that scene: nothing yet, or the same
-        # scene. Anything else sent there would be drawn on top of what it
-        # shows, a mixture of two scenes, so nothing is: the page keeps its
-        # scene, the viewer stops counting as shown (clear()'s precedent), and
-        # the next show() publishes the restored one. load_state used to add()
-        # the file frame by frame, one output per frame, onto whatever the
-        # page held.
         if self._is_live:
             if self._page_shows_start_of(replaced):
                 handle = self._latest_output_handle
                 self._send_incremental_update()
-                # ...and a later replace() leaves that update alone. With
-                # persistence on, replace() rewrites the output of the last
-                # update that carried frames, and this one can carry the whole
-                # file: rewritten, a reopened notebook would replay one frame
-                # where the file had hundreds. With no handle, replace() writes
-                # an output of its own.
                 if self._latest_output_handle is not handle:
                     self._latest_output_handle = None
             else:
-                self._sent_plugins = {}
-                self._sent_plugin_sources = {}
-                self._is_live = False
-                self._sent_frame_count = {}
-                self._sent_metadata = {}
+                self._publisher.reset_live_state()
                 print("Note: the viewer on screen still shows its previous scene."
                       " A viewer on the page can be added to but not emptied, and"
                       " this file's scene does not begin with what it shows;"
                       " show() displays the restored scene.")
 
-        # State loaded - user must call show() to display
         if not self.objects:
             print("Warning: No objects loaded from state file.")
 
@@ -5859,19 +4334,22 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         if not self.objects:
             print("Warning: exporting a viewer with nothing added to it.")
         was_sharing, was_live = self._share_library, self._is_live
+        saved_orient = self._orient_request if was_live else None
         self._share_library = False
         self._is_live = False
         try:
             if bundle == 'inline':
-                body = self._display_viewer(static_data=self.objects)
+                body = self._display_viewer(static_data=self.objects, mark_sent=not was_live)
                 head = ''
             else:
                 body = self._display_viewer(static_data=self.objects,
-                                            include_libs=False)
+                                            include_libs=False, mark_sent=not was_live)
                 src = self._bundle_filename() if bundle == 'external' else bundle
                 head = '<script src="' + src + '"></script>\n'
         finally:
             self._share_library, self._is_live = was_sharing, was_live
+            if was_live:
+                self._orient_request = saved_orient
         name = title or (self.objects[0]["name"] if self.objects else 'py2Dmol')
         return ('<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
                 '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
