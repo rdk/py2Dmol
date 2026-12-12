@@ -65,7 +65,12 @@ same thing on both, and switching tabs keeps it.</p>
 
 <script id="src">
 (async () => {
-  const text = await (await fetch('../1TIM.cif')).text();
+  const resp = await fetch('data/p2rank-1fbl/1fbl.cif.gz');
+  if (!resp.ok) throw new Error(`HTTP ${resp.status} loading structure`);
+  const bytes = new Uint8Array(await resp.arrayBuffer());
+  const text = (bytes[0] === 0x1f && bytes[1] === 0x8b)
+    ? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text()
+    : new TextDecoder().decode(bytes);
 
   // controls: true is what MOUNTS the panel on the embed path - it is what
   // sends show() through wireViewerUI instead of the bare-canvas wirer - and
@@ -117,7 +122,7 @@ same thing on both, and switching tabs keeps it.</p>
       xlabel: 'Residue', ylabel: 'Residue',
     }),
     // 🔴 THE BOUNDS HAVE TO FIT WHAT YOU ARE DRAWING. This was 0-25.5 A at
-    // first, and in a 494-residue dimer nearly every pair is past that, so
+    // first, and on a full biological assembly nearly every pair is past that, so
     // the map saturated to a flat black with a white diagonal: arithmetically
     // correct and visually empty. 0-127.5 covers the whole molecule.
     distance: Object.assign(enc(dist, 0, 127.5), {
@@ -126,6 +131,7 @@ same thing on both, and switching tabs keeps it.</p>
     }),
   };
   v.replaceFrame(frame);
+  v.setSlots(null);
 })();
 </script>
 <script>
