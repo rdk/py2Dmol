@@ -447,6 +447,9 @@
     let msaViewMode = 'msa'; // 'msa', 'pssm', 'logo', or 'coverage'
     let useBitScore = true; // true for bit-score, false for probabilities
     let renderScheduled = false;
+    let msaRenderRaf = 0;
+    const msaDeferredTimers = new Set();
+    const boundMsaRenderers = typeof WeakSet === 'function' ? new WeakSet() : null;
 
     // Filter and sort settings
     let shouldSortByIdentity = true; // true for sorted by similarity, false for original order
@@ -591,7 +594,8 @@
     function scheduleRender() {
         if (renderScheduled) return;
         renderScheduled = true;
-        requestAnimationFrame(() => {
+        msaRenderRaf = requestAnimationFrame(() => {
+            msaRenderRaf = 0;
             renderScheduled = false;
             renderForMode(msaViewMode);
         });
@@ -3179,6 +3183,7 @@
             this.mode = mode;
             this.config = config; // { charWidth, supportsVerticalScroll, getScrollLimits }
             this.listeners = [];
+            this._dragCleanups = new Set();
             this.scrollbarDragState = {
                 isDragging: false,
                 dragType: null,
@@ -3375,14 +3380,17 @@
                 }
             };
 
-            const handleDragEnd = () => {
+            const cleanupVDrag = () => {
                 this.scrollbarDragState.isDragging = false;
                 this.scrollbarDragState.dragType = null;
                 window.removeEventListener('mousemove', handleDrag);
                 window.removeEventListener('mouseup', handleDragEnd);
                 window.removeEventListener('touchmove', handleDrag);
                 window.removeEventListener('touchend', handleDragEnd);
+                this._dragCleanups.delete(cleanupVDrag);
             };
+            const handleDragEnd = () => { cleanupVDrag(); };
+            this._dragCleanups.add(cleanupVDrag);
 
             window.addEventListener('mousemove', handleDrag);
             window.addEventListener('mouseup', handleDragEnd);
@@ -3418,14 +3426,17 @@
                 }
             };
 
-            const handleDragEnd = () => {
+            const cleanupHDrag = () => {
                 this.scrollbarDragState.isDragging = false;
                 this.scrollbarDragState.dragType = null;
                 window.removeEventListener('mousemove', handleDrag);
                 window.removeEventListener('mouseup', handleDragEnd);
                 window.removeEventListener('touchmove', handleDrag);
                 window.removeEventListener('touchend', handleDragEnd);
+                this._dragCleanups.delete(cleanupHDrag);
             };
+            const handleDragEnd = () => { cleanupHDrag(); };
+            this._dragCleanups.add(cleanupHDrag);
 
             window.addEventListener('mousemove', handleDrag);
             window.addEventListener('mouseup', handleDragEnd);
@@ -3466,7 +3477,7 @@
                 scheduleRender();
             };
 
-            const handlePanDragEnd = () => {
+            const cleanupPanDrag = () => {
                 if (this.panDragState) {
                     this.panDragState.isDragging = false;
                 }
@@ -3475,7 +3486,10 @@
                 window.removeEventListener('mouseup', handlePanDragEnd);
                 window.removeEventListener('touchmove', handlePanDrag);
                 window.removeEventListener('touchend', handlePanDragEnd);
+                this._dragCleanups.delete(cleanupPanDrag);
             };
+            const handlePanDragEnd = () => { cleanupPanDrag(); };
+            this._dragCleanups.add(cleanupPanDrag);
 
             window.addEventListener('mousemove', handlePanDrag);
             window.addEventListener('mouseup', handlePanDragEnd);
@@ -3484,6 +3498,12 @@
         }
 
         cleanup() {
+            if (this._dragCleanups) {
+                for (const fn of Array.from(this._dragCleanups)) {
+                    try { fn(); } catch (_) {}
+                }
+                this._dragCleanups.clear();
+            }
             this.listeners.forEach(({ element, event, handler }) => {
                 element.removeEventListener(event, handler);
             });
@@ -3924,7 +3944,7 @@
         pssmCanvasData.container.appendChild(tooltip);
 
         // Add hover tooltip functionality
-        canvas.addEventListener('mousemove', (e) => {
+        const onPssmMouseMove = (e) => {
             const pos = getCanvasPositionFromMouse(e, canvas);
             const { logicalWidth, logicalHeight } = getLogicalCanvasDimensions(canvas);
             const { scrollableAreaX, scrollableAreaY } = getScrollableAreaForMode('pssm', logicalWidth, logicalHeight);
@@ -3970,11 +3990,16 @@
             } else {
                 tooltip.style.display = 'none';
             }
-        });
-
-        canvas.addEventListener('mouseleave', () => {
+        };
+        const onPssmMouseLeave = () => {
             tooltip.style.display = 'none';
-        });
+        };
+        canvas.addEventListener('mousemove', onPssmMouseMove);
+        canvas.addEventListener('mouseleave', onPssmMouseLeave);
+        pssmCanvasData.listeners = [
+            { element: canvas, event: 'mousemove', handler: onPssmMouseMove },
+            { element: canvas, event: 'mouseleave', handler: onPssmMouseLeave },
+        ];
 
         renderPSSMCanvas();
     }
@@ -5122,6 +5147,8 @@
 
         setCallbacks: function (cb) {
             callbacks = Object.assign({}, callbacks, cb);
+            const r = callbacks.getRenderer ? callbacks.getRenderer() : null;
+            if (r) _hookMsaRendererDispose(r);
         },
 
         parseA3M: parseA3M,
@@ -5195,6 +5222,8 @@
         },
 
         setMSAData: function (data, chainId = null) {
+            const curR = callbacks.getRenderer ? callbacks.getRenderer() : null;
+            if (curR) _hookMsaRendererDispose(curR);
 
             // Ensure container lays out header + stage as grid
             (function ensureMSALayout() {
@@ -5516,6 +5545,24 @@
         },
 
         clear: function () {
+            if (activeInteractionManager) {
+                activeInteractionManager.cleanup();
+                activeInteractionManager = null;
+            }
+            if (msaRenderRaf) {
+                if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(msaRenderRaf);
+                msaRenderRaf = 0;
+            }
+            renderScheduled = false;
+            for (const tid of msaDeferredTimers) clearTimeout(tid);
+            msaDeferredTimers.clear();
+            if (pssmCanvasData && Array.isArray(pssmCanvasData.listeners)) {
+                for (const l of pssmCanvasData.listeners) {
+                    l.element.removeEventListener(l.event, l.handler);
+                }
+                pssmCanvasData.listeners = [];
+            }
+
             // Cleanup resize observers before clearing data
             if (msaCanvasData?.resizeObserver) {
                 msaCanvasData.resizeObserver.disconnect();
@@ -5989,18 +6036,40 @@
         if (typeof window !== 'undefined') {
             // Trigger MSA viewer update if available
             if (window.updateMSAContainerVisibility) {
-                setTimeout(() => {
+                const tid = setTimeout(() => {
+                    msaDeferredTimers.delete(tid);
                     window.updateMSAContainerVisibility();
                 }, 100);
+                msaDeferredTimers.add(tid);
             }
             if (window.updateMSAChainSelectorIndex) {
-                setTimeout(() => {
+                const tid2 = setTimeout(() => {
+                    msaDeferredTimers.delete(tid2);
                     window.updateMSAChainSelectorIndex();
                 }, 100);
+                msaDeferredTimers.add(tid2);
             }
         }
 
         return extractedObject.msa;
+    }
+
+    function _hookMsaRendererDispose(renderer) {
+        if (!renderer || renderer._disposed || typeof renderer._onDispose !== 'function') return;
+        if (boundMsaRenderers) {
+            if (boundMsaRenderers.has(renderer)) return;
+            boundMsaRenderers.add(renderer);
+        } else if (renderer._msaDisposeHooked) {
+            return;
+        } else {
+            renderer._msaDisposeHooked = true;
+        }
+        renderer._onDispose(() => {
+            const cur = callbacks.getRenderer ? callbacks.getRenderer() : null;
+            if (!cur || cur === renderer) {
+                if (window.MSA && typeof window.MSA.clear === 'function') window.MSA.clear();
+            }
+        });
     }
 
 

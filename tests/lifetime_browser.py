@@ -37,6 +37,7 @@ import socketserver
 import sys
 import tempfile
 import threading
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -44,6 +45,11 @@ sys.path.insert(0, HERE)
 import cdp  # noqa: E402
 
 BUNDLE = "/py2Dmol/resources/bundles/py2Dmol.embed.min.js"
+BUNDLES = {
+    "embed": "/py2Dmol/resources/bundles/py2Dmol.embed.min.js",
+    "notebook": "/py2Dmol/resources/bundles/py2Dmol.notebook.min.js",
+    "full": "/py2Dmol/resources/bundles/py2Dmol.full.min.js",
+}
 PAGE_PATH = "/__lifetime__.html"
 
 # Chrome reports this as an error event, and by the specification it is a
@@ -59,9 +65,12 @@ BENIGN = ("ResizeObserver loop completed with undelivered notifications",)
 INSTRUMENT = r"""
 (function () {
     const T = window.__track = { listeners: new Map(), once: [], mo: [], ro: [], io: [], bc: [], probeSeen: 0 };
+    const isMql = (t) => typeof MediaQueryList === 'function' && t instanceof MediaQueryList;
     const tracked = (t) => t === window || t === document
+        || isMql(t)
         || (t instanceof Element && t.hasAttribute('data-track'));
-    const nameOf = (t) => (t === window ? 'window' : t === document ? 'document' : '#' + t.id);
+    const nameOf = (t) => (t === window ? 'window' : t === document ? 'document'
+        : isMql(t) ? 'mql' : '#' + t.id);
     const proto = EventTarget.prototype;
     const add = proto.addEventListener;
     const rem = proto.removeEventListener;
@@ -192,7 +201,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         path, _, query = self.path.partition("?")
         if path == PAGE_PATH:
-            body = (PAGE.replace("__BUNDLE__", BUNDLE)
+            qs = urllib.parse.parse_qs(query)
+            bundle_name = qs.get("bundle", ["embed"])[0]
+            bundle_path = BUNDLES.get(bundle_name, BUNDLE)
+            body = (PAGE.replace("__BUNDLE__", bundle_path)
                     .replace("__INSTRUMENT__", INSTRUMENT if "instrument=1" in query else "")
                     .encode("utf-8"))
             self.send_response(200)
@@ -572,8 +584,9 @@ out.statsBefore = py2Dmol.workerStats();
     const g = gateParses();
     try {
         const pA = settle(py2Dmol.showAsync(host, A, UW));
+        await until(() => g.gates.has(A));
         const pB = settle(py2Dmol.showAsync(host, B, UW));
-        await until(() => g.gates.size >= 2);
+        await until(() => g.gates.has(B));
         g.gates.get(B)();
         const sB = await pB;
         const afterNewer = nPos(reg());
@@ -592,8 +605,9 @@ out.statsBefore = py2Dmol.workerStats();
     const g = gateParses();
     try {
         const pA = settle(py2Dmol.showAsync(host, A, UW));
+        await until(() => g.gates.has(A));
         const pB = settle(py2Dmol.showAsync(host, B, UW));
-        await until(() => g.gates.size >= 2);
+        await until(() => g.gates.has(B));
         g.gates.get(A)();
         const sA = await pA;
         const afterOlder = nPos(reg());
@@ -611,8 +625,8 @@ out.statsBefore = py2Dmol.workerStats();
     const g = gateParses();
     try {
         const pA = settle(py2Dmol.showAsync(host, A, UW));
+        await until(() => g.gates.has(A));
         const rB = py2Dmol.show(host, B, UW);
-        await until(() => g.gates.size >= 1);
         g.gates.get(A)();
         const sA = await pA;
         await raf();
@@ -776,7 +790,440 @@ out.errors = errors();
     out.fireAndForget = { pageErrors: window.__testErrors.slice(before), shown: nPos(reg()), newerLive: live(rB) };
     clear();
 }
+
+// ABORT SIGNAL: pre-aborted & mid-parse cancellation (including worker terminate+replace, PF18).
+{
+    const huge = __makeCIF(8000, 'huge');
+    const ac0 = new AbortController();
+    ac0.abort('pre-aborted');
+    const sPre = await settle(py2Dmol.showAsync(host, B, Object.assign({}, UW, { signal: ac0.signal })));
+    const preCanvases = host.querySelectorAll('canvas').length;
+
+    // Wrap Worker.prototype.terminate briefly to observe real PF18 worker cancellation.
+    const origTerm = Worker.prototype.terminate;
+    let termCount = 0;
+    Worker.prototype.terminate = function () { termCount++; return origTerm.apply(this, arguments); };
+    let sMid = null, sNext = null, statsBefore = null, statsAfter = null, abortedMs = null;
+    try {
+        const ac1 = new AbortController();
+        statsBefore = py2Dmol.workerStats();
+        const pMid = settle(py2Dmol.showAsync(host, huge, Object.assign({}, UW, { signal: ac1.signal })));
+        await until(() => py2Dmol.workerStats().activeWorkers >= 1);
+        const tAbort = performance.now();
+        ac1.abort('user cancelled');
+        sMid = await pMid;
+        abortedMs = +(performance.now() - tAbort).toFixed(1);
+        statsAfter = py2Dmol.workerStats();
+        sNext = await settle(py2Dmol.showAsync(host, B, UW));
+        await raf();
+        out.abortSignal = {
+            pre: outcome(sPre),
+            preCanvases,
+            mid: outcome(sMid),
+            abortedMs,
+            termCount,
+            workersBefore: statsBefore.workersCreated,
+            workersAfter: statsAfter.workersCreated,
+            next: outcome(sNext),
+            nextShown: nPos(reg()),
+            nextLive: sNext.ok && live(sNext.v),
+        };
+    } finally {
+        Worker.prototype.terminate = origTerm;
+    }
+    clear();
+
+    const acGrid0 = new AbortController();
+    acGrid0.abort();
+    const sGridPre = await settle(py2Dmol.mountGridAsync([
+        { target: hostA, text: B }, { target: hostB, text: A }],
+        Object.assign({}, UW, { signal: acGrid0.signal })));
+    const acGrid1 = new AbortController();
+    const pGridMid = settle(py2Dmol.mountGridAsync([
+        { target: hostA, text: huge }, { target: hostB, text: huge }],
+        Object.assign({}, UW, { signal: acGrid1.signal })));
+    await until(() => py2Dmol.workerStats().activeWorkers >= 1);
+    acGrid1.abort();
+    const sGridMid = await pGridMid;
+    await raf();
+    out.abortGridSignal = {
+        pre: outcome(sGridPre),
+        mid: outcome(sGridMid),
+        canvasesA: hostA.querySelectorAll('canvas').length,
+        canvasesB: hostB.querySelectorAll('canvas').length,
+    };
+    clear(); clear(hostB);
+}
+
+// STALE DISPOSE: disposing a stale renderer must NOT delete its replacement under the same viewerId.
+{
+    const opts = { controls: true, play: false, box: false, rotate: false };
+    const r1 = py2Dmol.show(host, A, opts);
+    await raf();
+    // Simulate a replacement registering under the same viewerId while stale r1 is not yet disposed.
+    host._py2dmolRenderer = null;
+    delete window.py2dmol_viewers[r1.viewerId];
+    const r2 = py2Dmol.show(host, B, opts);
+    await raf();
+    const cfg2 = r2._registryConfig;
+    r1.dispose();
+    await raf();
+    const regEntry = window.py2dmol_viewers[r2.viewerId];
+    const cfgEntry = window.py2dmol_configs ? window.py2dmol_configs[r2.viewerId] : null;
+    out.staleDispose = {
+        r1Disposed: !!r1._disposed,
+        r2Disposed: !!r2._disposed,
+        regPreserved: !!(regEntry && regEntry.renderer === r2),
+        cfgPreserved: !!(cfgEntry && cfgEntry === cfg2),
+        elPreserved: host._py2dmolRenderer === r2,
+        cssPreserved: !!document.getElementById('py2dmol-embed-css-' + r2.viewerId),
+    };
+    r2.dispose();
+    host.innerHTML = '';
+}
 return out;
+"""]
+
+# Twenty-five notebook viewers on one page: ONE singleton MutationObserver
+# callback per DOM mutation, mailbox routing by ID, and auto-dispose on DOM removal (PF17).
+NOTEBOOK_25 = [r"""
+const snap = window.__snapshot;
+const diff = (a, b) => {
+    const d = {};
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+        const x = a[k] || 0, y = b[k] || 0;
+        if (x !== y) d[k] = y - x;
+    }
+    return d;
+};
+const makeNotebookShell = (id) => `
+  <div id="${id}" style="position:relative;display:inline-block;width:120px;height:120px;">
+    <div id="mainContainer">
+      <div id="viewerWrapper">
+        <div id="canvasContainer" style="width:100px;height:100px;">
+          <canvas id="canvas"></canvas>
+        </div>
+        <div id="controlsContainer" style="display:none;">
+          <button id="playButton"></button><input type="range" id="frameSlider"><span id="frameCounter"></span>
+          <button id="speedButton"></button><button id="overlayButton"></button>
+        </div>
+      </div>
+      <div id="heatmapContainer" style="display:none;"><canvas id="heatmapCanvas" width="100" height="100"></canvas></div>
+      <div id="plddtContainer" style="display:none;"></div>
+      <div id="scatterContainer" style="display:none;"><canvas id="scatterCanvas" width="100" height="100"></canvas></div>
+      <div id="rightPanelContainer" style="display:none;">
+        <button id="orientButton"></button><button id="focusButton"></button>
+        <input type="checkbox" id="rotationCheckbox"><select id="objectSelect"></select>
+        <button id="styleToggle"></button><button id="clipButton"></button><button id="saveImageButton"></button>
+        <div id="stylePanelMount"></div><div id="selectionPanelMount"></div>
+      </div>
+    </div>
+    <script type="application/json" id="py2dmol_live_${id}" data-seq="-1"></script>
+  </div>`;
+const staticFrame = () => ({
+    coords: [[0,0,0],[3.8,0,0],[7.6,1.2,0],[11.4,0,0]],
+    chains: ['A','A','A','A'],
+    position_types: ['P','P','P','P'],
+    plddts: [90,85,88,92],
+    bonds: [],
+});
+const mountNotebook = (parent, id, gpu) => {
+    parent.insertAdjacentHTML('beforeend', makeNotebookShell(id));
+    window.py2dmol_configs = window.py2dmol_configs || {};
+    window.py2dmol_staticData = window.py2dmol_staticData || {};
+    window.py2dmol_configs[id] = { viewer_id: id, display: { size: [100, 100], controls: false }, rendering: { gpu } };
+    window.py2dmol_staticData[id] = [{ name: '0', frames: [staticFrame()] }];
+    const container = document.getElementById(id);
+    window.initializePy2DmolViewer(container, id);
+    return (window.py2dmol_viewers[id] || {}).renderer || null;
+};
+const root = document.createElement('div');
+root.id = 'nbRoot';
+document.body.appendChild(root);
+L.nbBase = snap();
+const N = 25;
+L.nbViewers = [];
+L.nbCells = [];
+for (let i = 0; i < N; i++) {
+    const cell = document.createElement('div');
+    cell.className = 'cell-output';
+    cell.id = 'nb_cell_' + i;
+    root.appendChild(cell);
+    L.nbViewers.push(mountNotebook(cell, 'nb_v_' + i, false));
+    L.nbCells.push(cell);
+}
+await raf(); await raf();
+const sMounted = snap();
+const probeOnce = async () => {
+    const c0 = window.__track.probeSeen;
+    const p = document.createElement('span');
+    p.__probe = true;
+    document.body.appendChild(p);
+    await sleep(30);
+    const c1 = window.__track.probeSeen;
+    p.remove();
+    await sleep(30);
+    const c2 = window.__track.probeSeen;
+    return { add: c1 - c0, remove: c2 - c1, total: c2 - c0 };
+};
+const probe25 = await probeOnce();
+// Mailbox update targeted at viewer #7 only
+const mb7 = document.getElementById('py2dmol_live_nb_v_7');
+mb7.setAttribute('data-seq', '1');
+mb7.textContent = JSON.stringify({ seq: 1, frames: { '0': [staticFrame()] }, meta: {} });
+await sleep(40);
+const mailboxRouted = (L.nbViewers[7] && L.nbViewers[7].objectsData['0'].frames.length === 2)
+    && (L.nbViewers[0] && L.nbViewers[0].objectsData['0'].frames.length === 1);
+
+// Moving a connected viewer container in a single appendChild must NOT auto-dispose it
+const moveEl = document.getElementById('nb_v_4');
+root.appendChild(moveEl);
+await sleep(40); await raf();
+const movedStillAlive = !!(L.nbViewers[4] && !L.nbViewers[4]._disposed);
+
+// Removing an ancestor output cell MUST auto-dispose the viewer inside it
+L.nbCells[3].remove();
+await sleep(50); await raf();
+const removedCellDisposed = !!(L.nbViewers[3] && L.nbViewers[3]._disposed);
+const removedRegGone = !window.py2dmol_viewers['nb_v_3'];
+const remainingAlive = L.nbViewers.filter((v, idx) => idx !== 3 && v && !v._disposed).length;
+
+// Remove the other 24 CPU viewers cleanly, then verify 1 GPU cell removal auto-disposes too
+L.nbCells.forEach((c, idx) => { if (idx !== 3) c.remove(); });
+moveEl.remove();
+await sleep(50); await raf();
+const allCpuDisposed = L.nbViewers.every((v) => v && v._disposed);
+const gpuCell = document.createElement('div');
+root.appendChild(gpuCell);
+const vGpu = mountNotebook(gpuCell, 'nb_v_gpu', true);
+await raf(); await raf();
+gpuCell.remove();
+await sleep(50); await raf();
+L.nbGpuDisposed = !!(vGpu && vGpu._disposed);
+root.remove();
+return {
+    count: L.nbViewers.length,
+    mutationObserversAt25: sMounted['observers:mutation'] || 0,
+    bodyMutationObserversAt25: sMounted['observers:mutation on body'] || 0,
+    probeCallbacksAt25: probe25,
+    mailboxRouted,
+    movedStillAlive,
+    removedCellDisposed,
+    removedRegGone,
+    remainingAlive,
+    allCpuDisposed,
+    gpuCellRemovedDisposed: L.nbGpuDisposed,
+};
+""", r"""
+const snap = window.__snapshot;
+const diff = (a, b) => {
+    const d = {};
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+        const x = a[k] || 0, y = b[k] || 0;
+        if (x !== y) d[k] = y - x;
+    }
+    return d;
+};
+const c0 = window.__track.probeSeen;
+const p = document.createElement('span');
+p.__probe = true;
+document.body.appendChild(p);
+await sleep(30);
+p.remove();
+await sleep(30);
+return {
+    finalLeaks: diff(L.nbBase, snap()),
+    probeCallbacksAtZero: window.__track.probeSeen - c0,
+    errors: errors(),
+};
+"""]
+
+# Full mount with all panels (slots, heatmap, plddt, scatter, seq, msa, selection, controls) ->
+# dispose returns listener/observer/scheduler/panel counts to baseline while vB keeps drawing.
+ALL_PANELS = [r"""
+const snap = window.__snapshot;
+const diff = (a, b) => {
+    const d = {};
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+        const x = a[k] || 0, y = b[k] || 0;
+        if (x !== y) d[k] = y - x;
+    }
+    return d;
+};
+const vB = L.vB = py2Dmol.show(hostB, __makeCIF(140, 'vb'), Object.assign({}, UW, { rotate: true }));
+L.bDraws = 0;
+const bDraw = vB._renderToContext.bind(vB);
+vB._renderToContext = (...a) => { L.bDraws++; return bDraw(...a); };
+await raf(); await raf();
+L.base = snap();
+L.baseScopedStyles = document.querySelectorAll('style[id^="py2dmol-selection-css-"], style[id^="py2dmol-embed-css-"]').length;
+L.baseSched = window.py2dmolScheduler.stats();
+
+const stageRoot = document.createElement('div');
+stageRoot.innerHTML = `
+  <div id="panelHost" data-track style="width:900px;">
+    <div id="mainContainer" style="display:flex;gap:12px;">
+      <div id="viewerWrapper">
+        <div id="canvasContainer" style="width:260px;height:220px;"><canvas id="canvas"></canvas></div>
+        <div id="controlsContainer">
+          <button id="playButton"></button><input type="range" id="frameSlider" min="0" max="2" value="0">
+          <span id="frameCounter"></span><button id="speedButton"></button><button id="overlayButton"></button>
+        </div>
+      </div>
+      <div id="heatmapContainer"><canvas id="heatmapCanvas" width="220" height="220"></canvas></div>
+      <div id="plddtContainer"></div>
+      <div id="scatterContainer"><canvas id="scatterCanvas" width="220" height="220"></canvas></div>
+      <div id="rightPanelContainer">
+        <button id="orientButton"></button><button id="focusButton"></button>
+        <input type="checkbox" id="rotationCheckbox"><select id="objectSelect"></select>
+        <button id="styleToggle"></button><button id="clipButton"></button><button id="saveImageButton"></button>
+        <div id="stylePanelMount"></div><div id="selectionPanelMount"></div>
+      </div>
+    </div>
+  </div>
+  <div id="sequence-viewer-container"><div class="sequence-actions"></div><div id="sequenceView"></div></div>
+  <div id="msa-viewer-container"><div id="msa-buttons">
+    <select id="msaModeSelect"><option value="msa">MSA</option><option value="pssm">PSSM</option></select>
+    <input id="coverageSlider" type="range" min="0" max="100" value="75"><span id="coverageValue">75%</span>
+    <input id="identitySlider" type="range" min="0" max="100" value="15"><span id="identityValue">15%</span>
+    <span id="msaSequenceCount"></span><select id="msaChainSelect"></select>
+  </div><div id="msaView"></div></div>`;
+document.body.appendChild(stageRoot);
+
+const NRES = 20;
+const mat = (val) => Array.from({ length: NRES }, (_, i) => Array.from({ length: NRES }, (_, j) => +(val + Math.abs(i - j) * 0.2).toFixed(2)));
+const coords = Array.from({ length: NRES }, (_, i) => [i * 3.8, Math.sin(i) * 2, Math.cos(i) * 2]);
+const chains = Array.from({ length: NRES }, () => 'A');
+const ptypes = Array.from({ length: NRES }, () => 'P');
+const plddts = Array.from({ length: NRES }, (_, i) => 60 + (i % 35));
+const rnums = Array.from({ length: NRES }, (_, i) => i + 1);
+const pae = mat(1.0);
+const disto = mat(2.0);
+const frames = [0, 1, 2].map((fi) => ({
+    coords: coords.map(([x, y, z]) => [x + fi * 0.1, y, z]),
+    chains, position_types: ptypes, plddts, pae, pae_n: NRES,
+    maps: { pae: { matrix: pae, label: 'PAE' }, distogram: { matrix: disto, label: 'Distogram' } },
+    scatter: [fi + 1, (fi + 1) * 2.5],
+    residue_numbers: rnums,
+    position_names: Array.from({ length: NRES }, () => 'ALA'),
+    bonds: [],
+}));
+window.py2dmol_configs = window.py2dmol_configs || {};
+window.py2dmol_staticData = window.py2dmol_staticData || {};
+const vId = 'panelHost';
+window.py2dmol_configs[vId] = {
+    viewer_id: vId,
+    display: { size: [260, 220], controls: true },
+    playback: { play: true },
+    selection: { enabled: true },
+    heatmap: { enabled: true },
+    pae: { enabled: true },
+    plddt: { enabled: true },
+    scatter: { enabled: true },
+    slots: ['pae', 'plddt', 'scatter'],
+    rendering: { gpu: true, autoRotate: true },
+};
+window.py2dmol_staticData[vId] = [{ name: 'obj0', scatter_config: { xlabel: 'X', ylabel: 'Y' }, frames }];
+const panelHost = document.getElementById('panelHost');
+window.initializePy2DmolViewer(panelHost, vId);
+const vA = L.vA = (window.py2dmol_viewers[vId] || {}).renderer || null;
+await raf(); await raf(); await sleep(40);
+
+// Activate SEQ and MSA panels against vA and exercise interactions (PSSM hover + canvas drags)
+if (window.SEQ) {
+    window.SEQ.setCallbacks({
+        getRenderer: () => (L.vA && !L.vA._disposed ? L.vA : null),
+        getObjectSelect: () => document.querySelector('#panelHost #objectSelect'),
+        applySelection: () => {},
+    });
+    window.SEQ.buildView();
+    window.SEQ.setHoveredResidue({ position: 0, chain: 'A', residueNumber: 1, resName: 'ALA' });
+}
+if (window.MSA) {
+    window.MSA.setCallbacks({
+        getRenderer: () => (L.vA && !L.vA._disposed ? L.vA : null),
+        onFilterChange: () => {},
+        updateStructure: () => {},
+    });
+    const msaData = window.MSA.parseFasta('>query\n' + 'A'.repeat(NRES) + '\n>hit1\n' + 'AT'.repeat(NRES / 2) + '\n');
+    window.MSA.setMSAData(msaData, 'A');
+    window.MSA.setMSAMode('pssm');
+    await raf();
+    const pssmCv = document.querySelector('#msa-viewer-container canvas');
+    if (pssmCv) pssmCv.dispatchEvent(new MouseEvent('mousemove', { clientX: 40, clientY: 40, bubbles: true }));
+    window.MSA.setMSAMode('msa');
+    await raf();
+    const msaCv = document.querySelector('#msa-viewer-container canvas');
+    if (msaCv) msaCv.dispatchEvent(new MouseEvent('mousedown', { clientX: 40, clientY: 20, bubbles: true }));
+}
+if (vA && vA.heatmapRenderer && vA.heatmapRenderer.canvas) {
+    vA.heatmapRenderer.canvas.dispatchEvent(new MouseEvent('mousedown', { clientX: 50, clientY: 50, bubbles: true }));
+}
+if (vA && vA.canvas) {
+    vA.canvas.dispatchEvent(new MouseEvent('mousedown', { clientX: 50, clientY: 50, bubbles: true }));
+}
+await raf();
+const duringTakes = diff(L.base, snap());
+const liveSummary = {
+    hasHeatmap: !!(vA && vA.heatmapRenderer),
+    hasPlddt: !!(vA && vA.plddtRenderer),
+    hasScatter: !!(vA && vA.scatterRenderer),
+    hasSlots: !!(vA && vA._slots),
+    hasSeqCanvas: !!document.querySelector('#sequenceView canvas'),
+    hasMsaCanvas: !!document.querySelector('#msa-viewer-container canvas'),
+    tookSubscriptions: Object.keys(duringTakes).length > 0,
+};
+
+L.vARef = new WeakRef(vA);
+vA.dispose();
+L.vA = null;
+L.afterDisposeRefs = {
+    heatmapNull: vA.heatmapRenderer === null,
+    scatterNull: vA.scatterRenderer === null,
+    plddtNull: vA.plddtRenderer === null,
+    slotsNull: vA._slots === null,
+    heatmapPoolEmpty: !vA._heatmapPool || vA._heatmapPool.length === 0,
+};
+panelHost.innerHTML = '';
+stageRoot.remove();
+L.bDrawsMid = L.bDraws;
+await raf(); await raf(); await sleep(40);
+return { liveSummary, afterDisposeRefs: L.afterDisposeRefs };
+""", r"""
+const snap = window.__snapshot;
+const diff = (a, b) => {
+    const d = {};
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+        const x = a[k] || 0, y = b[k] || 0;
+        if (x !== y) d[k] = y - x;
+    }
+    return d;
+};
+const vB = L.vB;
+for (let i = 0; i < 6; i++) await raf();
+const bDrawsEnd = L.bDraws;
+vB.render('final check');
+const sched = window.py2dmolScheduler.stats();
+const res = {
+    leaked: diff(L.base, snap()),
+    scopedStylesDelta: document.querySelectorAll('style[id^="py2dmol-selection-css-"], style[id^="py2dmol-embed-css-"]').length - L.baseScopedStyles,
+    disposedAlive: L.vARef.deref() ? 1 : 0,
+    sched: {
+        registeredDelta: sched.registered - L.baseSched.registered,
+        urgentCount: sched.urgentCount,
+        bgSpinCount: sched.bgSpinCount,
+    },
+    secondViewer: {
+        drawsAdvanced: bDrawsEnd > L.bDrawsMid,
+        disposed: !!vB._disposed,
+        useGPU: !!vB.useGPU,
+        style: vB.style,
+        gpuDrewLastFrame: !!vB.gpuDrewLastFrame,
+    },
+    errors: errors(),
+};
+vB.dispose();
+return res;
 """]
 
 
@@ -791,15 +1238,18 @@ def collect_garbage(ws):
     ws.call("HeapProfiler.collectGarbage")
 
 
-def run_page(ws, port, steps, instrument=False, what=""):
+def run_page(ws, port, steps, instrument=False, bundle="embed", ready_expr=None, what=""):
     """A fresh page, then each step evaluated in it, with a collection between
     one step and the next; the results are merged. A fresh page is a fresh
     worker pool and fresh module state, so sections cannot leak into each
     other."""
-    q = "?instrument=1" if instrument else ""
+    params = [f"bundle={bundle}"]
+    if instrument:
+        params.append("instrument=1")
+    q = "?" + "&".join(params)
     ws.call("Page.navigate", url=f"http://127.0.0.1:{port}{PAGE_PATH}{q}")
-    cdp.wait_for(ws, "document.readyState === 'complete' && !!window.py2Dmol && !!window.py2dmolWorkers",
-                 timeout=45, what=f"{what} page ready")
+    wait_expr = ready_expr or "document.readyState === 'complete' && !!window.py2Dmol && !!window.py2dmolWorkers"
+    cdp.wait_for(ws, wait_expr, timeout=45, what=f"{what} page ready")
     out = {}
     for i, body in enumerate(steps):
         if i:
@@ -940,6 +1390,60 @@ def check_mounts(res):
     assert f["shown"] == 142 and f["newerLive"], f"R2: an uncaught older call replaced the newer viewer: {f}"
     assert len(f["pageErrors"]) == 1 and f["pageErrors"][0].startswith("unhandledrejection: AbortError"), (
         f"a superseded call nobody catches should surface as one unhandled AbortError: {f}")
+    ab = res["abortSignal"]
+    print("   abortSignal:", json.dumps(ab, sort_keys=True))
+    assert ab["pre"] == "AbortError" and ab["preCanvases"] == 0, f"pre-aborted showAsync did not reject cleanly: {ab}"
+    assert ab["mid"] == "AbortError", f"mid-parse aborted showAsync did not reject with AbortError: {ab}"
+    assert ab["termCount"] >= 1 and ab["workersAfter"] > ab["workersBefore"], (
+        f"PF18: active worker was not terminated and replaced on AbortSignal: {ab}")
+    assert ab["next"] == "resolved" and ab["nextShown"] == 142 and ab["nextLive"], (
+        f"PF18: subsequent showAsync after AbortSignal did not resolve cleanly: {ab}")
+    ag = res["abortGridSignal"]
+    print("   abortGridSignal:", json.dumps(ag, sort_keys=True))
+    assert ag["pre"] == "AbortError" and ag["mid"] == "AbortError", f"mountGridAsync AbortSignal did not reject: {ag}"
+    assert ag["canvasesA"] == 0 and ag["canvasesB"] == 0, f"aborted mountGridAsync mounted canvases: {ag}"
+    sd = res["staleDispose"]
+    print("   staleDispose:", json.dumps(sd, sort_keys=True))
+    assert sd["r1Disposed"] and not sd["r2Disposed"], f"staleDispose state invalid: {sd}"
+    assert sd["regPreserved"] and sd["cfgPreserved"] and sd["elPreserved"] and sd["cssPreserved"], (
+        f"A2: disposing stale renderer deleted replacement registry/DOM entries under the same viewerId: {sd}")
+    assert not res["errors"], f"page errors: {res['errors']}"
+
+
+def check_notebook_25(res):
+    print("   notebook25:", json.dumps(res, sort_keys=True))
+    assert res["count"] == 25, res
+    assert res["bodyMutationObserversAt25"] == 1, (
+        f"PF17: expected 1 singleton body MutationObserver for 25 notebook viewers: {res}")
+    p25 = res["probeCallbacksAt25"]
+    assert p25["add"] == 1 and p25["remove"] == 1, (
+        f"PF17: expected 1 observer callback per DOM change with 25 notebook viewers: {p25}")
+    assert res["mailboxRouted"], f"mailbox update did not route to target viewer only: {res}"
+    assert res["movedStillAlive"], f"reparenting a viewer container should not auto-dispose it: {res}"
+    assert res["removedCellDisposed"] and res["removedRegGone"] and res["remainingAlive"] == 24, (
+        f"removing a cell output did not auto-dispose only that viewer: {res}")
+    assert res["allCpuDisposed"] and res["gpuCellRemovedDisposed"], f"cleanup did not dispose all viewers: {res}"
+    assert not res["finalLeaks"], f"notebook25 left subscriptions behind: {res['finalLeaks']}"
+    assert res["probeCallbacksAtZero"] == 0, f"page observer stayed active at 0 viewers: {res}"
+    assert not res["errors"], f"page errors: {res['errors']}"
+
+
+def check_all_panels(res):
+    print("   allPanels:", json.dumps(res, sort_keys=True))
+    ls = res["liveSummary"]
+    assert ls["hasHeatmap"] and ls["hasPlddt"] and ls["hasScatter"] and ls["hasSlots"], ls
+    assert ls["hasSeqCanvas"] and ls["hasMsaCanvas"] and ls["tookSubscriptions"], ls
+    adr = res["afterDisposeRefs"]
+    assert all(adr.values()), f"dispose() did not clear panel references: {adr}"
+    assert not res["leaked"], f"allPanels leaked subscriptions on dispose(): {res['leaked']}"
+    assert res["scopedStylesDelta"] == 0, f"allPanels leaked scoped style tags: {res['scopedStylesDelta']}"
+    assert res["disposedAlive"] == 0, f"allPanels disposed renderer retained: {res}"
+    sched = res["sched"]
+    assert sched["registeredDelta"] == 0 and sched["urgentCount"] == 0 and sched["bgSpinCount"] == 0, (
+        f"allPanels scheduler state did not return to baseline: {sched}")
+    sec = res["secondViewer"]
+    assert sec["drawsAdvanced"] and not sec["disposed"] and (not sec["useGPU"] or sec["gpuDrewLastFrame"]), (
+        f"second viewer stopped drawing after allPanels dispose: {sec}")
     assert not res["errors"], f"page errors: {res['errors']}"
 
 
@@ -972,6 +1476,16 @@ def main():
         results["retention"] = run_page(ws, http_port, RETENTION, what="retention")
         results["listeners"] = run_page(ws, http_port, LISTENERS, instrument=True, what="listeners")
         results["mounts"] = run_page(ws, http_port, MOUNTS, what="mounts")
+        results["notebook25"] = run_page(
+            ws, http_port, NOTEBOOK_25, instrument=True, bundle="notebook",
+            ready_expr="document.readyState === 'complete' && typeof window.initializePy2DmolViewer === 'function'",
+            what="notebook25",
+        )
+        results["allPanels"] = run_page(
+            ws, http_port, ALL_PANELS, instrument=True, bundle="full",
+            ready_expr="document.readyState === 'complete' && !!window.py2Dmol && typeof window.initializePy2DmolViewer === 'function'",
+            what="allPanels",
+        )
     finally:
         if ws and ws.s:
             try:
@@ -997,7 +1511,11 @@ def main():
         ("listeners", check_listeners,
          "dispose(): every listener, observer and channel a mount takes is given back, with controls and without (R4)"),
         ("mounts", check_mounts,
-         "the latest request on an element wins, and a superseded call rejects with AbortError (R2)"),
+         "the latest request on an element wins, AbortSignal cancels workers, and stale dispose preserves replacement (R2/A2)"),
+        ("notebook25", check_notebook_25,
+         "25 notebook viewers share one page MutationObserver and auto-dispose on DOM removal (PF17/A2)"),
+        ("allPanels", check_all_panels,
+         "full mount with all panels returns listeners, observers, styles, and scheduler to baseline on dispose (A2)"),
     ):
         try:
             check(results[name])

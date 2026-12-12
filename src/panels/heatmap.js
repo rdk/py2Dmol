@@ -355,6 +355,10 @@ class HeatmapRenderer {
         this.baseCanvas = null; // Offscreen canvas for base heatmap
         this.lastSelectionHash = null; // Hash of last selection state to detect changes
         this.renderScheduled = false; // Flag to prevent multiple queued renders
+        this._renderRaf = 0;
+        this._destroyed = false;
+        this._activeDragCleanup = null;
+        this._canvasCleanups = [];
         this.cachedSequencePositions = null; // Cache sequence selected positions
 
         this.setupInteraction();
@@ -424,22 +428,48 @@ class HeatmapRenderer {
 
     /** A pooled panel going away: its document listeners go with it. */
     destroy() {
+        this._destroyed = true;
+        if (this._renderRaf) {
+            cancelAnimationFrame(this._renderRaf);
+            this._renderRaf = 0;
+        }
+        this.renderScheduled = false;
+        if (this._activeDragCleanup) {
+            try { this._activeDragCleanup(); } catch (_) {}
+            this._activeDragCleanup = null;
+        }
+        if (this._canvasCleanups) {
+            for (const fn of this._canvasCleanups.splice(0)) {
+                try { fn(); } catch (_) {}
+            }
+        }
         this.park();
         this.maps = null;
         if (typeof document !== 'undefined') {
-            document.removeEventListener('py2dmol-visibility-change', this.selectionChangeHandler);
-            document.removeEventListener('py2dmol-color-change', this.colorChangeHandler);
+            if (this.selectionChangeHandler) {
+                document.removeEventListener('py2dmol-visibility-change', this.selectionChangeHandler);
+                this.selectionChangeHandler = null;
+            }
+            if (this.colorChangeHandler) {
+                document.removeEventListener('py2dmol-color-change', this.colorChangeHandler);
+                this.colorChangeHandler = null;
+            }
         }
-        if (this._resizeObserver) this._resizeObserver.disconnect();
+        if (this._resizeObserver) {
+            this._resizeObserver.disconnect();
+            this._resizeObserver = null;
+        }
+        this.isDragging = false;
     }
 
     // Schedule render using requestAnimationFrame to throttle
     scheduleRender() {
-        if (this.renderScheduled) return;
+        if (this._destroyed || this.renderScheduled) return;
         this.renderScheduled = true;
-        requestAnimationFrame(() => {
+        this._renderRaf = requestAnimationFrame(() => {
+            this._renderRaf = 0;
             this.renderScheduled = false;
-            this.render();
+            if (!this._destroyed) this.render();
         });
     }
 
@@ -512,8 +542,8 @@ class HeatmapRenderer {
     }
 
     setupInteraction() {
-        this.canvas.addEventListener('mousedown', (e) => {
-            if (e.button !== 0 || !this.bytes) return;
+        const onCanvasMouseDown = (e) => {
+            if (e.button !== 0 || !this.bytes || this._destroyed) return;
             this.isAdding = e.shiftKey;
             if (!this.isAdding) {
                 this.mainRenderer.setVisibility({
@@ -528,7 +558,7 @@ class HeatmapRenderer {
             this.scheduleRender();
 
             const handleMove = (e) => {
-                if (!this.isDragging || !this.bytes) return;
+                if (!this.isDragging || !this.bytes || this._destroyed) return;
                 let cellIndices;
                 try { cellIndices = this.getCellIndices(e); } catch (err) { return; }
                 const { i, j } = cellIndices;
@@ -541,15 +571,24 @@ class HeatmapRenderer {
                 }
             };
 
-            const handleUp = (e) => {
-                if (!this.isDragging) return;
-                handleEnd(e);
+            const cleanupMouseDrag = () => {
                 window.removeEventListener('mousemove', handleMove);
                 window.removeEventListener('mouseup', handleUp);
+                if (this._activeDragCleanup === cleanupMouseDrag) this._activeDragCleanup = null;
             };
+
+            const handleUp = (e) => {
+                cleanupMouseDrag();
+                if (!this.isDragging) return;
+                handleEnd(e);
+            };
+            if (this._activeDragCleanup) this._activeDragCleanup();
+            this._activeDragCleanup = cleanupMouseDrag;
             window.addEventListener('mousemove', handleMove);
             window.addEventListener('mouseup', handleUp);
-        });
+        };
+        this.canvas.addEventListener('mousedown', onCanvasMouseDown);
+        this._canvasCleanups.push(() => this.canvas.removeEventListener('mousedown', onCanvasMouseDown));
 
         const handleEnd = (e) => {
             if (!this.isDragging) return;
@@ -639,9 +678,10 @@ class HeatmapRenderer {
         };
 
         this.canvas.addEventListener('mouseup', handleEnd);
+        this._canvasCleanups.push(() => this.canvas.removeEventListener('mouseup', handleEnd));
         // Touch handling omitted for brevity but should be preserved if copied from original
-        this.canvas.addEventListener('touchstart', (e) => {
-            if (e.touches.length !== 1 || !this.bytes) return;
+        const onCanvasTouchStart = (e) => {
+            if (e.touches.length !== 1 || !this.bytes || this._destroyed) return;
             e.preventDefault();
             this.isAdding = false;
             this.mainRenderer.setVisibility({ heatmapBoxes: [], positions: new Set(), chains: new Set(), visibilityMode: 'explicit' }, true);
@@ -653,7 +693,7 @@ class HeatmapRenderer {
             this.scheduleRender();
 
             const handleTouchMove = (e) => {
-                if (!this.isDragging || !this.bytes || e.touches.length !== 1) return;
+                if (!this.isDragging || !this.bytes || this._destroyed || e.touches.length !== 1) return;
                 e.preventDefault();
                 let cellIndices;
                 try { cellIndices = this.getCellIndices(e.touches[0]); } catch (err) { return; }
@@ -666,28 +706,34 @@ class HeatmapRenderer {
                     this.scheduleRender();
                 }
             };
-            const handleTouchEnd = (e) => {
-                if (!this.isDragging) return;
-                e.preventDefault();
-                handleEnd(e);
+            const cleanupTouchDrag = () => {
                 window.removeEventListener('touchmove', handleTouchMove);
                 window.removeEventListener('touchend', handleTouchEnd);
                 window.removeEventListener('touchcancel', handleTouchCancel);
+                if (this._activeDragCleanup === cleanupTouchDrag) this._activeDragCleanup = null;
+            };
+            const handleTouchEnd = (e) => {
+                cleanupTouchDrag();
+                if (!this.isDragging) return;
+                e.preventDefault();
+                handleEnd(e);
             };
             const handleTouchCancel = (e) => {
+                cleanupTouchDrag();
                 if (!this.isDragging) return;
                 e.preventDefault();
                 this.isDragging = false;
                 this.selection = { x1: -1, y1: -1, x2: -1, y2: -1 };
                 this.render();
-                window.removeEventListener('touchmove', handleTouchMove);
-                window.removeEventListener('touchend', handleTouchEnd);
-                window.removeEventListener('touchcancel', handleTouchCancel);
             };
+            if (this._activeDragCleanup) this._activeDragCleanup();
+            this._activeDragCleanup = cleanupTouchDrag;
             window.addEventListener('touchmove', handleTouchMove, { passive: false });
             window.addEventListener('touchend', handleTouchEnd, { passive: false });
             window.addEventListener('touchcancel', handleTouchCancel, { passive: false });
-        });
+        };
+        this.canvas.addEventListener('touchstart', onCanvasTouchStart);
+        this._canvasCleanups.push(() => this.canvas.removeEventListener('touchstart', onCanvasTouchStart));
     }
 
     /**
@@ -2166,6 +2212,28 @@ const Heatmap = {
 
             const heatmapRenderer = mountPanel(renderer, heatmapPanel, heatmapCanvas);
             renderer.setHeatmapRenderer(heatmapRenderer);
+            if (typeof renderer._onDispose === 'function' && !renderer._heatmapDisposeHooked) {
+                renderer._heatmapDisposeHooked = true;
+                renderer._onDispose(() => {
+                    const pool = renderer._heatmapPool;
+                    renderer._heatmapPool = [];
+                    if (Array.isArray(pool)) {
+                        for (let i = 0; i < pool.length; i++) {
+                            const slot = pool[i];
+                            if (slot && slot.hm && slot.hm !== renderer.heatmapRenderer && typeof slot.hm.destroy === 'function') {
+                                try { slot.hm.destroy(); } catch (_) {}
+                            }
+                            if (slot && slot.panel && slot.panel !== renderer.heatmapContainer && slot.panel.parentNode) {
+                                slot.panel.parentNode.removeChild(slot.panel);
+                            }
+                        }
+                    }
+                    if (renderer.heatmapRenderer && typeof renderer.heatmapRenderer.destroy === 'function') {
+                        try { renderer.heatmapRenderer.destroy(); } catch (_) {}
+                    }
+                    renderer.heatmapRenderer = null;
+                });
+            }
 
             // If static data loaded, set data
             if (renderer.currentObjectName && renderer.objectsData[renderer.currentObjectName]) {

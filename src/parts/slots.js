@@ -494,8 +494,9 @@ function bind(renderer, layout) {
             if (el.style[k]) { body.style[k] = el.style[k]; el.style[k] = ''; }
         }
     };
+    let mo = null;
     if (typeof MutationObserver !== 'undefined') {
-        const mo = new MutationObserver((records) => {
+        mo = new MutationObserver((records) => {
             for (const rec of records) adoptSize(rec.target);
         });
         // The canvas box only. The scatter box has its size written by its own
@@ -512,8 +513,8 @@ function bind(renderer, layout) {
     // has to re-ask, and it is IN the signature so no answer is cached across it.
     const mq = (typeof window !== 'undefined' && window.matchMedia)
         ? window.matchMedia(NARROW) : null;
+    const onNarrow = () => { lastSig = ''; refresh(); };
     if (mq) {
-        const onNarrow = () => { lastSig = ''; refresh(); };
         if (mq.addEventListener) mq.addEventListener('change', onNarrow);
         else if (mq.addListener) mq.addListener(onNarrow);
     }
@@ -744,6 +745,16 @@ function bind(renderer, layout) {
         count: () => N,
     };
     renderer._slots = api;
+    if (typeof renderer._onDispose === 'function') {
+        renderer._onDispose(() => {
+            if (mo) { mo.disconnect(); mo = null; }
+            if (mq) {
+                if (mq.removeEventListener) mq.removeEventListener('change', onNarrow);
+                else if (mq.removeListener) mq.removeListener(onNarrow);
+            }
+            if (renderer._slots === api) renderer._slots = null;
+        });
+    }
     // ...and the layout a config asked for: `slots: ['pae']` from the embed's
     // show(), or Python's set_slots before show().
     if (renderer.config && renderer.config.slots) setSlots(renderer.config.slots);

@@ -126,89 +126,97 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
 
     const _urgentList = [];
     const _bgSpinList = [];
+    let flushing = false;
     function flush(ts) {
         rafId = 0;
         rafTicks++;
-        const nowMs = (typeof ts === 'number' && ts > 0) ? ts : performance.now();
-        if (wasActivePrevTick && prevRafTs > 0) {
-            const dt = nowMs - prevRafTs;
-            if (dt > 0 && dt < 250) emaRafMs = emaRafMs * 0.72 + dt * 0.28;
-        }
-        prevRafTs = nowMs;
-
-        for (const cb of beforeHooks) { try { cb(ts); } catch (_) {} }
-
-        const G = (typeof window !== 'undefined') ? window.py2dmolCartoonGPU : null;
-        const softGL = !!(G && typeof G.isConstrained === 'function' && G.isConstrained());
-        const inFlight = (G && typeof G.gpuInFlight === 'function') ? G.gpuInFlight() : 0;
-
-        _urgentList.length = 0;
-        _bgSpinList.length = 0;
-        const urgent = _urgentList;
-        const bgSpin = _bgSpinList;
-        for (const v of viewers) {
-            if (!v || v._disposed) { viewers.delete(v); continue; }
-            if (!needsTick(v)) continue;
-            if (isUrgentViewer(v)) urgent.push(v);
-            else bgSpin.push(v);
-        }
-
-        const nBg = bgSpin.length;
-        // Never allow runaway GPU command pileup on constrained/software renderers:
-        // gate passive background spins via real non-blocking WebGL2 fence backpressure
-        // and bounded AIMD quota (max <= 2 on software GL). On fast hardware GPUs where
-        // inFlight stays 0 and emaRafMs < 24ms, bgQuota stays 0 (all viewers at 60fps).
-        if (nBg >= 2 && (softGL || inFlight >= 2 || emaRafMs >= 26)) {
-            if (bgQuota <= 0) {
-                bgQuota = softGL ? 1 : Math.max(2, Math.ceil(nBg / 2));
-            } else if (softGL) {
-                if (inFlight >= 1 || emaRafMs > 36) bgQuota = 1;
-                else if (emaRafMs < 20 && bgQuota < 2) bgQuota = 2;
-            } else {
-                if (inFlight >= 2 || emaRafMs > 36) bgQuota = Math.max(2, Math.floor(bgQuota * 0.7));
-                else if (emaRafMs < 21 && inFlight === 0) bgQuota = (bgQuota >= nBg ? 0 : bgQuota + 1);
+        flushing = true;
+        try {
+            const nowMs = (typeof ts === 'number' && ts > 0) ? ts : performance.now();
+            if (wasActivePrevTick && prevRafTs > 0) {
+                const dt = nowMs - prevRafTs;
+                if (dt > 0 && dt < 250) emaRafMs = emaRafMs * 0.72 + dt * 0.28;
             }
-        } else if (!softGL && inFlight === 0 && emaRafMs < 24) {
-            bgQuota = 0;
-        }
+            prevRafTs = nowMs;
 
-        let gpuWorkIssued = 0;
-        for (let i = 0; i < urgent.length; i++) {
-            const v = urgent[i];
-            if (v._disposed) continue;
-            v._schedulerThrottled = false;
-            flushedViewers++;
-            v.animate(nowMs);
-            if (v.gpuDrewLastFrame) gpuWorkIssued++;
-        }
-        const pauseForGpu = (bgQuota > 0 && softGL && inFlight >= 1);
-        const limit = pauseForGpu ? 0 : ((bgQuota > 0 && nBg > bgQuota) ? bgQuota : nBg);
-        const throttled = (bgQuota > 0 && (limit < nBg || pauseForGpu));
-        const tickT0 = performance.now();
-        let ran = 0;
-        const startIdx = nBg > 0 ? (rrCursor % nBg) : 0;
-        for (let k = 0; k < limit; k++) {
-            const v = bgSpin[(startIdx + k) % nBg];
-            if (!v || v._disposed) continue;
-            v._schedulerThrottled = throttled || inFlight > 0 || softGL;
-            flushedViewers++;
-            v.animate(nowMs);
-            if (v.gpuDrewLastFrame) gpuWorkIssued++;
-            ran++;
-            if (throttled && (performance.now() - tickT0) > 10) break;
-        }
-        if (nBg > 0 && ran > 0) rrCursor = (startIdx + ran) % nBg;
-        if (gpuWorkIssued > 0 && nBg >= 2 && G && typeof G.markGpuFrameEnd === 'function') {
-            G.markGpuFrameEnd();
-        }
-        for (const cb of afterHooks) { try { cb(ts); } catch (_) {} }
+            for (const cb of beforeHooks) { try { cb(ts); } catch (_) {} }
 
-        let anyPending = false;
-        for (const v of viewers) {
-            if (needsTick(v)) { anyPending = true; break; }
+            const G = (typeof window !== 'undefined') ? window.py2dmolCartoonGPU : null;
+            const softGL = !!(G && typeof G.isConstrained === 'function' && G.isConstrained());
+            const inFlight = (G && typeof G.gpuInFlight === 'function') ? G.gpuInFlight() : 0;
+
+            _urgentList.length = 0;
+            _bgSpinList.length = 0;
+            const urgent = _urgentList;
+            const bgSpin = _bgSpinList;
+            for (const v of viewers) {
+                if (!v || v._disposed) { viewers.delete(v); continue; }
+                if (!needsTick(v)) continue;
+                if (isUrgentViewer(v)) urgent.push(v);
+                else bgSpin.push(v);
+            }
+
+            const nBg = bgSpin.length;
+            // Never allow runaway GPU command pileup on constrained/software renderers:
+            // gate passive background spins via real non-blocking WebGL2 fence backpressure
+            // and bounded AIMD quota (max <= 2 on software GL). On fast hardware GPUs where
+            // inFlight stays 0 and emaRafMs < 24ms, bgQuota stays 0 (all viewers at 60fps).
+            if (nBg >= 2 && (softGL || inFlight >= 2 || emaRafMs >= 26)) {
+                if (bgQuota <= 0) {
+                    bgQuota = softGL ? 1 : Math.max(2, Math.ceil(nBg / 2));
+                } else if (softGL) {
+                    if (inFlight >= 1 || emaRafMs > 36) bgQuota = 1;
+                    else if (emaRafMs < 20 && bgQuota < 2) bgQuota = 2;
+                } else {
+                    if (inFlight >= 2 || emaRafMs > 36) bgQuota = Math.max(2, Math.floor(bgQuota * 0.7));
+                    else if (emaRafMs < 21 && inFlight === 0) bgQuota = (bgQuota >= nBg ? 0 : bgQuota + 1);
+                }
+            } else if (!softGL && inFlight === 0 && emaRafMs < 24) {
+                bgQuota = 0;
+            }
+
+            let gpuWorkIssued = 0;
+            for (let i = 0; i < urgent.length; i++) {
+                const v = urgent[i];
+                if (!v || v._disposed) continue;
+                v._schedulerThrottled = false;
+                flushedViewers++;
+                v.animate(nowMs);
+                if (v.gpuDrewLastFrame) gpuWorkIssued++;
+            }
+            const pauseForGpu = (bgQuota > 0 && softGL && inFlight >= 1);
+            const limit = pauseForGpu ? 0 : ((bgQuota > 0 && nBg > bgQuota) ? bgQuota : nBg);
+            const throttled = (bgQuota > 0 && (limit < nBg || pauseForGpu));
+            const tickT0 = performance.now();
+            let ran = 0;
+            const startIdx = nBg > 0 ? (rrCursor % nBg) : 0;
+            for (let k = 0; k < limit; k++) {
+                const v = bgSpin[(startIdx + k) % nBg];
+                if (!v || v._disposed) continue;
+                v._schedulerThrottled = throttled || inFlight > 0 || softGL;
+                flushedViewers++;
+                v.animate(nowMs);
+                if (v.gpuDrewLastFrame) gpuWorkIssued++;
+                ran++;
+                if (throttled && (performance.now() - tickT0) > 10) break;
+            }
+            if (nBg > 0 && ran > 0) rrCursor = (startIdx + ran) % nBg;
+            if (gpuWorkIssued > 0 && nBg >= 2 && G && typeof G.markGpuFrameEnd === 'function') {
+                G.markGpuFrameEnd();
+            }
+            for (const cb of afterHooks) { try { cb(ts); } catch (_) {} }
+
+            let anyPending = false;
+            for (const v of viewers) {
+                if (needsTick(v)) { anyPending = true; break; }
+            }
+            wasActivePrevTick = anyPending;
+            if (anyPending) schedule();
+        } finally {
+            flushing = false;
+            _urgentList.length = 0;
+            _bgSpinList.length = 0;
         }
-        wasActivePrevTick = anyPending;
-        if (anyPending) schedule();
     }
 
     return {
@@ -225,6 +233,16 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
         unregister(v) {
             if (v) {
                 viewers.delete(v);
+                const scrub = (list) => {
+                    for (let i = list.length - 1; i >= 0; i--) {
+                        if (list[i] === v) {
+                            if (flushing) list[i] = null;
+                            else list.splice(i, 1);
+                        }
+                    }
+                };
+                scrub(_urgentList);
+                scrub(_bgSpinList);
                 if (boxRO && v._boxObserved && v.canvas) {
                     try { boxRO.unobserve(v.canvas); } catch (_) {}
                     v._boxObserved = false;
@@ -233,6 +251,7 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
                     try { vpIO.unobserve(v.canvas); } catch (_) {}
                     v._vpObserved = false;
                 }
+                if (boxMap && v.canvas) boxMap.delete(v.canvas);
                 v._boxValid = false;
                 v._inViewport = true;
             }
@@ -259,6 +278,7 @@ const py2dmolScheduler = (window.py2dmolScheduler = window.py2dmolScheduler || (
             let active = 0;
             for (const v of viewers) if (needsTick(v)) active++;
             return { running: !!rafId, rafTicks, flushedViewers, registered: viewers.size, active,
+                urgentCount: _urgentList.length, bgSpinCount: _bgSpinList.length,
                 emaRafMs: +emaRafMs.toFixed(1), bgQuota };
         },
     };
@@ -1700,11 +1720,14 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 // preset, so nothing is lost by deferring.
                 this._pendingStyle = _style;
                 _style = 'tube';
-                window.addEventListener('py2dmol_cartoon_loaded', () => {
+                const onCartoonLoaded = () => {
+                    if (this._disposed) return;
                     const want = this._pendingStyle;
                     this._pendingStyle = null;
                     if (want) this.setStyle(want);
-                }, { once: true });
+                };
+                window.addEventListener('py2dmol_cartoon_loaded', onCartoonLoaded, { once: true });
+                this._onDispose(() => window.removeEventListener('py2dmol_cartoon_loaded', onCartoonLoaded));
             }
             this.style = _style;
             // Richardson is the cartoon draw path with a per-SS profile preset.
@@ -2235,14 +2258,40 @@ function initializePy2DmolViewer(containerElement, viewerId) {
 
         dispose() {
             this._disposed = true;
+            if (this._activeDragCleanup) {
+                try { this._activeDragCleanup(); } catch (_) {}
+                this._activeDragCleanup = null;
+            }
             if (this._cleanups) {
                 for (const fn of this._cleanups.splice(0)) { try { fn(); } catch (_) {} }
             }
             this._pendingSoon = false;
             this._cancelDragRender();
             this.stopAnimation();
+            if (this.zoomTimeout) { clearTimeout(this.zoomTimeout); this.zoomTimeout = null; }
             if (this._aoSettleTimer) { clearTimeout(this._aoSettleTimer); this._aoSettleTimer = null; }
             if (this._unseenRO) { this._unseenRO.disconnect(); this._unseenRO = null; }
+            if (Array.isArray(this._heatmapPool)) {
+                for (const slot of this._heatmapPool) {
+                    if (slot && slot.hm && typeof slot.hm.destroy === 'function') {
+                        try { slot.hm.destroy(); } catch (_) {}
+                    }
+                }
+                this._heatmapPool = [];
+            }
+            if (this.heatmapRenderer && typeof this.heatmapRenderer.destroy === 'function') {
+                try { this.heatmapRenderer.destroy(); } catch (_) {}
+            }
+            this.heatmapRenderer = null;
+            if (this.scatterRenderer && typeof this.scatterRenderer.destroy === 'function') {
+                try { this.scatterRenderer.destroy(); } catch (_) {}
+            }
+            this.scatterRenderer = null;
+            if (this.plddtRenderer && typeof this.plddtRenderer.destroy === 'function') {
+                try { this.plddtRenderer.destroy(); } catch (_) {}
+            }
+            this.plddtRenderer = null;
+            this._slots = null;
             this.setDirectGroup(null);
             py2dmolScheduler.unregister(this);
             const gpu = (typeof window !== 'undefined') ? window.py2dmolCartoonGPU : null;
@@ -2270,12 +2319,16 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                 this._cameraListeners = null;
             }
             if (typeof window !== 'undefined' && this.viewerId) {
-                if (window.py2dmol_viewers) {
-                    const reg = window.py2dmol_viewers[this.viewerId];
-                    if (reg && reg.renderer === this) delete window.py2dmol_viewers[this.viewerId];
+                const reg = window.py2dmol_viewers ? window.py2dmol_viewers[this.viewerId] : null;
+                const isViewerOwner = !reg || reg.renderer === this;
+                if (window.py2dmol_viewers && reg && reg.renderer === this) {
+                    delete window.py2dmol_viewers[this.viewerId];
                 }
-                if (window.py2dmol_configs) {
-                    delete window.py2dmol_configs[this.viewerId];
+                if (window.py2dmol_configs && isViewerOwner) {
+                    const curCfg = window.py2dmol_configs[this.viewerId];
+                    if (curCfg && (!this._registryConfig || curCfg === this._registryConfig || curCfg === this.config)) {
+                        delete window.py2dmol_configs[this.viewerId];
+                    }
                 }
             }
         }
@@ -2874,6 +2927,12 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                     this._scheduleDragRender();
                 };
 
+                const cleanupDrag = () => {
+                    window.removeEventListener('mousemove', handleMove);
+                    window.removeEventListener('mouseup', handleUp);
+                    if (this._activeDragCleanup === cleanupDrag) this._activeDragCleanup = null;
+                };
+
                 const handleUp = () => {
                     if (!this.isDragging) return;
                     this._flushDragRender();
@@ -2881,10 +2940,11 @@ function initializePy2DmolViewer(containerElement, viewerId) {
                     // cleared AFTER the canvas mouseup has run, which reads it to
                     // tell a pan from a selection click
                     setTimeout(() => { this.isPanning = false; }, 0);
-                    window.removeEventListener('mousemove', handleMove);
-                    window.removeEventListener('mouseup', handleUp);
+                    cleanupDrag();
                 };
 
+                if (this._activeDragCleanup) this._activeDragCleanup();
+                this._activeDragCleanup = cleanupDrag;
                 window.addEventListener('mousemove', handleMove);
                 window.addEventListener('mouseup', handleUp);
             });

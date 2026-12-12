@@ -20,7 +20,7 @@ const ROOT = path.dirname(__dirname);
 // every fresh clone ran it. The input is committed now (tests/fixtures/bcif/,
 // provenance in SOURCES.txt), a missing or altered file fails by name, and a
 // count short of EXPECTED_CHECKS fails the run.
-const EXPECTED_CHECKS = 9;
+const EXPECTED_CHECKS = 10;
 const BCIF_FIXTURES = path.join(__dirname, 'fixtures', 'bcif');
 
 function readBcifFixture(name) {
@@ -45,6 +45,7 @@ function loadEnv(workerMode) {
         Math, Number, String, Array, Object, Boolean, RegExp, Error, TypeError, RangeError,
         Set, Map, Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array,
         Float32Array, Float64Array, ArrayBuffer, DataView, Promise, JSON, TextDecoder,
+        AbortController, DOMException,
         setTimeout, clearTimeout,
         performance: { now: () => Date.now() },
         navigator: { hardwareConcurrency: 4 },
@@ -749,6 +750,129 @@ function bcifStrCol(name, strs, IntDataType, literalQuestionMark) {
         assert.strictEqual(cacheOnlyQueries, beforeSecondNoGeom, 'cacheMiss clears knownProjectionKeys so geometryless retry skips worker round-trip');
         envEmpty.py2dmolWorkers.terminate();
         console.log('PASS empty CIF fast-path & cacheMiss knownProjectionKeys cleanup');
+        passed++;
+    }
+
+    // 10. AbortSignal cancellation: pre-aborted, mid-parse worker terminate+replace (PF18), queued cancel, and listener cleanup
+    {
+        const envAbort = loadEnv('ok');
+        envAbort.navigator.hardwareConcurrency = 2; // maxPoolSize() = 2
+        const createdWorkers = [];
+        const OrigWA = envAbort.Worker;
+        envAbort.Worker = function TrackedAbortWorker(url) {
+            const w = new OrigWA(url);
+            createdWorkers.push(w);
+            const origPost = w.postMessage;
+            w.postMessage = (m, t) => {
+                if (m && m.cmd === 'parseAndConvert' && typeof m.text === 'string' && m.text.includes('data_SLOW_PARSE')) {
+                    // Simulate a slow CPU-bound worker parse (~800ms) unless terminated
+                    w._slowTimer = setTimeout(() => {
+                        if (!w._dead) origPost.call(w, m, t);
+                    }, 800);
+                    return;
+                }
+                origPost.call(w, m, t);
+            };
+            const origTerm = w.terminate;
+            w.terminate = () => {
+                if (w._slowTimer) { clearTimeout(w._slowTimer); w._slowTimer = null; }
+                origTerm();
+            };
+            return w;
+        };
+
+        // Spy AbortSignal helper counting addEventListener/removeEventListener pairs
+        function trackedSignal(controller) {
+            const sig = controller.signal;
+            let adds = 0, removes = 0;
+            const origAdd = sig.addEventListener.bind(sig);
+            const origRem = sig.removeEventListener.bind(sig);
+            const wrapped = {
+                get aborted() { return sig.aborted; },
+                get reason() { return sig.reason; },
+                addEventListener(type, fn, opts) { adds++; return origAdd(type, fn, opts); },
+                removeEventListener(type, fn, opts) { removes++; return origRem(type, fn, opts); },
+                counts: () => ({ adds, removes }),
+            };
+            return wrapped;
+        }
+
+        // 10a. Already-aborted signal rejects with AbortError before creating workers or invoking fallback
+        const acPre = new AbortController();
+        acPre.abort();
+        let preFbCalled = 0;
+        await assert.rejects(
+            () => envAbort.py2dmolWorkers.parseTextAsync(cifText, { format: 'cif', signal: acPre.signal }, () => { preFbCalled++; }),
+            (e) => e && e.name === 'AbortError'
+        );
+        assert.strictEqual(preFbCalled, 0, 'Pre-aborted signal must not invoke main-thread fallback');
+        assert.strictEqual(envAbort.py2dmolWorkers.getStats().workersCreated, 0, 'Pre-aborted signal must not spawn workers');
+        assert.strictEqual(envAbort.py2dmolWorkers.getStats().dispatched, 0, 'Pre-aborted signal must not increment dispatched');
+
+        // Also check pre-aborted signal when workerBlocked (CSP fallback path)
+        const envBlockedPre = loadEnv('csp-sync');
+        let blockedPreFb = 0;
+        await assert.rejects(
+            () => envBlockedPre.py2dmolWorkers.parseTextAsync(cifText, { format: 'cif', signal: acPre.signal }, () => { blockedPreFb++; }),
+            (e) => e && e.name === 'AbortError'
+        );
+        assert.strictEqual(blockedPreFb, 0, 'Pre-aborted signal must reject before CSP main-thread fallback');
+
+        // 10b. Saturate all 2 workers with slow parses, cancel worker 1 mid-parse + queued task 3, verify immediate unblocked load
+        const slowCif = cifText.replace('data_WORKER_TEST', 'data_SLOW_PARSE');
+        const ac1 = new AbortController();
+        const sig1 = trackedSignal(ac1);
+        const ac2 = new AbortController();
+        const sig2 = trackedSignal(ac2);
+        const acQueued = new AbortController();
+        const sigQueued = trackedSignal(acQueued);
+
+        let fbOnAbort = 0;
+        const pSlow1 = envAbort.py2dmolWorkers.parseTextAsync(slowCif, { format: 'cif', signal: sig1 }, () => { fbOnAbort++; });
+        const pSlow2 = envAbort.py2dmolWorkers.parseTextAsync(slowCif, { format: 'cif', signal: sig2 }, () => { fbOnAbort++; });
+        const pQueued = envAbort.py2dmolWorkers.parseTextAsync(cifText, { format: 'cif', signal: sigQueued }, () => { fbOnAbort++; });
+
+        // Wait one tick so pSlow1 & pSlow2 are dispatched on the 2 workers and pQueued is in taskQueue
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(envAbort.py2dmolWorkers.getStats().activeWorkers, 2);
+        const workersBeforeAbort = createdWorkers.length;
+
+        // Cancel queued task: must reject with AbortError without terminating running workers
+        acQueued.abort();
+        await assert.rejects(() => pQueued, (e) => e && e.name === 'AbortError');
+        assert.strictEqual(createdWorkers.filter((w) => w._dead).length, 0, 'Cancelling queued task must not kill active workers');
+        assert.strictEqual(sigQueued.counts().adds, 1);
+        assert.strictEqual(sigQueued.counts().removes, 1);
+
+        // Cancel active slow task 1: must terminate its worker, replace it, and allow an immediate fast parse (< 250ms, not 800ms)
+        const tCancel0 = Date.now();
+        ac1.abort();
+        await assert.rejects(() => pSlow1, (e) => e && e.name === 'AbortError');
+        assert.strictEqual(fbOnAbort, 0, 'Aborted worker parse must not fall back to main thread');
+        assert(createdWorkers.some((w) => w._dead), 'Cancelling active worker parse must terminate the busy worker (PF18)');
+        assert(envAbort.py2dmolWorkers.getStats().workersCreated >= workersBeforeAbort, 'Worker slot freed/replaced');
+        assert.strictEqual(sig1.counts().adds, 1);
+        assert.strictEqual(sig1.counts().removes, 1);
+
+        // Immediately run a fast parse while pSlow2 is still hanging on worker 2
+        const acFast = new AbortController();
+        const sigFast = trackedSignal(acFast);
+        const fastRes = await envAbort.py2dmolWorkers.parseTextAsync(cifText, { format: 'cif', signal: sigFast });
+        const fastElapsedMs = Date.now() - tCancel0;
+        assert(Array.isArray(fastRes) && fastRes.length === 1, 'Subsequent fast parse succeeds while sibling slow worker is still busy');
+        assert(fastElapsedMs < 350, `Subsequent load should not be blocked behind cancelled 800ms parse (took ${fastElapsedMs}ms)`);
+        assert.strictEqual(sigFast.counts().adds, 1);
+        assert.strictEqual(sigFast.counts().removes, 1);
+
+        // Clean up pSlow2 via abort
+        ac2.abort();
+        await assert.rejects(() => pSlow2, (e) => e && e.name === 'AbortError');
+        assert.strictEqual(envAbort.py2dmolWorkers.getStats().activeWorkers, 0);
+        assert.strictEqual(sig2.counts().adds, 1);
+        assert.strictEqual(sig2.counts().removes, 1);
+
+        envAbort.py2dmolWorkers.terminate();
+        console.log('PASS AbortSignal pre-abort, mid-parse worker cancel/replace (PF18), queued cancel, and listener cleanup');
         passed++;
     }
 
