@@ -2166,6 +2166,54 @@ class view:
                     return True
         return False
 
+    def _sync_viewer_settings_to_config(self, *, mark_sent=False):
+        """Sync viewer-level settings into self.config before rendering or saving."""
+        # THE SLAB, WHICH IS THE VIEWER'S. It rides in the config rather
+        # than in the object payload because it belongs to the camera and
+        # survives switching objects. normalizeConfig carries an unknown
+        # top-level key through untouched, which is what makes this the cheap
+        # route; the live path sends it separately, as `viewer` beside `frames`
+        # and `meta`. Set here rather than in clip() so that clip() before
+        # show() and clip() after both arrive.
+        if self._clip is not None:
+            self.config["clip"] = copy.deepcopy(self._clip)
+        else:
+            self.config.pop("clip", None)
+        if mark_sent:
+            self._sent_clip = copy.deepcopy(self._clip)
+
+        # `multi=True` is resolved here rather than in __init__ because the
+        # objects it names do not exist until something has been added.
+        if self.config.get("multi") and self.objects:
+            self._shown_objects = [o["name"] for o in self.objects]
+        if self._shown_objects is not None:
+            self.config["shown_objects"] = list(self._shown_objects)
+        else:
+            self.config.pop("shown_objects", None)
+        if mark_sent:
+            self._sent_shown_objects = copy.deepcopy(self._shown_objects)
+
+        if self._focus is not None:
+            self.config["focus"] = copy.deepcopy(self._focus)
+        else:
+            self.config.pop("focus", None)
+        if mark_sent:
+            self._sent_focus = copy.deepcopy(self._focus)
+
+        if self._sidechains:
+            self.config["sidechains"] = copy.deepcopy(self._sidechains)
+        else:
+            self.config.pop("sidechains", None)
+        if mark_sent:
+            self._sent_sidechains = len(self._sidechains)
+
+        if self._slots is not None:
+            self.config["slots"] = copy.deepcopy(self._slots)
+        else:
+            self.config.pop("slots", None)
+        if mark_sent:
+            self._sent_slots = copy.deepcopy(self._slots)
+
     def _display_viewer(self, static_data=None, include_libs=True):
         """
         Internal: Renders the viewer's HTML directly into a div.
@@ -2202,44 +2250,7 @@ class view:
             if not getattr(self, "_slots_asked", False) and self._slots is None:
                 self._slots = {"views": [], "count": 1}
 
-        # ...AND THE SLAB, WHICH IS THE VIEWER'S. It rides in the config rather
-        # than in the object payload because it belongs to the camera and
-        # survives switching objects. normalizeConfig carries an unknown
-        # top-level key through untouched, which is what makes this the cheap
-        # route; the live path sends it separately, as `viewer` beside `frames`
-        # and `meta`. Set here rather than in clip() so that clip() before
-        # show() and clip() after both arrive.
-        if self._clip is not None:
-            self.config["clip"] = self._clip
-        else:
-            self.config.pop("clip", None)
-        self._sent_clip = copy.deepcopy(self._clip)
-
-        # ...AND THE SAME TWO KEYS BESIDE IT. `multi=True` is resolved here
-        # rather than in __init__ because the objects it names do not exist
-        # until something has been added.
-        if self.config.get("multi") and self.objects:
-            self._shown_objects = [o["name"] for o in self.objects]
-        if self._shown_objects is not None:
-            self.config["shown_objects"] = list(self._shown_objects)
-        else:
-            self.config.pop("shown_objects", None)
-        self._sent_shown_objects = copy.deepcopy(self._shown_objects)
-        if self._focus is not None:
-            self.config["focus"] = self._focus
-        else:
-            self.config.pop("focus", None)
-        self._sent_focus = copy.deepcopy(self._focus)
-        if self._sidechains:
-            self.config["sidechains"] = copy.deepcopy(self._sidechains)
-        else:
-            self.config.pop("sidechains", None)
-        self._sent_sidechains = len(self._sidechains)
-        if self._slots is not None:
-            self.config["slots"] = copy.deepcopy(self._slots)
-        else:
-            self.config.pop("slots", None)
-        self._sent_slots = copy.deepcopy(self._slots)
+        self._sync_viewer_settings_to_config(mark_sent=True)
         if self._orient_request is not None:
             # ...AND A STATIC VIEWER ALWAYS JUMPS. It has only just appeared,
             # and a cell that opens mid-flight reads as a bug.
@@ -3255,7 +3266,7 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                 self.objects[-1]["center"] = self._center.tolist()
         else:
             # In overlay mode, update center to encompass all frames
-            if self.config["overlay"]["enabled"]:
+            if (self.config.get("overlay") or {}).get("enabled"):
                 # Get all frames' coordinates and calculate combined center
                 all_coords = []
                 for frame in self._current_object_data:
@@ -4397,7 +4408,7 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
                     scatter_ylabel = processed_scatter["ylabel"]
 
                     # Store labels in object-specific config instead of global config
-                    if self.config["scatter"]["enabled"]:
+                    if (self.config.get("scatter") or {}).get("enabled"):
                         if self.objects[-1]["scatter_config"] is None:
                             self.objects[-1]["scatter_config"] = {}
                         self.objects[-1]["scatter_config"]["xlabel"] = scatter_xlabel
@@ -5064,7 +5075,7 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
             name = uniprot_id.upper()
 
         # --- Download structure and (maybe) PAE ---
-        struct_filepath, pae_filepath = self._get_filepath_from_afdb_id(uniprot_id, download_pae=self.config["heatmap"]["enabled"])
+        struct_filepath, pae_filepath = self._get_filepath_from_afdb_id(uniprot_id, download_pae=bool((self.config.get("heatmap") or {}).get("enabled")))
 
         if not struct_filepath:
              print(f"Could not load structure for '{uniprot_id}'.")
@@ -5417,8 +5428,9 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         # this side has no camera of its own to record (no rotation or zoom in
         # DEFAULT_CONFIG), so what it can supply is the render settings, and
         # that is what stops a Python-saved session opening as a grey tube.
-        rendering = self.config.get("rendering", {})
-        color_cfg = self.config.get("color", {})
+        self._sync_viewer_settings_to_config(mark_sent=False)
+        rendering = self.config.get("rendering") or {}
+        color_cfg = self.config.get("color") or {}
         viewer_state = {
             "current_object_name": self.objects[-1]["name"] if self.objects else None,
             "color_mode": color_cfg.get("mode"),
@@ -5598,20 +5610,18 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
             # its updates to one that is not on the page.
             config["viewer_id"] = self.config.get("viewer_id")
             # ...AND WHAT BELONGS TO THE VIEWER, back into the fields the
-            # config is WRITTEN FROM. _display_viewer rebuilds `clip` and
-            # `shown_objects` out of _clip and _shown_objects on the way out
-            # and pops whatever it does not find there - so a saved slab or a
-            # saved set of objects was restored into the config here and
-            # thrown away again at the next show(). `multi` needs nothing: it
-            # is read from the config and re-resolved against the objects that
-            # exist, which is what a standing instruction should do.
+            # config is WRITTEN FROM. _display_viewer rebuilds `clip`, `focus`,
+            # `shown_objects`, `slots` and `sidechains` out of those private
+            # fields on the way out and pops whatever it does not find there -
+            # so a saved setting was restored into the config here and thrown
+            # away again at the next show(). `multi` needs nothing: it is read
+            # from the config and re-resolved against the objects that exist,
+            # which is what a standing instruction should do.
             #
             # ...and a file written before the slots were numbered says
             # {"big": ..., "small": ...}, which is read and rewritten as a list.
-            #
-            # ...and the side chains, which are written from _sidechains and
-            # so would be popped at the next show() exactly like the two above.
             viewer_fields = (config.get("clip"), config.get("shown_objects"),
+                             config.get("focus"),
                              _normalize_slots(config.get("slots")),
                              config.get("sidechains") or [])
             # Normalise the style, which used to name three things. A state
@@ -5734,7 +5744,7 @@ window.py2dmol_configs['{viewer_id}'] = {json.dumps(self.config)};
         if scene["config"] is not None:
             self.config = scene["config"]
         if scene["viewer_fields"] is not None:
-            (self._clip, self._shown_objects, self._slots,
+            (self._clip, self._shown_objects, self._focus, self._slots,
              self._sidechains) = scene["viewer_fields"]
             self._sent_sidechains = 0
         self._plugins = scene["plugins"]
